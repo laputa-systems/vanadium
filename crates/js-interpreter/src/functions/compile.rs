@@ -6,6 +6,43 @@ use super::*;
 pub(crate) enum Opcode { Parameters, NewTarget, Tagged, Spread }
 
 impl Compiler<'_> {
+    // Parameter slots can replace the activation only if no code can observe
+    // or retain that environment. A duplicate name denotes its last parameter.
+    pub(super) fn allocate_parameters(&mut self, f: &js_parser::Function) -> JsResult<()> {
+        if !f.has_simple_parameters() || self.code.arguments { return Ok(()); }
+        let cx = self.cx;
+        let instructions = self.code.instructions.as_slice();
+        for op in instructions {
+            cx.poll()?;
+            if matches!(op.get(),
+                Closure(_) | This | EvalCall(..) | EnterScope | Catch(_) | Variable(_) | Declare(_)
+                | Initialize(..) | Lexical(_) | DeleteBinding(_) | CopyBlockFunction(_) | NextIteration
+                | EvalOp(_) | ClassOp(_) | PatternOp(_) | GeneratorOp(_) | AsyncOp(_) | FunctionOp(_)
+                | LoopOp(_) | ModuleOp(_) | DisposalOp(_)) {
+                return Ok(());
+            }
+        }
+        let base = self.code.registers;
+        self.code.parameter_base = Some(base);
+        if f.params.is_empty() { return Ok(()); }
+        self.code.registers = base.checked_add(f.params.len()).ok_or(js_runtime::Limit)?;
+        let slots = cx.object_with_prototype(Value::null())?;
+        for (index, name) in f.params.iter().enumerate() {
+            cx.poll()?;
+            cx.define(slots, cx.key(name)?, Value::number((base + index) as f64))?;
+        }
+        for op in instructions {
+            cx.poll()?;
+            if let Load(i) | LoadOrUndefined(i) | Set(i) = op.get() {
+                let name = self.constants.get(i).expect("binding opcodes reference pooled names");
+                if let Some(slot) = cx.get(slots, cx.to_property_key(name)?)?.as_number() {
+                    op.set(if matches!(op.get(), Set(_)) { Save(slot as usize) } else { Restore(slot as usize) });
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn parameters(&mut self, f: &js_parser::Function) -> JsResult<()> {
         self.code.rest = f.rest;
         let length = f.params.len().saturating_sub(usize::from(f.rest));

@@ -172,6 +172,23 @@ mod tests {
 
 
     #[test]
+    fn parameter_slots_preserve_shadowing_and_captures() -> JsResult<()> {
+        let cx = Context::new(4 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "function duplicate(x, x) { return x } duplicate(1) === undefined && duplicate(1, 2) === 2",
+            "function increment(n) { n++; return n } increment(3) === 4",
+            "function capture(x) { return function() { return ++x } } var next = capture(1); next() === 2 && next() === 3",
+            "function scope(x) { { let x = 2; if (x !== 2) throw 0 } return x } scope(1) === 1",
+            "function type(x) { return typeof x } type('s') === 'string' && type() === 'undefined'",
+            "function construct(x) { return x } var obj = {}; new construct(obj) === obj",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn regexp_exec_updates_state_and_obeys_overrides() -> JsResult<()> {
         let cx = Context::new(4 << 20, true)?;
         initialize(&cx)?;

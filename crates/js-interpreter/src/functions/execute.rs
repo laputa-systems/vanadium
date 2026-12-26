@@ -34,6 +34,18 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
     let body = captures.code.get().borrow().ok_or(Limit)?;
     let code = body.code.get().get();
     let constructing = !target.same_bits(Value::undefined());
+    if let Some(offset) = code.parameter_base && !constructing {
+        let stack = cx.heap().registers();
+        let frame = Frame::new(captures.code.get(), captures.environment.get(), parent, stack.top(), 0, callee, false);
+        let frame = cx.heap().try_alloc(frame)?;
+        let base = stack.push_frame(code.registers.max(1))
+            .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
+        for i in 0..body.parameters.get().len().min(args.len()) {
+            cx.poll()?;
+            stack.set(base + offset + i, args.get(i).expect("argument list is unchanged while copying"));
+        }
+        return Ok(frame);
+    }
     let receiver = if constructing {
         if !function.constructible.get() { return Err(cx.type_error("not a constructor")); }
         let proto = cx.get(target, cx.key("prototype")?)?;
@@ -77,10 +89,11 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
     let frame = cx.heap().try_alloc(Frame::new(captures.code.get(), environment, parent, stack.top(), 0, callee, constructing))?;
     let base = stack.push_frame(code.registers.max(1))
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
-    if code.parameter_defaults {
+    if code.parameter_defaults || code.parameter_base.is_some() {
+        let offset = code.parameter_base.unwrap_or(0);
         for i in 0..params.len() {
             cx.poll()?;
-            stack.set(base + i, argument(i));
+            stack.set(base + offset + i, argument(i));
         }
     }
     Ok(frame)

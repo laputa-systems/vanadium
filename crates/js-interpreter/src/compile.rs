@@ -34,7 +34,7 @@ pub(super) fn generate(cx: &Context, program: &Program, source: Value, function:
     let mut code = Code {
         instructions: Buf::new(), handlers: Buf::new(), registers: 0, name: String::new(), strict: program.strict,
         start: 0, end: 0, arrow: false, method: false, arguments: false,
-        formal_length: 0, rest: false, parameter_defaults: false,
+        formal_length: 0, rest: false, parameter_defaults: false, parameter_base: None,
         named_expression: false, block_functions: Buf::new(),
     };
     let parameters = cx.list();
@@ -59,6 +59,7 @@ pub(super) fn generate(cx: &Context, program: &Program, source: Value, function:
     compiler.body(body)?;
     if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
     compiler.emit(End);
+    if let Some((_, f)) = function { compiler.allocate_parameters(f)?; }
     Ok(cx.heap().try_alloc(Bytecode::new(Shared::new(compiler.code), compiler.constants, parameters, source))?)
 }
 

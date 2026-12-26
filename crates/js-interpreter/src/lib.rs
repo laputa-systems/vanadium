@@ -98,6 +98,7 @@ struct Code {
     formal_length: u32,
     rest: bool,
     parameter_defaults: bool,
+    parameter_base: Option<usize>,
     named_expression: bool,
     block_functions: Buf<usize>,
 }
