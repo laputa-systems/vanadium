@@ -78,8 +78,8 @@ pub fn bounds() -> Bounds {
 }
 
 #[inline(never)]
-pub fn scan(bounds: Bounds, mut visit: impl FnMut(usize)) {
-    let mut cursor: usize;
+pub fn scan<F: FnMut(usize)>(bounds: Bounds, prepare: impl FnOnce() -> Option<F>) {
+    let cursor: usize;
     #[cfg(target_arch = "x86_64")]
     {
         let mut saved = [0usize; 6];
@@ -93,7 +93,7 @@ pub fn scan(bounds: Bounds, mut visit: impl FnMut(usize)) {
                 options(nostack, preserves_flags)
             );
         }
-        for word in saved { visit(word); }
+        visit_words(bounds, cursor, &saved, prepare);
     }
     #[cfg(target_arch = "aarch64")]
     {
@@ -111,9 +111,22 @@ pub fn scan(bounds: Bounds, mut visit: impl FnMut(usize)) {
                 options(nostack, preserves_flags)
             );
         }
-        for word in saved { visit(word); }
+        visit_words(bounds, cursor, &saved, prepare);
     }
+}
+
+// SAFETY: compute heap address bounds in a deeper frame so the scan cannot
+// mistake its own bounds for references to the first and last allocations.
+#[inline(never)]
+fn visit_words<F: FnMut(usize)>(
+    bounds: Bounds,
+    mut cursor: usize,
+    saved: &[usize],
+    prepare: impl FnOnce() -> Option<F>,
+) {
     assert!(bounds.has_space_at(cursor, 0), "collection outside the original native stack");
+    let Some(mut visit) = prepare() else { return; };
+    for &word in saved { visit(word); }
     while bounds.top - cursor >= size_of::<usize>() {
         let word: usize;
         // SAFETY: between this frame and the pre-sandbox stack top on this
