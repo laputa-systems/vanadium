@@ -30,6 +30,9 @@ enum Instruction {
     SaveEnvironment(usize),
     Catch(Option<usize>),
     ExitScope,
+    Delete(usize),
+    Enumerate,
+    NextKey(usize, usize),
     Save(usize),
     This,
     Closure(usize),
@@ -55,6 +58,7 @@ struct Code {
     end: u32,
     arrow: bool,
     method: bool,
+    arguments: bool,
 }
 
 cell! { struct Bytecode { code: Shared<Code>, constants: List, parameters: List, source: Value } }

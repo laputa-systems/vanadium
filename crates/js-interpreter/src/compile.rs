@@ -2,6 +2,8 @@
 
 #[path = "objects/compile.rs"]
 mod objects;
+#[path = "loops/compile.rs"]
+mod loops;
 use super::{Bytecode, Code, Instruction::*};
 use js_parser::{Id, Kind, Op, Program};
 use js_runtime::{Buf, Context, Gc, JsResult, List, Shared, Value};
@@ -13,7 +15,7 @@ pub(super) fn compile(cx: &Context, program: &Program, source: Value) -> JsResul
 fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id, &js_parser::Function)>) -> JsResult<Gc<Bytecode>> {
     let mut code = Code {
         instructions: Buf::new(), handlers: Buf::new(), registers: 0, name: String::new(), strict: program.strict,
-        start: 0, end: 0, arrow: false, method: false,
+        start: 0, end: 0, arrow: false, method: false, arguments: false,
     };
     let parameters = cx.list();
     let body = if let Some((id, f)) = function {
@@ -29,7 +31,7 @@ fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id
         }
         &f.body
     } else { &program.body };
-    let mut compiler = Compiler { cx, program, code, source, constants: cx.list(), next: 0 };
+    let mut compiler = Compiler { cx, program, code, source, constants: cx.list(), next: 0, exit: None, resume: None };
     compiler.body(body)?;
     if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
     compiler.emit(End);
@@ -43,6 +45,8 @@ struct Compiler<'a> {
     source: Value,
     constants: List,
     next: usize,
+    exit: Option<usize>,
+    resume: Option<usize>,
 }
 
 impl Compiler<'_> {
@@ -137,7 +141,17 @@ impl Compiler<'_> {
                 self.visit(*no)?;
                 self.bind(end)?;
             }
+            Kind::For { init, test, update, body } => self.iteration(*init, *test, *update, *body, false)?,
+            Kind::While(test, body) => self.iteration(None, Some(*test), None, *body, false)?,
+            Kind::DoWhile(body, test) => self.iteration(None, Some(*test), None, *body, true)?,
+            Kind::ForIn { init, value, body } => self.enumerate(*init, *value, *body)?,
+            Kind::Break => self.emit(Jump(self.exit.ok_or(js_runtime::Limit)?)),
+            Kind::Continue => self.emit(Jump(self.resume.ok_or(js_runtime::Limit)?)),
             Kind::Switch(value, cases) => {
+                let entry = self.forward(None);
+                let exit = self.forward(None);
+                let old = self.exit.replace(exit);
+                self.bind(entry)?;
                 self.visit(*value)?;
                 let test = self.reserve(1)?;
                 self.emit(Save(test));
@@ -159,6 +173,8 @@ impl Compiler<'_> {
                     self.body(&case.body)?;
                 }
                 if !has_default { self.bind(fallback)?; }
+                self.bind(exit)?;
+                self.exit = old;
             }
             Kind::Try { body, catch: Some((name, catch)), finally: None } => {
                 let saved = self.reserve(1)?;
@@ -174,7 +190,10 @@ impl Compiler<'_> {
             }
             Kind::Throw(expr) => { self.visit(*expr)?; self.emit(Throw); }
             Kind::Expression(expr) => self.visit(*expr)?,
-            Kind::Identifier(name) => self.emit(Load(self.pool(cx.string(name)?)?)),
+            Kind::Identifier(name) => {
+                self.code.arguments |= name == "arguments";
+                self.emit(Load(self.pool(cx.string(name)?)?));
+            }
             Kind::Number(n) => self.emit(Constant(self.pool(Value::number(*n))?)),
             Kind::Bool(b) => self.emit(Constant(self.pool(Value::bool(*b))?)),
             Kind::Null => self.emit(Constant(self.pool(Value::null())?)),
@@ -242,6 +261,44 @@ impl Compiler<'_> {
                 }
                 self.emit(store);
             }
+            Kind::Update { op, target, prefix } => {
+                let store = match &self.program.node(*target).kind {
+                    Kind::Identifier(name) => {
+                        let slot = self.pool(cx.string(name)?)?;
+                        self.emit(Load(slot));
+                        Set(slot)
+                    }
+                    Kind::Member(object, key) => {
+                        let reg = self.reserve(2)?;
+                        self.visit(*object)?;
+                        self.emit(Save(reg));
+                        self.visit(*key)?;
+                        self.emit(ToKey);
+                        self.emit(Save(reg + 1));
+                        self.emit(Get(reg));
+                        Put(reg)
+                    }
+                    _ => { self.emit(Unsupported("update target")); return Ok(()); }
+                };
+                self.emit(Unary(Op::Add));
+                let previous = self.reserve(1)?;
+                self.emit(Save(previous));
+                self.emit(Constant(self.pool(Value::number(1.))?));
+                self.emit(Binary(if *op == Op::Increment { Op::Add } else { Op::Sub }, previous));
+                self.emit(store);
+                if !prefix { self.emit(Restore(previous)); }
+            }
+            Kind::Unary(Op::Delete, value) => match &self.program.node(*value).kind {
+                Kind::Member(obj, key) => {
+                    let receiver = self.reserve(1)?;
+                    self.visit(*obj)?;
+                    self.emit(Save(receiver));
+                    self.visit(*key)?;
+                    self.emit(Delete(receiver));
+                }
+                Kind::Identifier(_) => self.emit(Unsupported("delete binding")),
+                _ => { self.visit(*value)?; self.emit(Constant(self.pool(Value::bool(true))?)); }
+            },
             Kind::Unary(op, value) => {
                 if *op == Op::TypeOf && let Kind::Identifier(name) = &self.program.node(*value).kind {
                     self.emit(LoadOrUndefined(self.pool(cx.string(name)?)?));

@@ -3,7 +3,7 @@
 use js_runtime::*;
 
 const ARRAY_STATICS: &[Entry] = &[
-    unsupported_method("isArray", 1, "Array.isArray"),
+    method("isArray", 1, |_, args| Ok(Value::bool(args.get(0).downcast::<Array>().is_some()))),
     unsupported_method("from", 1, "Array.from"),
     unsupported_method("fromAsync", 1, "Array.fromAsync"),
     unsupported_method("of", 0, "Array.of"),
@@ -21,7 +21,7 @@ const ARRAY_PROTOTYPE: &[Entry] = &[
     unsupported_method("findLastIndex", 1, "Array.prototype.findLastIndex"),
     unsupported_method("lastIndexOf", 1, "Array.prototype.lastIndexOf"),
     unsupported_method("pop", 0, "Array.prototype.pop"),
-    unsupported_method("push", 1, "Array.prototype.push"),
+    method("push", 1, push),
     unsupported_method("reverse", 0, "Array.prototype.reverse"),
     unsupported_method("shift", 0, "Array.prototype.shift"),
     unsupported_method("unshift", 1, "Array.prototype.unshift"),
@@ -30,11 +30,11 @@ const ARRAY_PROTOTYPE: &[Entry] = &[
     unsupported_method("splice", 2, "Array.prototype.splice"),
     unsupported_method("includes", 1, "Array.prototype.includes"),
     unsupported_method("indexOf", 1, "Array.prototype.indexOf"),
-    unsupported_method("join", 1, "Array.prototype.join"),
+    method("join", 1, join),
     unsupported_method("keys", 0, "Array.prototype.keys"),
     unsupported_method("entries", 0, "Array.prototype.entries"),
     unsupported_method("values", 0, "Array.prototype.values"),
-    unsupported_method("forEach", 1, "Array.prototype.forEach"),
+    method("forEach", 1, for_each),
     unsupported_method("filter", 1, "Array.prototype.filter"),
     unsupported_method("flat", 0, "Array.prototype.flat"),
     unsupported_method("flatMap", 1, "Array.prototype.flatMap"),
@@ -55,3 +55,49 @@ const ARRAY_PROTOTYPE: &[Entry] = &[
 
 pub const ARRAY: Constructor = constructor("Array", 1, |cx, _| Err(cx.unsupported("Array")),
     ARRAY_STATICS, ARRAY_PROTOTYPE);
+
+fn push(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let object = cx.to_object(args.this())?;
+    let length = cx.key("length")?;
+    let mut size = cx.to_length(cx.get(object, length)?)?;
+    if size.saturating_add(args.count()) > 9_007_199_254_740_991 { return Err(cx.type_error("Invalid array length")); }
+    for i in 0..args.count() {
+        cx.poll()?;
+        cx.set(object, cx.key(&size.to_string())?, args.get(i))?;
+        size += 1;
+    }
+    let result = Value::number(size as f64);
+    cx.set(object, length, result)?;
+    Ok(result)
+}
+
+fn join(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let object = cx.to_object(args.this())?;
+    let length = cx.to_length(cx.get(object, cx.key("length")?)?)?;
+    let separator = if args.get(0).same_bits(Value::undefined()) { cx.string(",")? } else { cx.to_string(args.get(0))? };
+    let mut text = cx.string("")?;
+    for i in 0..length {
+        cx.poll()?;
+        if i != 0 { text = cx.concat(text, separator)?; }
+        let value = cx.get(object, cx.key(&i.to_string())?)?;
+        if !value.same_bits(Value::undefined()) && !value.same_bits(Value::null()) {
+            text = cx.concat(text, cx.to_string(value)?)?;
+        }
+    }
+    Ok(text)
+}
+
+fn for_each(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let object = cx.to_object(args.this())?;
+    let length = cx.to_length(cx.get(object, cx.key("length")?)?)?;
+    let callback = args.get(0);
+    if !cx.is_callable(callback) { return Err(cx.type_error("not a function")); }
+    for i in 0..length {
+        cx.poll()?;
+        let key = cx.key(&i.to_string())?;
+        if cx.has(object, key)? {
+            cx.call(callback, args.get(1), &[cx.get(object, key)?, Value::number(i as f64), object])?;
+        }
+    }
+    Ok(Value::undefined())
+}

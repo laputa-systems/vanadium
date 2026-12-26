@@ -29,7 +29,7 @@ pub const MATH: &[Entry] = &[
     unsupported_method("log10", 1, "Math.log10"),
     unsupported_method("max", 2, "Math.max"),
     unsupported_method("min", 2, "Math.min"),
-    unsupported_method("pow", 2, "Math.pow"),
+    method("pow", 2, |cx, args| Ok(Value::number(js_numbers::pow(cx.to_number(args.get(0))?, cx.to_number(args.get(1))?)))),
     unsupported_method("random", 0, "Math.random"),
     unsupported_method("round", 1, "Math.round"),
     unsupported_method("sign", 1, "Math.sign"),

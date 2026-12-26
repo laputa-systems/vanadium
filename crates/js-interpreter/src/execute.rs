@@ -3,6 +3,8 @@
 
 #[path = "objects/execute.rs"]
 mod objects;
+#[path = "loops/execute.rs"]
+mod loops;
 use super::{Bytecode, Instruction::*};
 use js_parser::Op;
 use js_runtime::{Args, Context, Descriptor, Function, Gc, Intrinsic, JsResult, Key, Lease, Limit, List, Object, Value, cell};
@@ -65,6 +67,15 @@ fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this: Value, ta
         cx.poll()?;
         let key = cx.to_property_key(params.get(i).ok_or(Limit)?)?;
         cx.define(bindings, key, args.get(i).unwrap_or(Value::undefined()))?;
+    }
+    if code.arguments && !code.arrow && !cx.has(bindings, cx.key("arguments")?)? {
+        let arguments = cx.object()?;
+        cx.define_property(arguments, cx.key("length")?, Descriptor::data(Value::number(args.len() as f64), true, false, true))?;
+        for i in 0..args.len() {
+            cx.poll()?;
+            cx.define(arguments, Key::index(i as u32).ok_or(Limit)?, args.get(i).ok_or(Limit)?)?;
+        }
+        cx.define(bindings, cx.key("arguments")?, arguments)?;
     }
     let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver))?;
     let base = cx.heap().registers().push_frame(code.registers.max(1))
@@ -205,6 +216,17 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                     return Err(cx.type_error("Cannot assign to read only property"));
                 }
             }
+            Delete(i) => {
+                let object = cx.to_object(registers.get(base + i))?;
+                let deleted = cx.delete(object, cx.to_property_key(acc)?)?;
+                if !deleted && code.strict { return Err(cx.type_error("Cannot delete property")); }
+                acc = Value::bool(deleted);
+            }
+            Enumerate => acc = loops::enumerate(cx, acc)?,
+            NextKey(reg, done) => {
+                if let Some(value) = loops::next(cx, registers.get(base + reg))? { acc = value; }
+                else { frame.pc.set(done); }
+            }
             Jump(to) => frame.pc.set(to),
             Branch(test, to) => if cx.to_boolean(acc) == test { frame.pc.set(to); },
             SaveEnvironment(i) => { registers.set(base + i, env.into()); }
@@ -231,6 +253,16 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             Binary(op, i) => {
                 let left = registers.get(base + i);
                 acc = match op {
+                    Op::Lt | Op::Le | Op::Gt | Op::Ge => {
+                        let a = cx.to_primitive(left, js_runtime::Hint::Number)?;
+                        let b = cx.to_primitive(acc, js_runtime::Hint::Number)?;
+                        let order = if a.downcast::<js_runtime::JsString>().is_some() && b.downcast::<js_runtime::JsString>().is_some() {
+                            cx.with_str(a, |x| cx.with_str(b, |y| Some(x.cmp(y))))??
+                        } else { cx.to_number(a)?.partial_cmp(&cx.to_number(b)?) };
+                        Value::bool(order.is_some_and(|cmp| match op {
+                            Op::Lt => cmp.is_lt(), Op::Le => cmp.is_le(), Op::Gt => cmp.is_gt(), _ => cmp.is_ge(),
+                        }))
+                    }
                     Op::StrictEq => Value::bool(cx.strict_equals(left, acc)),
                     Op::StrictNe => Value::bool(!cx.strict_equals(left, acc)),
                     Op::Add => cx.add(left, acc)?,

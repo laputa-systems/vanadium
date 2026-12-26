@@ -37,7 +37,7 @@ const STRING_PROTOTYPE: &[Entry] = &[
     unsupported_method("fontsize", 1, "String.prototype.fontsize"),
     unsupported_method("fixed", 0, "String.prototype.fixed"),
     unsupported_method("includes", 1, "String.prototype.includes"),
-    unsupported_method("indexOf", 1, "String.prototype.indexOf"),
+    method("indexOf", 1, index_of),
     unsupported_method("isWellFormed", 0, "String.prototype.isWellFormed"),
     unsupported_method("italics", 0, "String.prototype.italics"),
     unsupported_method("lastIndexOf", 1, "String.prototype.lastIndexOf"),
@@ -78,3 +78,21 @@ const STRING_PROTOTYPE: &[Entry] = &[
 
 pub const STRING: Constructor = constructor("String", 1, construct,
     STRING_STATICS, STRING_PROTOTYPE);
+
+fn index_of(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    if args.this().same_bits(Value::undefined()) || args.this().same_bits(Value::null()) {
+        return Err(cx.type_error("String.prototype.indexOf called on null or undefined"));
+    }
+    let value = cx.to_string(args.this())?;
+    let search = cx.to_string(args.get(0))?;
+    let position = cx.to_integer_or_infinity(args.get(1))? as usize;
+    cx.with_str(value, |s| cx.with_str(search, |needle| {
+        let start = position.min(s.len());
+        if needle.is_empty() { return Ok(Value::number(start as f64)); }
+        for (i, window) in s.windows(needle.len()).enumerate().skip(start) {
+            cx.poll()?;
+            if window == needle { return Ok(Value::number(i as f64)); }
+        }
+        Ok(Value::number(-1.))
+    }))??
+}

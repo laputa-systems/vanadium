@@ -23,6 +23,11 @@ impl Context {
 
     pub fn ordinary_has_instance(&self, target: Value, mut value: Value) -> JsResult<bool> {
         if !self.is_callable(target) || value.downcast::<Object>().is_none() { return Ok(false); }
+        if let Some(bound) = target.downcast::<crate::Function>().and_then(Gc::borrow)
+            .and_then(|f| f.data.get().downcast::<crate::BoundFunction>()).and_then(Gc::borrow) {
+            self.check_stack()?;
+            return self.instance_of(value, bound.target.get());
+        }
         let proto = self.get(target, self.key("prototype")?)?;
         if proto.downcast::<Object>().is_none() { return Err(self.type_error("Function has non-object prototype in instanceof check")); }
         loop {
