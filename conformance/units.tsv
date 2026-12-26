@@ -78,6 +78,9 @@ web-sizing	expert	web-lines	crates/web-css crates/web-layout	-	-
 web-ink	expert	web-text	crates/web-paint crates/web-page/tests/lines.rs	-	-
 web-block-edges	expert	web-sizing	crates/web-css crates/web-layout	-	-
 web-document-view	expert	web-node-messages web-dom-errors web-form-markup web-interrupt	crates/web-page/src/live.rs crates/web-page/src/live crates/web-html crates/web-page/tests/inspection.rs	-	-
+web-cancel	expert	web-interrupt web-node-messages	crates/web-protocol crates/web-page/src/scripts.rs crates/web-page/tests/preload.rs crates/wsh	-	-
+web-node-api	expert	web-dom-errors	crates/web-dom crates/web-api-dom crates/web-page/tests/nodes.rs	-	-
+web-background-clip	expert	web-block-edges web-ink	crates/web-css crates/web-layout crates/web-paint	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

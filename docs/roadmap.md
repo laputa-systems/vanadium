@@ -12,7 +12,7 @@ At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupp
 
 Manganese `11299422` exports two [page targets](page-shell.md#grading-a-page). Require 173804 of 176585 subtests in 1699 DOM and HTML documents and 3492 of 3848 CSS reference pairs. Extend both targets across the kept surface.
 
-The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. Viewport scrollbars and shell text layout remain unsupported. See [live documents](#live-documents) for scripts and the page protocol.
+The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. At `f1b98cb` all eight additional block-edge cases matched DOM, geometry and pixels in two fresh profiles. The Manganese font host on `30b82c0` matched ten full frames of text. Viewport scrollbars and fonts in `wsh` remain open. See [live documents](#live-documents) for scripts and the page protocol.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
@@ -121,6 +121,10 @@ The browser needs to inspect live nodes without invoking page-defined getters or
 - `web-sizing` implements minimum and maximum dimensions and their logical equivalents for horizontal left-to-right blocks. Include cascade order, percentages, box sizing, conflicting constraints and margins. Compare box geometry with Hydrogen.
 - `web-ink` converts grayscale mask coverage for the actual foreground before compositing, following the pinned [Skia mask gamma](https://skia.googlesource.com/skia/+/aa789d9bd566b9865add4070dc6777b3266c64e9/src/core/SkMaskGamma.cpp). At `bf3f56f`, the native host placed glyphs correctly but omitted contrast and gamma. Compare colored text and fractional positions as well as black on white.
 - `web-block-edges` adds horizontal left-to-right logical margins and padding, including shorthands and their interaction with physical edges. Implement block-axis `margin-trim` for supported normal-flow blocks, including collapsed margins and empty children. Use the CSS box references to distinguish missing layout from incorrect results.
+
+- `web-cancel` Poll for cancellation before evaluating each script. Carry a distinct interruption over the page protocol. A shell host that cancels without delivering a signal gets status 130 and no partial answer. Preserve signal termination for real interrupts. Document the assumption that both protocol peers run the same executable.
+- `web-node-api` Expose Node identity and read-only tree navigation for Documents, Elements, Text, Comment and DocumentType. Reuse the wrapper cache for every kind. Include nodeType, nodeName, ownerDocument, isConnected, textContent, parent, first and last child, adjacent siblings, contains and getRootNode. Check receiver validation, parser order and reachability across collection.
+- `web-background-clip` Implement the border, padding and content boxes of background-clip for solid colors. Account for shorthand resets, root and body propagation, transparency, asymmetric edges, scale, clipping and rounding. Keep images, unsupported layers and text clipping explicit. Compare with Hydrogen.
 
 ### JavaScript performance
 
