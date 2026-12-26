@@ -3,7 +3,7 @@
 //! The transport must reject truncated packets and unexpected ancillary data.
 //! An attachment length of `Some(n)` requires exactly one sealed attachment
 //! of that size, including when n is zero. The transport verifies the seals,
-//! length and contents separately. No handles or attachment bytes occur here.
+//! length and contents separately. Packets contain no handles or inline attachment bytes.
 //! The browser retains outstanding requests and consumes each exactly once.
 //!
 //! ```
@@ -60,9 +60,11 @@
 //! # Ok::<(), web_protocol::Error>(())
 //! ```
 
+mod snapshot;
 mod utf16;
 mod wire;
 
+pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 pub use utf16::Utf16;
 
 use std::fmt;
@@ -84,13 +86,15 @@ pub const MAX_PRELOADS: usize = 128;
 pub const MAX_SCRIPT: usize = 1 << 20;
 /// Maximum UTF-16LE attachment size in bytes for titles and primitive strings.
 pub const MAX_STRING: usize = 8 << 20;
+/// Maximum selector attachment bytes. The page enforces its UTF-8 parser limit.
+pub const MAX_SELECTOR: usize = 128 << 10;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
 /// Largest packet, including its header and excluding sealed attachments.
 pub const MAX_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
 const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_PACKET);
 
-/// An invalid packet, locally constructed message or request/reply pairing.
+/// An invalid packet, attachment, locally constructed message or request/reply pairing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     PacketTooLarge,
@@ -105,6 +109,8 @@ pub enum Error {
     InvalidReference,
     InvalidUtf8,
     InvalidPath,
+    InvalidNode,
+    InvalidSnapshot,
     AttachmentTooLarge,
     OddUtf16Length,
     UnknownPrimitive(u8),
@@ -126,7 +132,9 @@ impl fmt::Display for Error {
             Self::ZeroSerial => "zero resource serial",
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
             Self::InvalidReference => "invalid resource reference",
-            Self::InvalidUtf8 => "invalid UTF-8 in path or resource reference",
+            Self::InvalidUtf8 => "invalid UTF-8 in page data",
+            Self::InvalidNode => "node number exceeds the document limit",
+            Self::InvalidSnapshot => "invalid document snapshot",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
@@ -163,6 +171,8 @@ impl fmt::Display for Failure {
         })
     }
 }
+
+impl std::error::Error for Failure {}
 
 /// A returned or thrown script value. Strings travel separately, even when empty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -229,6 +239,14 @@ pub enum ToPage {
     Title { id: NonZeroU64 },
     /// Serialize the current document after any script mutations.
     Serialize { id: NonZeroU64 },
+    /// Read the live document tree in preorder. Node numbers are zero-based
+    /// indices in this snapshot. The embedder must invalidate stale numbers.
+    Snapshot { id: NonZeroU64 },
+    /// First matching descendant of the document (zero) or an element.
+    /// Supply one sealed [Utf16::Selector] attachment, even for empty input.
+    Query { id: NonZeroU64, scope: u32, bytes: u32 },
+    /// Request [FromPage::Serialized] for a node, including the document (zero).
+    OuterHtml { id: NonZeroU64, node: u32 },
     /// Install one main-world initialization script before commit. Supply
     /// a sealed UTF-16LE attachment, even if the script is empty.
     Preload { id: NonZeroU64, bytes: u32 },
@@ -259,11 +277,20 @@ pub enum FromPage {
     Thrown { id: NonZeroU64, value: Primitive },
     /// One sealed UTF-8 serialization of the live DOM, at most [MAX_DOM] bytes.
     Serialized { id: NonZeroU64, bytes: u32 },
+    /// One sealed tree attachment encoded with [encode_snapshot].
+    Snapshot { id: NonZeroU64, bytes: u32 },
+    /// A matching element number or no match. No attachment in either case.
+    Selected { id: NonZeroU64, node: Option<NonZeroU32> },
     /// Acknowledge [ToPage::Preload] without an attachment or execution result.
     Prepared { id: NonZeroU64 },
     /// A nonempty UTF-8 reference without control characters. The page
     /// supplies neither an origin nor a base URL. The ID names the commit.
     Fetch { id: NonZeroU64, serial: NonZeroU32, destination: Destination, reference: String },
+}
+
+fn validate_node(number: u32) -> Result<(), Error> {
+    if number >= MAX_NODES as u32 { return Err(Error::InvalidNode); }
+    Ok(())
 }
 
 fn attachment(bytes: u32, max: usize) -> Result<Option<usize>, Error> {
@@ -293,6 +320,7 @@ impl ToPage {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
+            | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
         }
     }
@@ -300,7 +328,7 @@ impl ToPage {
     /// Validate the browser message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid paths, attachment lengths and frame dimensions.
+    /// Rejects invalid paths, node numbers, attachment lengths and frame dimensions.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Commit { path, bytes, .. } => {
@@ -311,7 +339,15 @@ impl ToPage {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
-            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } => Ok(None),
+            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. } => Ok(None),
+            Self::Query { scope, bytes, .. } => {
+                validate_node(*scope)?;
+                Utf16::Selector.attachment(*bytes)
+            }
+            Self::OuterHtml { node, .. } => {
+                validate_node(*node)?;
+                Ok(None)
+            }
             Self::Evaluate { bytes, .. } | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
@@ -347,17 +383,25 @@ impl FromPage {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
-            | Self::Fetch { id, .. } => *id,
+            | Self::Snapshot { id, .. } | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
         }
     }
 
     /// Validate the page message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid attachment lengths, frame dimensions and references.
+    /// Rejects invalid attachment lengths, node numbers, frame dimensions and references.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
+            Self::Snapshot { bytes, .. } => {
+                if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
+                attachment(*bytes, MAX_DOM)
+            }
+            Self::Selected { node, .. } => {
+                if let Some(index) = node { validate_node(index.get())?; }
+                Ok(None)
+            }
             Self::Frame { width, height, .. } => frame_bytes(*width, *height).map(Some),
             Self::Title { bytes, .. } => Utf16::String.attachment(*bytes),
             Self::Evaluated { value, .. } | Self::Thrown { value, .. } => match value {
@@ -389,7 +433,9 @@ impl FromPage {
     }
 
     /// Check a terminal reply against the browser's retained request.
-    /// Nested resource exchanges never qualify as terminal replies.
+    /// Nested resource exchanges never qualify as terminal replies. A selected
+    /// node must follow the scope in preorder. The embedder checks membership
+    /// and ancestry against the live tree, which these packets do not carry.
     ///
     /// # Errors
     /// Rejects invalid messages and mismatched identifiers, operations or dimensions.
@@ -401,7 +447,12 @@ impl FromPage {
             (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
-            (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
+            (ToPage::Query { scope, .. }, Self::Selected { node, .. })
+                if node.is_none_or(|n| n.get() > *scope) => Ok(()),
+            (ToPage::Query { .. }, Self::Failed { .. })
+            | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })
+            | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
+            | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
             | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })
             | (ToPage::Title { .. }, Self::Title { .. } | Self::Failed { .. })
             | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })

@@ -2,13 +2,15 @@
 //! Integers are little-endian. Commit carries a u32 byte count, u16 path
 //! byte count and UTF-8 path. Loaded carries a u32 byte count. Render and
 //! Frame carry two u32 dimensions. Failed carries a single reason byte.
-//! Title and Serialize requests have no payload. Their replies, Evaluate,
+//! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings.
 //! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
 //! the serial. FetchFailed carries one failure code after the serial.
+//! Query carries a u32 scope and byte count. OuterHtml carries a u32 node.
+//! Selected carries a u32 element index or zero for no match.
 
 use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, Primitive, ToPage};
 use std::num::{NonZeroU32, NonZeroU64};
@@ -30,6 +32,9 @@ const FETCHED: u8 = 7;
 const FETCH_FAILED: u8 = 8;
 const PRELOAD: u8 = 9;
 const EXECUTE: u8 = 10;
+const GET_SNAPSHOT: u8 = 11;
+const QUERY: u8 = 12;
+const OUTER_HTML: u8 = 13;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -42,6 +47,8 @@ const SERIALIZED: u8 = 8;
 const FETCH: u8 = 9;
 const PREPARED: u8 = 10;
 const EXECUTED: u8 = 11;
+const SNAPSHOT: u8 = 12;
+const SELECTED: u8 = 13;
 
 impl Destination {
     const STYLE: u8 = 1;
@@ -148,31 +155,31 @@ fn append_text(out: &mut Vec<u8>, text: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn byte_count(direction: Direction, tag: u8, id: NonZeroU64, bytes: u32) -> Vec<u8> {
+fn word(direction: Direction, tag: u8, id: NonZeroU64, value: u32) -> Vec<u8> {
     let mut out = header(direction, tag, id, 4);
-    out.extend_from_slice(&bytes.to_le_bytes());
+    out.extend_from_slice(&value.to_le_bytes());
     out
 }
 
-fn dimensions(direction: Direction, tag: u8, id: NonZeroU64, width: u32, height: u32) -> Vec<u8> {
+fn pair(direction: Direction, tag: u8, id: NonZeroU64, first: u32, second: u32) -> Vec<u8> {
     let mut out = header(direction, tag, id, 8);
-    out.extend_from_slice(&width.to_le_bytes());
-    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&first.to_le_bytes());
+    out.extend_from_slice(&second.to_le_bytes());
     out
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(super) struct Reader<'a>(pub(super) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn read<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+    pub(super) fn read<const N: usize>(&mut self) -> Result<[u8; N], Error> {
         let (field, rest) = self.0.split_first_chunk().ok_or(Error::Truncated)?;
         self.0 = rest;
         Ok(*field)
     }
 
-    fn byte(&mut self) -> Result<u8, Error> { self.read().map(u8::from_le_bytes) }
+    pub(super) fn byte(&mut self) -> Result<u8, Error> { self.read().map(u8::from_le_bytes) }
 
-    fn number(&mut self) -> Result<u32, Error> { self.read().map(u32::from_le_bytes) }
+    pub(super) fn number(&mut self) -> Result<u32, Error> { self.read().map(u32::from_le_bytes) }
 
     fn serial(&mut self) -> Result<NonZeroU32, Error> {
         NonZeroU32::new(self.number()?).ok_or(Error::ZeroSerial)
@@ -180,6 +187,10 @@ impl<'a> Reader<'a> {
 
     fn text(&mut self) -> Result<String, Error> {
         let len = usize::from(u16::from_le_bytes(self.read()?));
+        self.utf8(len)
+    }
+
+    pub(super) fn utf8(&mut self, len: usize) -> Result<String, Error> {
         let (bytes, rest) = self.0.split_at_checked(len).ok_or(Error::Truncated)?;
         self.0 = rest;
         Ok(std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?.into())
@@ -194,7 +205,7 @@ impl<'a> Reader<'a> {
         Ok((tag, id))
     }
 
-    fn finish(self) -> Result<(), Error> {
+    pub(super) fn finish(self) -> Result<(), Error> {
         if self.0.is_empty() { Ok(()) } else { Err(Error::TrailingData) }
     }
 }
@@ -213,11 +224,14 @@ impl ToPage {
                 append_text(&mut out, path)?;
                 out
             }
-            Self::Render { id, width, height } => dimensions(Direction::To, RENDER, *id, *width, *height),
+            Self::Render { id, width, height } => pair(Direction::To, RENDER, *id, *width, *height),
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
-            Self::Evaluate { id, bytes } => byte_count(Direction::To, EVALUATE, *id, *bytes),
-            Self::Execute { id, bytes } => byte_count(Direction::To, EXECUTE, *id, *bytes),
-            Self::Preload { id, bytes } => byte_count(Direction::To, PRELOAD, *id, *bytes),
+            Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
+            Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
+            Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
+            Self::OuterHtml { id, node } => word(Direction::To, OUTER_HTML, *id, *node),
+            Self::Execute { id, bytes } => word(Direction::To, EXECUTE, *id, *bytes),
+            Self::Preload { id, bytes } => word(Direction::To, PRELOAD, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
             Self::Fetched { id, serial, path, bytes } => {
@@ -249,6 +263,9 @@ impl ToPage {
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
             STOP => Self::Stop { id },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
+            GET_SNAPSHOT => Self::Snapshot { id },
+            QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
+            OUTER_HTML => Self::OuterHtml { id, node: reader.number()? },
             EXECUTE => Self::Execute { id, bytes: reader.number()? },
             PRELOAD => Self::Preload { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
@@ -273,20 +290,22 @@ impl FromPage {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         self.attachment_len()?;
         Ok(match *self {
-            Self::Loaded { id, bytes } => byte_count(Direction::From, LOADED, id, bytes),
-            Self::Frame { id, width, height } => dimensions(Direction::From, FRAME, id, width, height),
+            Self::Loaded { id, bytes } => word(Direction::From, LOADED, id, bytes),
+            Self::Frame { id, width, height } => pair(Direction::From, FRAME, id, width, height),
             Self::Failed { id, reason } => {
                 let mut out = header(Direction::From, FAILED, id, 1);
                 out.push(reason.code());
                 out
             }
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
+            Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
+            Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
             Self::Prepared { id } => header(Direction::From, PREPARED, id, 0),
             Self::Evaluated { id, value } => value.reply(EVALUATED, id),
-            Self::Title { id, bytes } => byte_count(Direction::From, TITLE, id, bytes),
+            Self::Title { id, bytes } => word(Direction::From, TITLE, id, bytes),
             Self::Thrown { id, value } => value.reply(THROWN, id),
-            Self::Serialized { id, bytes } => byte_count(Direction::From, SERIALIZED, id, bytes),
+            Self::Serialized { id, bytes } => word(Direction::From, SERIALIZED, id, bytes),
             Self::Fetch { id, serial, destination, ref reference } => {
                 let mut out = header(Direction::From, FETCH, id, 7 + reference.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -313,6 +332,8 @@ impl FromPage {
                 Self::Failed { id, reason }
             }
             STOPPED => Self::Stopped { id },
+            SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
+            SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },
             PREPARED => Self::Prepared { id },
             EVALUATED => Self::Evaluated { id, value: Primitive::read(&mut reader)? },

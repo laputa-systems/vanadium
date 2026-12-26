@@ -39,6 +39,11 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x0a\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Preload { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x09\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::Snapshot { id }, &b"VP\x01\x01\x0b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::Query { id, scope: 258, bytes: 4 },
+            &b"VP\x01\x01\x0c\x01\x02\x03\x04\x05\x06\x07\x08\x02\x01\0\0\x04\0\0\0"[..], Some(4)),
+        (ToPage::OuterHtml { id, node: 258 },
+            &b"VP\x01\x01\x0d\x01\x02\x03\x04\x05\x06\x07\x08\x02\x01\0\0"[..], None),
         (ToPage::Title { id }, &b"VP\x01\x01\x05\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Serialize { id }, &b"VP\x01\x01\x06\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Render { id, width: 800, height: 600 },
@@ -67,6 +72,9 @@ fn version_one_page_packets() {
         (FromPage::Failed { id, reason: Failure::Exception }, &[3, 5][..], None),
         (FromPage::Stopped { id }, &[4][..], None),
         (FromPage::Prepared { id }, &[10][..], None),
+        (FromPage::Snapshot { id, bytes: 258 }, &[12, 2, 1, 0, 0][..], Some(258)),
+        (FromPage::Selected { id, node: None }, &[13, 0, 0, 0, 0][..], None),
+        (FromPage::Selected { id, node: NonZeroU32::new(258) }, &[13, 2, 1, 0, 0][..], None),
         (FromPage::Executed { id }, &[11][..], None),
         (FromPage::Evaluated { id, value: Primitive::Undefined }, &[5, 1][..], None),
         (FromPage::Evaluated { id, value: Primitive::Null }, &[5, 2][..], None),
@@ -103,11 +111,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=10).contains(&tag) {
+        if !(1..=13).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=11).contains(&tag) {
+        if !(1..=13).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -313,6 +321,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         commit("/", 0), ToPage::Render { id, width: 1, height: 1 }, ToPage::Stop { id },
         ToPage::Evaluate { id, bytes: 0 }, ToPage::Title { id }, ToPage::Serialize { id },
         ToPage::Preload { id, bytes: 0 }, ToPage::Execute { id, bytes: 0 },
+        ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -324,9 +333,13 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Serialized { id, bytes: 0 }, 5),
         (FromPage::Prepared { id }, 6),
         (FromPage::Executed { id }, 7),
+        (FromPage::Snapshot { id, bytes: 100 }, 8),
+        (FromPage::Selected { id, node: None }, 9),
+        (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
         for (i, request) in requests.iter().enumerate() {
-            let expected = if i == request_index { Ok(()) } else { Err(Error::UnexpectedReply) };
+            let outer = matches!((request, &reply), (ToPage::OuterHtml { .. }, FromPage::Serialized { .. }));
+            let expected = if i == request_index || outer { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
         }
     }
@@ -345,6 +358,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     }
     let id = NonZeroU64::MAX;
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
+                  FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Thrown { id, value }] {
         for request in &requests {
             assert_eq!(reply.validate_reply(request), Err(Error::UnexpectedReply));
@@ -539,6 +553,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Title { id }, ToPage::Serialize { id }, ToPage::Render { id, width: 1, height: 1 },
         ToPage::Evaluate { id, bytes: 0 }, ToPage::Preload { id, bytes: 0 }, ToPage::Stop { id },
         ToPage::Execute { id, bytes: 0 },
+        ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -625,3 +640,5 @@ fn check_script_ack(request: fn(NonZeroU64, u32) -> ToPage, ack: FromPage) {
         assert_eq!(response.validate_fetch_reply(&ack), wrong);
     }
 }
+
+mod nodes;
