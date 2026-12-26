@@ -157,6 +157,17 @@ At 800 by 600, use a standards document with a body containing `<div id=t style=
 - `web-shell-options` Describe required and optional flags once for parsing and help, including the one-use font path. Cover duplicate and missing arguments and explicit help in parser tests.
 - `web-async-messages` Let the browser take queued asynchronous requests and deliver completion or failure separately. Give each request a nonzero serial scoped to the page. Use bounded GET references and sealed response bytes with validated status. Keep the blocking parser protocol unchanged. Test invalid frames and size limits.
 
+- `web-window-stack` Run the shell page on an owned thread with a known stack as vsh does, keeping signal ownership in the initiating thread. On Threadripper with stock Rust and strict Forge a direct command silently missed the id in <body><script>document.body.id='changed'</script> while the same engine on a test thread changed it. Exercise the executable, cancellation and failure propagation. No resource or signal bypass.
+- `web-fragment-positions` Retain inline fragment boundaries needed for Hydrogen subpixel placement. The full frames of the following three divs differed after the inline unit. Each flattened control matched. Compare both before and after, including collapsed spaces, shaping across spans and fractional origins. Keep the ten original text controls exact. No per-fixture logic.
+
+```html
+<div>f<span>i</span> <span style='color:red'><data>red</data> words</span> end</div>
+<div><span>Some <span> nested </span> <time> words</time> <span> from</span> markup.</span></div>
+<div>A <span style='display:none'>no</span> B <br>  C <span> D  </span>  E</div>
+```
+
+Use an HTML doctype at 800 by 600 with the default face. On the last line the left edge of E is 38.125 CSS pixels. Hydrogen gives the preceding fragments widths of 14.28125 and 15.84375. Accumulating the unrounded advances gives 38.112, on the other side of the nearest quarter-pixel boundary. Verify the rounding rule across independent examples before adopting it.
+
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.

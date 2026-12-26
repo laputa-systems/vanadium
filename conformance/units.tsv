@@ -99,6 +99,8 @@ web-request-queue	expert	web-shell-font web-embedder web-test-report	crates/web-
 web-live-input	expert	web-dom-events web-test-report web-pointer-messages web-inline-flow web-request-queue	crates/web-page/src/live.rs crates/web-page/src/live/input.rs crates/web-page/src/scripts.rs crates/web-page/tests/input.rs	-	-
 web-shell-options	expert	web-shell-font	crates/wsh/src/cli.rs	-	-
 web-async-messages	expert	web-pointer-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/request.rs	-	-
+web-window-stack	expert	web-font-interface	crates/wsh/src/main.rs crates/wsh/tests/evaluation.rs	-	-
+web-fragment-positions	expert	web-inline-flow web-font-interface	crates/web-layout crates/web-font/src/lib.rs crates/web-page/tests/lines.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
