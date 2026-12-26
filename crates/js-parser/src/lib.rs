@@ -149,6 +149,15 @@ impl Function {
     }
 }
 
+/// Class members and initialization blocks in source order.
+#[derive(Debug)]
+pub enum ClassElement {
+    Method(ClassMethod),
+    Field(ClassField),
+    /// A [`Kind::Block`] with its own lexical and var scope.
+    StaticBlock(Id),
+}
+
 #[derive(Debug)]
 pub struct ClassMethod {
     pub key: Id,
@@ -204,7 +213,7 @@ pub enum Kind {
     ArrayPattern { elements: Vec<Option<Id>>, rest: Option<Id> },
     BindingDefault { target: Id, value: Id },
     Function(Function),
-    Class { name: Option<String>, extends: Option<Id>, methods: Vec<ClassMethod>, fields: Vec<ClassField>, declaration: bool },
+    Class { name: Option<String>, extends: Option<Id>, elements: Vec<ClassElement>, declaration: bool },
     Super,
     PrivateName(String),
     NewTarget,

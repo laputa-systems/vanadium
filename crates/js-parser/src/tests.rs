@@ -1,4 +1,4 @@
-use crate::{Binding, Error, ErrorKind, Goal, Id, Kind, Op, Program, parse};
+use crate::{Binding, ClassElement, Error, ErrorKind, Goal, Id, Kind, Op, Program, parse};
 
 fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
@@ -222,14 +222,15 @@ fn tagged_template_preserves_raw_and_invalid_escapes() {
 #[test]
 fn class_and_literal_property_forms() {
     let p = script("class C extends Base {constructor(...args){super(...args)} static get [k](){return this}}");
-    let Kind::Class { methods, extends: Some(_), declaration: true, .. } = &p.node(p.body[0]).kind else { panic!() };
-    assert!(!methods[0].is_static);
-    let Kind::Function(ctor) = &p.node(methods[0].function).kind else { panic!() };
+    let Kind::Class { elements, extends: Some(_), declaration: true, .. } = &p.node(p.body[0]).kind else { panic!() };
+    let [ClassElement::Method(ctor), ClassElement::Method(getter)] = elements.as_slice() else { panic!() };
+    assert!(!ctor.is_static);
+    let Kind::Function(ctor) = &p.node(ctor.function).kind else { panic!() };
     assert!(ctor.strict && ctor.rest);
     let Kind::Expression(call) = p.node(ctor.body[0]).kind else { panic!() };
     let Kind::Call(callee, _) = p.node(call).kind else { panic!() };
     assert!(matches!(p.node(callee).kind, Kind::Super));
-    assert!(methods[1].is_static && methods[1].computed);
+    assert!(getter.is_static && getter.computed);
     assert!(!p.strict);
     let p = script("({ '__proto__': x, ['__proto__']: y, __proto__, __proto__(){} })");
     let Kind::Object(props) = &p.node(expression(&p, 0)).kind else { panic!() };
@@ -318,9 +319,10 @@ fn decimal_escapes_follow_directive_and_template_context() {
 #[test]
 fn private_names_and_optional_chains() {
     let p = script("class C {m(){return this.#field ??= obj?.a.b?.(x)} #field; get #a(){} set #a(v){} }");
-    let Kind::Class { fields, methods, .. } = &p.node(p.body[0]).kind else { panic!() };
-    assert_eq!(methods.len(), 3);
-    assert!(matches!(&p.node(fields[0].key).kind, Kind::PrivateName(s) if s == "field"));
+    let Kind::Class { elements, .. } = &p.node(p.body[0]).kind else { panic!() };
+    let [ClassElement::Method(_), ClassElement::Field(field), ClassElement::Method(_), ClassElement::Method(_)] =
+        elements.as_slice() else { panic!() };
+    assert!(matches!(&p.node(field.key).kind, Kind::PrivateName(s) if s == "field"));
     let p = script("obj?.a.b?.(x) ?? fallback; (obj?.a).b;");
     let Kind::Binary(Op::Nullish, left, _) = p.node(expression(&p, 0)).kind else { panic!() };
     let Kind::Chain(chain) = p.node(left).kind else { panic!() };
@@ -697,4 +699,59 @@ fn reject_illegal_resource_declarations() {
     reject("function f(){await using x = null}", Goal::Module);
     reject("for (await using x in obj);", Goal::Module);
     reject("switch(x){case 1: await using x = null;}", Goal::Module);
+}
+
+#[test]
+fn class_elements_keep_source_order_and_static_scopes() {
+    let src = "class C { static a = 1; static { { var x; } let y; } m(){} static\n{ var x; using y = null; } #z; }";
+    let p = script(src);
+    let class = p.node(p.body[0]);
+    let Kind::Class { elements, .. } = &class.kind else { panic!() };
+    let [
+        ClassElement::Field(a), ClassElement::StaticBlock(first), ClassElement::Method(m),
+        ClassElement::StaticBlock(second), ClassElement::Field(z),
+    ] = elements.as_slice() else { panic!() };
+    assert!(a.is_static && !m.is_static && !z.is_static);
+    let first = p.node(*first);
+    let second = p.node(*second);
+    assert_eq!(&units(src)[first.start..first.end], units("static { { var x; } let y; }"));
+    assert_ne!(first.scope, second.scope);
+    for block in [first, second] {
+        assert_eq!(p.scopes[block.scope].parent, Some(class.scope));
+        assert_eq!(p.scopes[block.scope].bindings["x"], Binding::Var);
+    }
+    assert_eq!(p.scopes[first.scope].bindings["y"], Binding::Let);
+    assert_eq!(p.scopes[second.scope].bindings["y"], Binding::Const);
+    assert!(!p.scopes[class.scope].bindings.contains_key("x"));
+    assert!(!p.scopes[0].bindings.contains_key("x"));
+    let Kind::Block(body) = &second.kind else { panic!() };
+    assert!(matches!(p.node(body[1]).kind, Kind::ResourceDeclaration { asynchronous: false, .. }));
+}
+
+#[test]
+fn static_blocks_reset_control_flow_and_restore_enclosing_contexts() {
+    script("class C extends B { static { this.#x = super.value; new.target; } static #x; static {} }");
+    script("class C { static; static(){} static { loop: for (;;) { break loop; } } }");
+    script("async function f(){ outer: while (1) { class C {static {outer: while (1) break outer;}} await p; break outer; } return arguments }");
+    script("class C { static { (() => {let await; return await}); (function await(await){return arguments}); } }");
+    script("class C { static { ({arguments: 1, await: 2, m(){return arguments}}); async function f(){await p} } }");
+    script("function* g(){class C {static {function* f(){yield 1}}} yield 2}");
+    for src in [
+        "function f(){ class C { static { {return;} } } }",
+        "while (1) { class C {static {break;}} }",
+        "outer: while (1) { class C {static {continue outer;}} }",
+        "switch (x) {case 1: class C {static {break;}}}",
+        "class C {static {let x; {var x;}}}", "class C {static {var x; const x = 1}}",
+        "class C {static {super()}}", "class C {static {this.#missing}}",
+        "class C {static {arguments}}", "class C {static {() => ({arguments})}}",
+        "class C {static {function f(){} arguments}}", "class C {static {await;}}",
+        "class C {static {(p = await) => p}}", "class C {static {function await(){}}}",
+        "class C {static {await using x = null}}", "class C {static {using await = null}}",
+        "async function f(){class C {static {await p}}}",
+        "function* g(){class C {static {yield 1}}}",
+        "class C {static {with(obj){}}}", r"class C {st\u0061tic {}}",
+    ] {
+        reject(src, Goal::Script);
+    }
+    reject("class C {static {for await (const x of y);}}", Goal::Module);
 }
