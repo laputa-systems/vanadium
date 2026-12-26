@@ -149,6 +149,32 @@ pub fn parse_with_script_sources<'a, E: From<web_dom::Error>>(
     bytes: &[u8],
     mut run: impl FnMut(&Tree<'a>, Script<'_>) -> std::result::Result<(), E>,
 ) -> std::result::Result<Tree<'a>, E> {
+    parse_with_events(cx, bytes, |tree, event| match event {
+        ParseEvent::DocumentStart => Ok(()),
+        ParseEvent::Script(source) => run(tree, source),
+    })
+}
+
+/// Points at which the parser exposes the live document to its caller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParseEvent<'a> {
+    /// The empty document, before the first token or implied element.
+    DocumentStart,
+    /// A complete parser-blocking classic script.
+    Script(Script<'a>),
+}
+
+/// Parse HTML, pausing once at document start and then at each executable script.
+/// Input size and encoding are checked before creating the document. Every
+/// callback sees the same tree, including only nodes inserted so far.
+///
+/// # Errors
+/// Returns markup and resource errors or the first callback failure.
+pub fn parse_with_events<'a, E: From<web_dom::Error>>(
+    cx: &'a Context,
+    bytes: &[u8],
+    mut run: impl FnMut(&Tree<'a>, ParseEvent<'_>) -> std::result::Result<(), E>,
+) -> std::result::Result<Tree<'a>, E> {
     use Mode::*;
     if bytes.len() > 1 << 20 { return Err(Limit.into()); }
     let source = std::str::from_utf8(bytes).map_err(|_| Unsupported("document encoding"))?;
@@ -156,6 +182,7 @@ pub fn parse_with_script_sources<'a, E: From<web_dom::Error>>(
     let normalized = source.strip_prefix('\u{feff}').unwrap_or(source).replace("\r\n", "\n").replace('\r', "\n");
     let mut input = normalized.as_str();
     let mut tree = Tree::new(cx)?;
+    run(&tree, ParseEvent::DocumentStart)?;
     let mut mode = BeforeHtml;
     let mut siblings = Siblings::default();
     let mut trailing = Siblings::default();
@@ -274,7 +301,7 @@ pub fn parse_with_script_sources<'a, E: From<web_dom::Error>>(
                     scripts.charge(if source.is_some() { tree.count() } else { 0 })?;
                     if let Some(source) = source {
                         tree.checkpoint()?;
-                        run(&tree, source)?;
+                        run(&tree, ParseEvent::Script(source))?;
                     }
                 } else if matches!(tag.as_str(), "style" | "title") {
                     let text = token::raw(&mut input, &tag)?;
@@ -401,4 +428,37 @@ fn serialization_requires_complete_subtree_ranges() {
     assert_eq!(serialize(&tree), Err(Limit));
     tree.close().unwrap();
     assert_eq!(serialize(&tree).unwrap(), "<html></html>");
+}
+
+#[test]
+fn document_start_precedes_all_tokens_and_can_abort_parsing() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let html = b"<!doctype html><!--first--><script>1</script>";
+    let mut events = 0;
+    let tree = parse_with_events(&cx, html, |tree, event| -> Result<()> {
+        match events {
+            0 => {
+                assert_eq!(event, ParseEvent::DocumentStart);
+                assert_eq!(tree.count(), 1);
+                assert_eq!(tree.node(0)?.end(), 1);
+                assert_eq!(serialize(tree)?, "");
+            }
+            1 => {
+                assert_eq!(event, ParseEvent::Script(Script::Inline("1")));
+                assert!(matches!(&*tree.node(1)?.data(), Data::Doctype));
+            }
+            _ => panic!("unexpected parser callback"),
+        }
+        events += 1;
+        Ok(())
+    }).unwrap();
+    assert_eq!(events, 2);
+    assert!(serialize(&tree).unwrap().contains("<body></body>"));
+    let failed = parse_with_events(&cx, b"<unrecognized>", |_, event| {
+        assert_eq!(event, ParseEvent::DocumentStart);
+        Err(Limit)
+    });
+    assert!(matches!(failed, Err(Limit)));
+    let malformed: Result<_> = parse_with_events(&cx, b"\xff", |_, _| panic!("invalid encoding"));
+    assert!(matches!(malformed, Err(Unsupported("document encoding"))));
 }

@@ -46,10 +46,14 @@ impl Scripts {
             if i % 4096 == 0 { poll(cx)?; }
             units.push(unit);
         }
+        self.execute_units(cx, units.as_slice())
+    }
+
+    pub(super) fn execute_units(&self, cx: &Context, source: &[u16]) -> Result<(), Error> {
         cx.in_realm(self.0.realm.get(), || {
             // An uncaught exception ends that script or job. The host does
             // not yet dispatch error events. Stops still abort the load.
-            if let Err(error) = js_engine::evaluate(cx, units.as_slice(), Goal::Script) {
+            if let Err(error) = js_engine::evaluate(cx, source, Goal::Script) {
                 Throw::from(error).exception()?;
             }
             cx.poll()?;

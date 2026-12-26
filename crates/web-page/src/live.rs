@@ -9,11 +9,33 @@ pub(super) struct Loaded<'a> {
 
 impl<'a> Loaded<'a> {
     pub(super) fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<(Self, Option<Scripts>), Error> {
+        Self::load_with_scripts(cx, path, bytes, host, &[])
+    }
+
+    fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
+        initial: &[&[u16]]) -> Result<(Self, Option<Scripts>), Error> {
+        if initial.len() > web_protocol::MAX_PRELOADS { return Err(Error::Limit); }
+        let mut remaining = web_protocol::MAX_SCRIPT;
+        for &source in initial {
+            remaining = remaining.checked_sub(std::mem::size_of_val(source)).ok_or(Error::Limit)?;
+        }
         let mut scripts = None;
         let mut loader = Loader::new(cx, host, path, bytes.len())?;
         let mut styles = web_css::Styles::default();
         let mut next = 1;
-        let tree = web_html::parse_with_script_sources(cx, bytes, |tree, source| -> Result<(), Error> {
+        let tree = web_html::parse_with_events(cx, bytes, |tree, event| -> Result<(), Error> {
+            let source = match event {
+                web_html::ParseEvent::DocumentStart => {
+                    if !initial.is_empty() {
+                        let window = scripts.insert(Scripts::new(cx, tree)?);
+                        for &source in initial {
+                            window.execute_units(cx, source)?;
+                        }
+                    }
+                    return Ok(());
+                }
+                web_html::ParseEvent::Script(source) => source,
+            };
             // Finish blocking sheets in source order before entering the window.
             sheets(tree, next, &mut loader, &mut styles)?;
             next = tree.count();
@@ -80,7 +102,34 @@ impl<'a> Page<'a> {
     /// # Errors
     /// Returns the first resource, parsing, style or realm initialization error.
     pub fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<Self, Error> {
-        let (loaded, scripts) = Loaded::load(cx, path, bytes, host)?;
+        Self::load_with_scripts(cx, path, bytes, host, &[])
+    }
+
+    /// Run initialization scripts on the empty document before parsing HTML.
+    /// Each source is a separate UTF-16 classic script in the same window as
+    /// subsequent page scripts and [evaluations](Self::evaluate). Jobs run after
+    /// each script. Ordinary exceptions end only that script or job, as in
+    /// [`Self::load`]. Sources are borrowed only for loading and never inserted
+    /// into the tree.
+    ///
+    /// ```
+    /// # fn load(cx: &js_engine::Context, host: &mut impl web_page::Host) -> Result<(), web_page::Error> {
+    /// let mut script = js_engine::Buf::new();
+    /// for unit in "let first = document.title".encode_utf16() { script.push(unit); }
+    /// let html = b"<title>New</title><body><script>document.body.id = first + document.title</script>";
+    /// let page = web_page::Page::load_with_scripts(cx, "/", html, host, &[script.as_slice()])?;
+    /// assert!(page.serialize()?.contains("<body id=\"New\">"));
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`Error::Limit`] before execution for more than 128 scripts or
+    /// more than 1 MiB of combined UTF-16LE source. Other errors are as in
+    /// [`Self::load`], including execution stops.
+    pub fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
+        scripts: &[&[u16]]) -> Result<Self, Error> {
+        let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts)?;
         let scripts = match scripts {
             Some(scripts) => scripts,
             None => Scripts::new(cx, &loaded.tree)?,
