@@ -44,6 +44,8 @@ fn version_one_browser_packets() {
         (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::HeapUsage { id }, &b"VP\x01\x01\x1a\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::CollectGarbage { id }, &b"VP\x01\x01\x1b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::Capture { id, width: 800, height: 600, content_width: 785, content_height: 1200 },
+            &b"VP\x01\x01\x1c\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x11\x03\0\0\xb0\x04\0\0"[..], None),
         (ToPage::HitTest { id, width: 800, height: 600, x: 799, y: 599 },
             &b"VP\x01\x01\x14\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x1f\x03\0\0\x57\x02\0\0"[..], None),
         (ToPage::ClientRects { id, width: 800, height: 600, node: 258 },
@@ -156,7 +158,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=27).contains(&tag) {
+        if !(1..=28).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
@@ -386,6 +388,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Reveal { id, width: 1, height: 1, node: 1 },
         ToPage::HeapUsage { id },
         ToPage::CollectGarbage { id },
+        ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -412,6 +415,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) }, 20),
         (FromPage::HeapUsage { id, used: 1, allocated: 2 }, 23),
         (FromPage::GarbageCollected { id }, 24),
+        (FromPage::Frame { id, width: 4, height: 3 }, 25),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -663,6 +667,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Reveal { id, width: 1, height: 1, node: 1 },
         ToPage::HeapUsage { id },
         ToPage::CollectGarbage { id },
+        ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -1311,5 +1316,55 @@ fn heap_usage_preserves_valid_counts_and_rejects_invalid_reports() {
         assert_eq!(reply.encode(), Err(Error::InvalidHeapUsage), "{reply:?}");
         assert_eq!(FromPage::decode(&packet), Err(Error::InvalidHeapUsage), "{reply:?}");
         assert_eq!(reply.validate_reply(&request), Err(Error::InvalidHeapUsage), "{reply:?}");
+    }
+}
+
+#[test]
+fn capture_matches_the_document_frame_at_the_original_viewport() {
+    let id = ID;
+    let capture = ToPage::Capture { id, width: 800, height: 600, content_width: 785, content_height: 1200 };
+    let frame = FromPage::Frame { id, width: 785, height: 1200 };
+    assert_eq!(frame.validate_reply(&capture), Ok(()));
+    assert_eq!(frame.attachment_len(), Ok(Some(3_768_000)));
+    let render = ToPage::Render { id, width: 800, height: 600 };
+    assert_eq!(frame.validate_reply(&render), Err(Error::UnexpectedReply));
+    for bad in [
+        FromPage::Frame { id, width: 800, height: 600 },
+        FromPage::Frame { id, width: 1200, height: 785 },
+        FromPage::Frame { id, width: 786, height: 1200 },
+        FromPage::Frame { id, width: 785, height: 1199 },
+        FromPage::Frame { id: NonZeroU64::MAX, width: 785, height: 1200 },
+    ] {
+        assert_eq!(bad.validate_reply(&capture), Err(Error::UnexpectedReply), "{bad:?}");
+    }
+}
+
+#[test]
+fn capture_bounds_both_dimension_pairs_independently() {
+    let id = ID;
+    let max = MAX_PIXELS as u32;
+    let capture = |[width, height, content_width, content_height]: [u32; 4]| {
+        ToPage::Capture { id, width, height, content_width, content_height }
+    };
+    for good in [[1, 1, 1, 1], [1, 1, max, 1], [1024, 2048, 1024, 2048], [800, 600, 1000, 585]] {
+        let request = capture(good);
+        let packet = request.encode().unwrap();
+        assert_eq!(ToPage::decode(&packet), Ok(request.clone()), "{good:?}");
+        let reply = FromPage::Frame { id, width: good[2], height: good[3] };
+        assert_eq!(reply.validate_reply(&request), Ok(()), "{good:?}");
+        assert_eq!(reply.attachment_len(), Ok(Some((good[2] * good[3] * 4) as usize)), "{good:?}");
+    }
+    for (w, h) in [(0, 1), (1, 0), (max + 1, 1), (1, max + 1), (65536, 65536), (u32::MAX, u32::MAX)] {
+        for fields in [[w, h, 1, 1], [1, 1, w, h]] {
+            let request = capture(fields);
+            let mut packet = capture([1; 4]).encode().unwrap();
+            for (field, value) in packet[13..].chunks_exact_mut(4).zip(fields) {
+                field.copy_from_slice(&value.to_le_bytes());
+            }
+            let reply = FromPage::Frame { id, width: 1, height: 1 };
+            assert_eq!(request.encode(), Err(Error::InvalidDimensions), "{fields:?}");
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions), "{fields:?}");
+            assert_eq!(reply.validate_reply(&request), Err(Error::InvalidDimensions), "{fields:?}");
+        }
     }
 }

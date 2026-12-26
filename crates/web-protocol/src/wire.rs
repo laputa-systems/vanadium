@@ -2,6 +2,7 @@
 //! Integers are little-endian. Commit carries a u32 byte count, u16 path
 //! byte count and UTF-8 path. Loaded carries a u32 byte count. Render and
 //! Frame carry two u32 dimensions. Failed carries a single reason byte.
+//! Capture carries u32 viewport width and height, then u32 content width and height.
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
@@ -69,6 +70,7 @@ const SCROLL: u8 = 24;
 const REVEAL: u8 = 25;
 const GET_HEAP_USAGE: u8 = 26;
 const COLLECT_GARBAGE: u8 = 27;
+const CAPTURE: u8 = 28;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -319,6 +321,13 @@ impl ToPage {
                 out
             }
             Self::Render { id, width, height } => pair(Direction::To, RENDER, *id, *width, *height),
+            Self::Capture { id, width, height, content_width, content_height } => {
+                let mut out = header(Direction::To, CAPTURE, *id, 16);
+                for value in [width, height, content_width, content_height] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out
+            }
             Self::Boxes { id, width, height } => pair(Direction::To, GET_BOXES, *id, *width, *height),
             Self::Mouse { id, width, height, input } => {
                 let mut out = header(Direction::To, MOUSE, *id, 8 + 16 + 2);
@@ -407,6 +416,10 @@ impl ToPage {
         let request = match tag {
             COMMIT => Self::Commit { id, bytes: reader.number()?, path: reader.text()? },
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
+            CAPTURE => Self::Capture {
+                id, width: reader.number()?, height: reader.number()?,
+                content_width: reader.number()?, content_height: reader.number()?,
+            },
             GET_BOXES => Self::Boxes { id, width: reader.number()?, height: reader.number()? },
             MOUSE => Self::Mouse {
                 id,
