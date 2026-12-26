@@ -1,6 +1,19 @@
 # WPT path	unit	protocol	documents	hydrogen	standard	observe
 dom/nodes	web-dom	testharness	254	8426	33	278
 html/syntax/parsing	web-html	testharness	35	2386	2	1
+custom-elements	web-html	testharness	180	4489	84	33
+dom/abort	web-dom	testharness	2	2	0	0
+dom/collections	web-dom	testharness	11	54	1	0
+dom/events	web-dom	testharness	85	649	41	0
+dom/lists	web-dom	testharness	5	188	0	1
+dom/ranges	web-dom	testharness	60	44651	0	0
+dom/traversal	web-dom	testharness	17	1605	2	0
+domparsing	web-html	testharness	64	653	1192	1298
+editing	web-html	testharness	32	9508	0	964
+intersection-observer	web-layout	testharness	148	342	2	19
+resize-observer	web-layout	testharness	34	75	0	5
+selection	web-dom	testharness	68	33793	1	24
+shadow-dom	web-dom	testharness	173	8404	257	56
 css/css-backgrounds	web-paint	reftest	373	276	85	12
 css/css-box	web-layout	reftest	16	16	0	0
 css/css-cascade	web-css	reftest	15	14	1	0
