@@ -22,7 +22,59 @@ use lines::{Content, Lines};
 #[doc(inline)]
 pub use lines::{Font, Glyph, Metrics, PositionedGlyph};
 
-/// One border box in CSS pixels relative to the viewport.
+/// Thickness of a classic desktop scrollbar at scale one, in CSS pixels.
+pub const SCROLLBAR_WIDTH: u32 = 15;
+
+/// Client and scrollable document dimensions, in whole CSS pixels.
+/// A scrollbar can remain after reflow removes the overflow that caused it.
+/// Compare the client dimensions with the outer viewport to locate the bars.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Extent {
+    /// Width available to the document, possibly zero on tiny viewports.
+    pub client_width: u32,
+    /// Height available to the document, possibly zero on tiny viewports.
+    pub client_height: u32,
+    /// Content width, at least the client width.
+    pub content_width: u32,
+    /// Content height, at least the client height.
+    pub content_height: u32,
+}
+
+impl Extent {
+    fn new(client: Viewport) -> Self {
+        Self {
+            client_width: client.width, client_height: client.height,
+            content_width: client.width, content_height: client.height,
+        }
+    }
+
+    fn include(&mut self, rect: Rect) -> Result<()> {
+        // Empty border boxes do not propagate overflow. Their flow height
+        // and collapsed margins can still enlarge a nonempty ancestor.
+        if rect.width <= 0. || rect.height <= 0. { return Ok(()); }
+        let bottom = bounded(rect.y + rect.height)?;
+        if bottom <= 0. { return Ok(()); }
+        let right = bounded(rect.x + rect.width)?;
+        self.content_width = self.content_width.max(right.round() as u32);
+        self.content_height = self.content_height.max(bottom.round() as u32);
+        Ok(())
+    }
+
+    fn next_client(self, outer: Viewport) -> Viewport {
+        // Reserve bars monotonically. A reduced line width can introduce
+        // overflow on the other axis, even if the first axis now fits.
+        let mut vertical = self.client_width < outer.width || self.content_height > self.client_height;
+        let mut horizontal = self.client_height < outer.height || self.content_width > self.client_width;
+        horizontal |= vertical && outer.width < SCROLLBAR_WIDTH;
+        vertical |= horizontal && outer.height < SCROLLBAR_WIDTH;
+        Viewport {
+            width: if vertical { outer.width.saturating_sub(SCROLLBAR_WIDTH) } else { outer.width },
+            height: if horizontal { outer.height.saturating_sub(SCROLLBAR_WIDTH) } else { outer.height },
+        }
+    }
+}
+
+/// One border box in document CSS pixels, before applying any scroll offset.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutBox {
     pub node: u64,
@@ -44,7 +96,7 @@ impl LayoutBox {
     }
 }
 
-/// An axis-aligned rectangle in CSS pixels relative to the viewport.
+/// An axis-aligned rectangle in document CSS pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
     pub x: f64,
@@ -92,6 +144,7 @@ pub struct Layout {
     borders: Buf<[Border; 4]>,
     glyphs: Buf<PositionedGlyph>,
     canvas: Color,
+    extent: Extent,
 }
 
 impl Layout {
@@ -99,7 +152,7 @@ impl Layout {
         Self {
             boxes: Buf::new(), fragments: Buf::new(), text_hits: Buf::new(), edges: Buf::new(),
             colors: Buf::new(), background_insets: Buf::new(),
-            borders: Buf::new(), glyphs: Buf::new(), canvas,
+            borders: Buf::new(), glyphs: Buf::new(), canvas, extent: Extent::default(),
         }
     }
 
@@ -129,6 +182,9 @@ impl Layout {
         self.borders.push([Border::default(); 4]);
     }
 
+    /// Return the client and content dimensions for this layout.
+    pub fn extent(&self) -> Extent { self.extent }
+
     /// One bounding box per generated element in document order.
     /// This encloses the nonempty [fragments](Self::fragments), or the last empty one.
     pub fn boxes(&self) -> &[LayoutBox] { self.boxes.as_slice() }
@@ -144,7 +200,8 @@ impl Layout {
         self.text_hits.as_slice().iter().rev().chain(self.fragments().iter().rev())
     }
 
-    /// Viewport-relative client rectangles for one element, empty if hidden.
+    /// Document-space client rectangles for one element, empty if hidden.
+    /// Subtract the page offset for viewport coordinates.
     pub fn client_rects(&self, node: u64) -> &[LayoutBox] {
         let rects = self.fragments();
         let start = rects.partition_point(|rect| rect.node < node);
@@ -345,7 +402,7 @@ impl Block {
 
     fn stack(
         &mut self, arena: &[Cell<Option<Self>>], inline: &[Option<Inline>],
-        tree: &Tree<'_>, root: bool, lines: &mut Lines<'_>,
+        tree: &Tree<'_>, root: bool, lines: &mut Lines<'_>, poll: &mut dyn FnMut() -> Result<()>,
     ) -> Result<()> {
         let i = self.rect.node as usize;
         let mut content = Content::new();
@@ -384,7 +441,7 @@ impl Block {
             }
             j = node.end();
         }
-        self.paragraph = lines.format(content, self.content_width)?;
+        self.paragraph = lines.format(content, self.content_width, poll)?;
         if let Some(index) = self.paragraph {
             if has_blocks { return Err(Unsupported("mixed block and inline layout")); }
             let height = lines.paragraphs.as_slice().get(index).ok_or(Limit)?.height;
@@ -462,7 +519,7 @@ fn check_block(tag: &str) -> Result<()> {
 /// # Errors
 /// Rejects unsupported style, text or scrolling and geometry outside the layout budget.
 pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> Result<Layout> {
-    rebuild(tree, styles, width, height, None)
+    rebuild(tree, styles, Viewport { width, height }, None, Scrolling::Reject, &mut || Ok(()))
 }
 
 /// Lay out leaf blocks of simple left-to-right text using the default font.
@@ -481,15 +538,69 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
 pub fn layout_with_font(
     tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32, font: &mut dyn Font,
 ) -> Result<Layout> {
-    rebuild(tree, styles, width, height, Some(font))
+    rebuild(tree, styles, Viewport { width, height }, Some(font), Scrolling::Reject, &mut || Ok(()))
 }
 
-fn rebuild(
+/// Lay out a scale-one desktop document with classic scrollbars.
+/// Resolve viewport units against the outer viewport and percentages against
+/// the containing block. All geometry stays in document coordinates. A font
+/// is required for visible text and must support repeated shaping. The poll
+/// callback checks for cancellation and must never run page code.
+///
+/// ```
+/// # fn measure(tree: &web_dom::Tree<'_>) -> web_dom::Result<()> {
+/// let mut styles = web_css::Styles::default();
+/// let layout = web_layout::scroll_layout(tree, &mut styles, 800, 600, None, || Ok(()))?;
+/// let extent = layout.extent();
+/// assert!(extent.client_width <= 800);
+/// assert!(extent.content_height >= extent.client_height);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// Propagates polling failures. Rejects empty or excessive viewports,
+/// unsupported layout, invalid font data and work exceeding the shared
+/// style, glyph or fragment budgets.
+pub fn scroll_layout(
     tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32, font: Option<&mut dyn Font>,
+    mut poll: impl FnMut() -> Result<()>,
 ) -> Result<Layout> {
+    rebuild(tree, styles, Viewport { width, height }, font, Scrolling::Classic, &mut poll)
+}
+
+enum Scrolling { Reject, Classic }
+
+fn rebuild(
+    tree: &Tree<'_>, styles: &mut Styles, outer: Viewport, font: Option<&mut dyn Font>, scrolling: Scrolling,
+    poll: &mut dyn FnMut() -> Result<()>,
+) -> Result<Layout> {
+    poll()?;
+    if outer.width == 0 || outer.height == 0 { return Err(Limit); }
+    bounded(f64::from(outer.width))?;
+    bounded(f64::from(outer.height))?;
     let mut lines = Lines::new(font);
+    let mut computed = Buf::new();
     styles.begin_layout();
-    let viewport = Viewport { width, height };
+    let mut client = outer;
+    // Each additional pass must add at least one of the two scrollbars.
+    for _ in 0..3 {
+        let layout = arrange(tree, styles, outer, client, &mut computed, &mut lines, poll)?;
+        poll()?;
+        let next = layout.extent.next_client(outer);
+        if next == client { return Ok(layout); }
+        if matches!(scrolling, Scrolling::Reject) { return Err(Unsupported("viewport scrollbars")); }
+        client = next;
+        // Discard previous placement but keep cumulative line layout budgets.
+        lines.paragraphs = Buf::new();
+    }
+    Err(Limit)
+}
+
+fn arrange(
+    tree: &Tree<'_>, styles: &mut Styles, outer: Viewport, client: Viewport,
+    computed: &mut Buf<Option<Style>>, lines: &mut Lines<'_>, poll: &mut dyn FnMut() -> Result<()>,
+) -> Result<Layout> {
     let mut blocks: Buf<Cell<Option<Block>>> = Buf::new();
     let mut inline: Buf<Option<Inline>> = Buf::new();
     let mut canvas = Color::default();
@@ -497,6 +608,7 @@ fn rebuild(
     let count = tree.count();
     if tree.current() != 0 || tree.node(0)?.end() != count { return Err(Limit); }
     for i in 0..count {
+        poll()?;
         let node = tree.node(i)?;
         if node.end() <= i || node.end() > count { return Err(Limit); }
         let parent = match node.parent() {
@@ -513,7 +625,15 @@ fn rebuild(
             Some(Some(Inline::Span(color))) => Some(*color),
             _ => parent_block.map(|p| p.color),
         };
-        let style = styles.resolve(tree, i, inherited, viewport)?;
+        // Only containing blocks change across passes. Keep viewport units,
+        // selector matching and inline style charges fixed for the update.
+        let style = if let Some(style) = computed.as_slice().get(i) {
+            *style
+        } else {
+            let style = styles.resolve(tree, i, inherited, outer)?;
+            computed.push(style);
+            style
+        };
         let mut result = None;
         let mut piece = None;
         if parent == 0 || inherited.is_some() {
@@ -528,7 +648,7 @@ fn rebuild(
                         piece = Some(plain_inline(element, style)?);
                     } else if style.display == Display::Block {
                         let (x, w, h) = if parent == 0 {
-                            (0., f64::from(width), Some(f64::from(height)))
+                            (0., f64::from(client.width), Some(f64::from(client.height)))
                         } else {
                             let p = parent_block.ok_or(Unsupported("block inside inline"))?;
                             (p.content_x, p.content_width, p.definite_height)
@@ -552,13 +672,16 @@ fn rebuild(
     }
     let arena = blocks.as_slice();
     for (i, entry) in arena.iter().enumerate().skip(1).rev() {
+        poll()?;
         if let Some(mut block) = entry.get() {
-            block.stack(arena, inline.as_slice(), tree, i == root, &mut lines)?;
+            block.stack(arena, inline.as_slice(), tree, i == root, lines, poll)?;
             entry.set(Some(block));
         }
     }
     let mut output = Layout::new(canvas);
+    output.extent = Extent::new(client);
     for (i, entry) in arena.iter().enumerate() {
+        poll()?;
         if let Some(mut block) = entry.get() {
             if i == root {
                 block.position(None)?;
@@ -567,17 +690,19 @@ fn rebuild(
                 let parent = arena.get(parent).ok_or(Limit)?.get().ok_or(Limit)?;
                 block.position(Some(&parent))?;
             }
-            // Overflow to the left or above the viewport is clipped in LTR flow.
-            // A scrollbar on the opposite edge would change the containing block.
-            if block.rect.x + block.rect.width > f64::from(width)
-                || block.rect.y + block.rect.height > f64::from(height) {
-                return Err(Unsupported("viewport scrollbars"));
+            let LayoutBox { x, y, width, height, .. } = block.rect;
+            let border = Rect { x, y, width, height };
+            output.extent.include(border)?;
+            if i == root {
+                // The root's margins participate in the initial containing
+                // block. Descendant margins already affect flow placement.
+                output.extent.include(border.inset(block.margin.map(|edge| -edge)))?;
             }
             entry.set(Some(block));
             output.push(&block);
             if let Some(index) = block.paragraph {
                 let paragraph = lines.paragraphs.as_slice().get(index).ok_or(Limit)?;
-                paragraph.place(&block, (width, height), &mut output)?;
+                paragraph.place(&block, &mut output)?;
             }
         }
     }

@@ -55,6 +55,7 @@ web-realm
 web-request-queue
 web-resources
 web-scripts
+web-scroll-extent
 web-selector-api
 web-selectors
 web-shell
