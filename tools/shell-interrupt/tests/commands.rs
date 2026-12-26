@@ -17,12 +17,23 @@ impl Drop for Running {
     }
 }
 
+fn caught_mask(status: &str) -> Option<u64> {
+    let field = status.lines().find_map(|line| line.strip_prefix("SigCgt:"))?;
+    u64::from_str_radix(field.trim(), 16).ok()
+}
+
+#[test]
+fn caught_mask_reads_the_hex_disposition_field() {
+    assert_eq!(caught_mask("SigIgn:\t0000000000004000\nSigCgt:\t80000000000000af\n"), Some(0x80000000000000af));
+    assert_eq!(caught_mask("SigIgn:\t0000000000004000\n"), None);
+    assert_eq!(caught_mask("SigCgt:\tinvalid\n"), None);
+}
+
 fn caught(pid: u32, signal: i32) -> io::Result<bool> {
     let path = format!("/proc/{pid}/status");
     let status = std::fs::read_to_string(&path)
-        .map_err(|e| io::Error::new(e.kind(), format!("{path}: {e}")))?;
-    let mask = status.lines().find_map(|line| line.strip_prefix("SigCgt:"))
-        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .inspect_err(|_| eprintln!("reading {path} for signal {signal}"))?;
+    let mask = caught_mask(&status)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{path}: missing or invalid SigCgt")))?;
     Ok(mask & (1 << (signal - 1)) != 0)
 }
@@ -46,7 +57,8 @@ fn probe(shell: &str, arg: &str, signal: i32) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let pid = child.id();
     let send = || -> io::Result<()> {
-        let status = Command::new("kill").arg(format!("-{signal}")).arg(pid.to_string()).status()?;
+        let status = Command::new("kill").arg(format!("-{signal}")).arg(pid.to_string()).status()
+            .inspect_err(|_| eprintln!("sending signal {signal} to {shell} ({pid})"))?;
         if !status.success() {
             return Err(io::Error::other(format!("cannot signal {shell} with {signal}: {status}")));
         }
@@ -78,9 +90,9 @@ fn probe(shell: &str, arg: &str, signal: i32) -> io::Result<()> {
 
 #[test]
 #[ignore = "make check runs this against both built commands after make build"]
-fn shell_crashes_keep_the_original_signal() -> io::Result<()> {
+fn shell_crashes_keep_the_original_signal() -> Result<(), Box<dyn std::error::Error>> {
     let bin = std::env::var("VANADIUM_SHELL_DIR")
-        .map_err(|e| io::Error::other(format!("VANADIUM_SHELL_DIR: {e}. Run make check")))?;
+        .inspect_err(|_| eprintln!("VANADIUM_SHELL_DIR must name the built shells. Run make check"))?;
     for (name, arg) in [("vsh", "--script=/dev/stdin"), ("wsh", "--version")] {
         for signal in [SIGABRT, SIGILL, SIGTRAP, SIGSEGV, SIGBUS, SIGFPE] {
             probe(&format!("{bin}/{name}"), arg, signal)?;
