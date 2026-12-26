@@ -12,7 +12,7 @@ At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupp
 
 Manganese `11299422` exports two [page targets](page-shell.md#grading-a-page). Require 173804 of 176585 subtests in 1699 DOM and HTML documents and 3492 of 3848 CSS reference pairs. Extend both targets across the kept surface.
 
-The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. Viewport scrollbars and visible text layout remain unsupported. See [live documents](#live-documents) for scripts and the page protocol.
+The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. Viewport scrollbars and shell text layout remain unsupported. See [live documents](#live-documents) for scripts and the page protocol.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
@@ -110,6 +110,15 @@ At `0bd8272` the browser can supply a classic script or style sheet and read the
 - `web-dom-errors` implements catchable DOM errors for [invalid attribute names](https://dom.spec.whatwg.org/#valid-attribute-local-name). Distinguish the [exception](https://webidl.spec.whatwg.org/#idl-DOMException) from an engine limit and from unsupported operations. Preserve the reasons for missing features. Test recovery and reentrancy.
 - `web-interrupt` reports cancellation as its own page outcome. Check the script, job, loader and shell paths and keep the signal exit contract.
 - `web-execute` supports automation commands whose result is discarded. A document-start script run immediately on an existing page can return any object. It should not have to serialize that object or retain a handle. Cover the acknowledgement, exceptions and wrong replies.
+
+At `f748a2d`, the full script suite passed 28349 cases with 64655 unsupported and no timeouts or regressions. Manganese `f99049b5` uses the preload and immediate execution messages. The live page supports a host-supplied default Roman font at scale one. The test shell still has no font host. Invalid attribute names throw a catchable DOM exception.
+
+The browser needs to inspect live nodes without invoking page-defined getters or parsing another DOM from HTML. The document is currently append-only. Its indices identify nodes only within one loader. The browser owns external handles and must invalidate them on replacement.
+
+- `web-node-messages` adds a bounded tree snapshot, a scoped first-selector query and outer HTML for a single node. Match all replies to requests. Bound the number of nodes, strings and attributes as well as the sealed byte size. Reject invalid preorder, extra roots and invalid text before using a snapshot.
+- `web-document-view` supplies those three operations from the live document. Use the existing CSS selector matcher and HTML serializer. Test document order, escaping, updates, limits, cancellation and absence of script side effects.
+- `web-form-markup` parses ordinary forms and their labels, inputs, buttons and text areas. Check nesting, void elements, raw text, escaping and script visibility. Keep unsupported controls and active behavior explicit.
+- `web-sizing` implements minimum and maximum dimensions and their logical equivalents for horizontal left-to-right blocks. Include cascade order, percentages, box sizing, conflicting constraints and margins. Compare box geometry with Hydrogen.
 
 ### JavaScript performance
 
