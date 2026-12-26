@@ -14,7 +14,7 @@ const SUITE_WORDS: [&str; 7] =
 /// This stands in for a capability system, so it covers every crate but the shells in `EMBEDDERS`.
 const SYSTEM_MODULES: [&str; 7] = ["fs", "net", "process", "env", "os", "thread", "time"];
 
-const EMBEDDERS: [&str; 1] = ["crates/vsh/"];
+const EMBEDDERS: [&str; 2] = ["crates/vsh/", "crates/wsh/"];
 
 const PLACEHOLDERS: [&str; 2] = ["todo!(", "unimplemented!("];
 
@@ -58,6 +58,10 @@ pub fn problems(layout: &Layout) -> Result<Vec<String>, String> {
         if path.ends_with(".rs") {
             let text = read(&file)?;
             let mut found = lines(&text);
+            if name != "wsh" {
+                let words = ["testharness", "testharnessreport", "__wptresult"];
+                found.extend(uses(&text.to_ascii_lowercase(), &words, "names the web test harness"));
+            }
             if !EMBEDDERS.iter().any(|embedder| path.starts_with(embedder)) {
                 found.extend(system_access(&text));
                 if row.is_some_and(|[row, ..]| above.contains(row.as_str())) {

@@ -223,6 +223,23 @@ fn edited_suites_lists_and_tables_are_refused() {
 }
 
 #[test]
+fn only_the_page_shell_reaches_files_and_the_reporting_hook() {
+    let project = Project::new("honest");
+    let source = "fn read() { std::fs::read(\"testharnessreport.js\"); }\n";
+    project.write("crates/web-page/src/lib.rs", source);
+    project.write("crates/wsh/src/main.rs", source);
+    project.write("crates/wsh-other/src/main.rs", source);
+    let run = project.climb(&["check"]);
+    for path in ["web-page/src/lib.rs", "wsh-other/src/main.rs"] {
+        for problem in ["names the web test harness", "std::fs reaches the system"] {
+            assert!(run.text.lines().any(|line| line.contains(path) && line.contains(problem)), "{}", run.text);
+        }
+    }
+    assert!(!run.text.lines().any(|line| line.contains("crates/wsh/src/main.rs:1:")), "{}", run.text);
+    run.fails_with("Problems");
+}
+
+#[test]
 fn engine_code_may_not_know_the_suite_or_touch_the_system() {
     let project = Project::new("honest");
     project.write("crates/map/lib.rs", "//! Port of V8 src/gone.cc\nfn a() { std::fs::read(\"test262\"); }\n");

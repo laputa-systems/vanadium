@@ -45,3 +45,11 @@ temporal-zoned-date-time	worker	temporal-core	crates/js-builtins-temporal/src/zo
 typed-array	worker	array-buffer	crates/js-builtins-typed-array	test262/built-ins/TypedArray test262/built-ins/TypedArrayConstructors test262/built-ins/Uint8Array test262/built-ins/Atomics test262/annexB/built-ins/TypedArrayConstructors test262/staging/Uint8Array test262/staging/sm/TypedArray	src/builtins/builtins-typed-array* src/builtins/typed-array*
 uri	worker	core	crates/js-builtins-uri	test262/built-ins/decodeURI test262/built-ins/decodeURIComponent test262/built-ins/encodeURI test262/built-ins/encodeURIComponent test262/annexB/built-ins/escape test262/annexB/built-ins/unescape	src/strings/uri.cc src/strings/uri.h src/builtins/builtins-global.cc
 weak-refs	worker	core	crates/js-builtins-weak-refs	test262/built-ins/WeakRef test262/built-ins/FinalizationRegistry	src/builtins/builtins-weak-refs.cc src/builtins/finalization-registry.tq src/builtins/weak-ref.tq
+web-shell	expert	-	crates/wsh crates/web-page	-	-
+web-first-page	expert	core web-shell	crates/web-page crates/web-dom crates/web-html crates/web-css crates/web-layout crates/web-paint	-	-
+web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
+web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
+web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
+web-layout	expert	web-first-page	crates/web-layout	-	-
+web-paint	expert	web-first-page	crates/web-paint	-	-
+web-protocol	expert	web-first-page	crates/web-protocol	-	-
