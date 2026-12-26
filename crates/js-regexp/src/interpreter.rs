@@ -1,7 +1,9 @@
 //! Partial port of V8 src/regexp/regexp-interpreter.cc: forward matching with an explicit backtrack stack.
 //! Partial port of V8 src/regexp/regexp-macro-assembler.cc: non-Unicode case canonicalization.
+//! Partial port of V8 src/regexp/regexp-compiler.cc: Unicode backreference boundary check.
 // Copyright 2011 the V8 project authors. All rights reserved.
 // Copyright 2012 the V8 project authors. All rights reserved.
+// Copyright 2019 the V8 project authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
@@ -201,7 +203,7 @@ impl<E, P: FnMut() -> Result<(), E>> Machine<P> {
                         }
                         break;
                     }
-                    equal
+                    equal && !(flags.unicode && inside_surrogate_pair(input, pos))
                 }
                 Op::Start => pos == 0 || (flags.multiline && unit(pos - 1).is_some_and(line)),
                 Op::End => pos == input.len() || (flags.multiline && unit(pos).is_some_and(line)),
@@ -246,6 +248,10 @@ impl<E, P: FnMut() -> Result<(), E>> Machine<P> {
     }
 }
 
+fn inside_surrogate_pair<T: Copy + Into<u16>>(input: &[T], pos: usize) -> bool {
+    pos > 0 && super::read(input, pos - 1, true).is_some_and(|(_, end)| end > pos)
+}
+
 pub(super) fn search<T: Copy + Into<u16>, E>(
     regex: &Regex, input: &[T], mut start: usize, mut poll: impl FnMut() -> Result<(), E>,
 ) -> Result<Option<Match>, Error<E>> {
@@ -261,9 +267,7 @@ pub(super) fn search<T: Copy + Into<u16>, E>(
         undo: Vec::new(),
         choices: Vec::new(),
     };
-    if regex.flags.unicode && start > 0
-        && super::read(input, start - 1, true).is_some_and(|(_, end)| end > start)
-    {
+    if regex.flags.unicode && inside_surrogate_pair(input, start) {
         start -= 1;
     }
     loop {

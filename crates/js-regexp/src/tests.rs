@@ -108,6 +108,29 @@ fn unicode_pairs_indices_and_lone_surrogates() {
 }
 
 #[test]
+fn backreferences_respect_unicode_boundaries_and_backtrack() {
+    let poll = || Ok::<_, ()>(());
+    let lead = 0xd83du16;
+    let trail = 0xde00u16;
+    let split = [lead, lead, trail];
+    for pattern in [br"^(.)\1".as_slice(), br"^(?<unit>.)\k<unit>"] {
+        let unicode = compile(pattern, b"u");
+        assert_eq!(unicode.exec(&split, 0, poll).unwrap(), None);
+        for input in [[lead, lead, lead], [trail, trail, trail], [65, 65, trail]] {
+            let found = unicode.exec(&input, 0, poll).unwrap().unwrap();
+            assert_eq!(found.capture(0), Some(0..2));
+        }
+        let pair = unicode.exec(&[lead, trail, lead, trail], 0, poll).unwrap().unwrap();
+        assert_eq!(pair.capture(0), Some(0..4));
+        assert_eq!(pair.capture(1), Some(0..2));
+        let legacy = compile(pattern, b"").exec(&split, 0, poll).unwrap().unwrap();
+        assert_eq!(legacy.capture(0), Some(0..2));
+    }
+    let fallback = compile(br"^(.)(?:\1|.)", b"u").exec(&split, 0, poll).unwrap().unwrap();
+    assert_eq!(fallback.capture(0), Some(0..3));
+}
+
+#[test]
 fn invalid_patterns_are_distinct_from_missing_features() {
     for pattern in [b"(".as_slice(), b")", b"[x", b"[b-a]", b"a{5,2}", b"*", b"\\", b"a**", b"(?z)"] {
         assert!(matches!(Regex::compile(pattern, b"", 10, || Ok::<_, ()>(())), Err(Error::Syntax { .. })));
