@@ -12,6 +12,7 @@ pub(super) struct Prototypes {
     pub text: Value,
     pub comment: Value,
     pub doctype: Value,
+    pub list: Value,
 }
 
 struct Interface {
@@ -19,7 +20,7 @@ struct Interface {
     constructor: Value,
 }
 
-fn define(cx: &Context, object: Value, key: &str, value: Value, attributes: Attributes) -> JsResult<()> {
+pub(super) fn define(cx: &Context, object: Value, key: &str, value: Value, attributes: Attributes) -> JsResult<()> {
     if !cx.define_property(object, cx.key(key)?, Descriptor::data(value, attributes))? {
         return Err(cx.type_error("Cannot define DOM interface property"));
     }
@@ -61,6 +62,7 @@ const NODE: &[js_engine::Entry] = &[
     getter("isConnected", connected).attributes(PROPERTY),
     getter("parentNode", |cx, args| relative(cx, args, Relative::Parent)).attributes(PROPERTY),
     getter("parentElement", |cx, args| relative(cx, args, Relative::ParentElement)).attributes(PROPERTY),
+    getter("childNodes", super::lists::children).attributes(PROPERTY),
     getter("firstChild", |cx, args| relative(cx, args, Relative::First)).attributes(PROPERTY),
     getter("lastChild", |cx, args| relative(cx, args, Relative::Last)).attributes(PROPERTY),
     getter("previousSibling", |cx, args| relative(cx, args, Relative::Previous)).attributes(PROPERTY),
@@ -116,10 +118,12 @@ pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
     let comment = interface(cx, "Comment", Some(&data), detached)?.prototype;
     cx.install(text, &[constant(Symbol::ToStringTag, "Text")])?;
     cx.install(comment, &[constant(Symbol::ToStringTag, "Comment")])?;
-    Ok(Prototypes { document, element, text, comment, doctype })
+    let list = interface(cx, "NodeList", None, illegal)?.prototype;
+    super::lists::install(cx, list)?;
+    Ok(Prototypes { document, element, text, comment, doctype, list })
 }
 
-fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, usize)> {
+pub(super) fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, usize)> {
     if let Some(document) = value.downcast::<Document>() { return Ok((document, 0)); }
     let child = value.downcast::<ChildNode>().and_then(Gc::borrow).ok_or_else(|| cx.type_error("Illegal invocation"))?;
     Ok((child.document.get(), child.number.get()))

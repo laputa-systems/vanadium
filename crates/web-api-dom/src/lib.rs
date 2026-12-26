@@ -18,13 +18,15 @@ use web_css::SelectorQuery;
 use web_dom::{ATTRIBUTE_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
 mod exception;
+mod lists;
 mod nodes;
 
 cell! { struct Document: Object {
     index: Gc<Index>, element_prototype: Value, text_prototype: Value, comment_prototype: Value,
-    doctype_prototype: Value, exception_prototype: Value, attribute_budget: usize
+    doctype_prototype: Value, list_prototype: Value, child_nodes: Value,
+    exception_prototype: Value, attribute_budget: usize
 } }
-cell! { struct ChildNode: Object { document: Gc<Document>, number: usize } }
+cell! { struct ChildNode: Object { document: Gc<Document>, number: usize, child_nodes: Value } }
 cell! { struct Element: ChildNode {} }
 cell! { struct CharacterData: ChildNode {} }
 cell! { struct DocumentType: ChildNode {} }
@@ -57,6 +59,9 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
         method("querySelector", 1, |cx, args| {
             query(cx, args, document_receiver(cx, args.this())?, 0, Query::First)
         }).attributes(Attributes::ORDINARY),
+        method("querySelectorAll", 1, |cx, args| {
+            query(cx, args, document_receiver(cx, args.this())?, 0, Query::All)
+        }).attributes(Attributes::ORDINARY),
     ])?;
     let element = interfaces.element;
     cx.install(element, &[
@@ -76,13 +81,14 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
         method("setAttribute", 2, set_attribute).attributes(Attributes::ORDINARY),
         method("removeAttribute", 1, remove_attribute).attributes(Attributes::ORDINARY),
         method("querySelector", 1, |cx, args| element_query(cx, args, Query::First)).attributes(Attributes::ORDINARY),
+        method("querySelectorAll", 1, |cx, args| element_query(cx, args, Query::All)).attributes(Attributes::ORDINARY),
         method("matches", 1, |cx, args| element_query(cx, args, Query::Matches)).attributes(Attributes::ORDINARY),
         method("closest", 1, |cx, args| element_query(cx, args, Query::Closest)).attributes(Attributes::ORDINARY),
     ])?;
     let base = cx.object_base(document, None)?;
     let exception = exception::install(cx)?;
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
-        interfaces.comment, interfaces.doctype, exception, ATTRIBUTE_BUDGET))?.into();
+        interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception, ATTRIBUTE_BUDGET))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }
@@ -135,7 +141,9 @@ fn wrap(cx: &Context, document: Gc<Document>, number: Option<usize>) -> JsResult
     let existing = node.wrapper();
     if !existing.same_bits(Value::undefined()) { return Ok(existing); }
     let owner = document.borrow().expect("the window traces its document");
-    let child = |prototype| Ok::<_, js_engine::Throw>(ChildNode::new(cx.object_base(prototype, None)?, document, number));
+    let child = |prototype| -> JsResult<_> {
+        Ok(ChildNode::new(cx.object_base(prototype, None)?, document, number, Value::undefined()))
+    };
     let wrapper = match &*node.data() {
         Data::Document => document.into(),
         Data::Element(_) => cx.heap().try_alloc(Element::new(child(owner.element_prototype.get())?))?.into(),
@@ -203,7 +211,7 @@ fn argument(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     cx.to_string(args.get(0))
 }
 
-enum Query { First, Matches, Closest }
+enum Query { First, All, Matches, Closest }
 
 fn element_query(cx: &Context, args: Args<'_>, operation: Query) -> JsResult<Value> {
     let element = element_receiver(cx, args.this())?;
@@ -228,12 +236,16 @@ fn query(cx: &Context, args: Args<'_>, document: Gc<Document>, scope: usize, ope
     };
     match operation {
         Query::Matches => return Ok(Value::bool(matches(scope)?)),
-        Query::First => {
+        Query::First | Query::All => {
+            let all = matches!(operation, Query::All).then(|| cx.heap().list_of());
             let end = index.node(scope).map_err(error)?.end();
             if end <= scope || end > index.count() { return Err(error(web_dom::Error::Limit)); }
             for number in scope + 1..end {
-                if matches(number)? { return wrap(cx, document, Some(number)); }
+                if !matches(number)? { continue; }
+                let Some(numbers) = all else { return wrap(cx, document, Some(number)); };
+                numbers.push(cx.heap(), number)?;
             }
+            if let Some(numbers) = all { return lists::snapshot(cx, document, numbers); }
         }
         Query::Closest => {
             let mut number = scope;

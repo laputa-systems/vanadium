@@ -224,10 +224,13 @@ impl Index {
 
     /// Iterate over direct children present at the time of the call, in tree order.
     /// The index traces the list even while the parser has the parent open.
+    /// The iterator retains its original length. Obtain a new iterator to
+    /// include children inserted since the call.
     ///
     /// # Errors
     /// Missing nodes and inconsistent child links return [`Error::Limit`].
-    pub fn children(&self, parent: usize) -> Result<impl DoubleEndedIterator<Item = Result<(usize, Lease<Node>)>> + '_> {
+    pub fn children(&self, parent: usize)
+        -> Result<impl DoubleEndedIterator<Item = Result<(usize, Lease<Node>)>> + ExactSizeIterator + '_> {
         let children = self.node(parent)?.children.get();
         let len = children.len();
         if len > self.count() { return Err(Error::Limit); }
