@@ -333,16 +333,40 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
     Ok(tree)
 }
 
-fn escape(out: &mut String, text: &str, attr: bool) {
-    for c in text.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '\u{a0}' => out.push_str("&nbsp;"),
-            '"' if attr => out.push_str("&quot;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(c),
+#[derive(Default)]
+struct Output(String);
+
+impl Output {
+    fn write(&mut self, text: &str) -> Result<()> {
+        if text.len() > (8 << 20) - self.0.len() { return Err(Limit); }
+        self.0.try_reserve(text.len()).map_err(|_| Limit)?;
+        self.0.push_str(text);
+        Ok(())
+    }
+
+    fn escape<E: From<web_dom::Error>>(&mut self, text: &str, attr: bool,
+        poll: &mut impl FnMut() -> std::result::Result<(), E>) -> std::result::Result<(), E> {
+        let mut start = 0;
+        let mut next = 4096;
+        for (i, c) in text.char_indices() {
+            if i >= next {
+                poll()?;
+                next = i + 4096;
+            }
+            let replacement = match c {
+                '&' => "&amp;",
+                '\u{a0}' => "&nbsp;",
+                '"' if attr => "&quot;",
+                '<' => "&lt;",
+                '>' => "&gt;",
+                _ => continue,
+            };
+            self.write(&text[start..i])?;
+            self.write(replacement)?;
+            start = i + c.len_utf8();
         }
+        self.write(&text[start..])?;
+        Ok(())
     }
 }
 
@@ -351,56 +375,75 @@ fn escape(out: &mut String, text: &str, attr: bool) {
 /// # Errors
 /// Returns a limit if the tree is unavailable or the output exceeds 8 MiB.
 pub fn serialize(tree: &Tree<'_>) -> Result<String> {
-    let mut out = String::new();
-    let mut open = 0;
+    outer_html(tree, 0, || Ok(()))
+}
+
+/// Serialize one complete subtree in its original parent context. Node zero
+/// selects the document. The poll callback may cancel but must not mutate the tree.
+///
+/// # Errors
+/// Returns a limit for invalid node numbers or ranges and output over 8 MiB.
+/// Propagates the first callback failure without publishing partial markup.
+pub fn outer_html<E: From<web_dom::Error>>(tree: &Tree<'_>, number: usize,
+    mut poll: impl FnMut() -> std::result::Result<(), E>) -> std::result::Result<String, E> {
+    poll()?;
+    let mut out = Output::default();
     let count = tree.count();
-    if tree.current() != 0 || tree.node(0)?.end() != count { return Err(Limit); }
-    for i in 1..count {
+    if tree.current() != 0 || tree.node(0)?.end() != count { return Err(Limit.into()); }
+    let root = tree.node(number)?;
+    let end = root.end();
+    if end <= number || end > count { return Err(Limit.into()); }
+    let base = if number == 0 { 0 } else { root.parent().filter(|&p| p < number).ok_or(Limit)? };
+    let mut open = base;
+    for i in number.max(1)..end {
+        poll()?;
         let node = tree.node(i)?;
-        if node.parent() != Some(open) || node.end() <= i || node.end() > count { return Err(Limit); }
+        if node.parent() != Some(open) || node.end() <= i || node.end() > end
+            || node.end() > tree.node(open)?.end() { return Err(Limit.into()); }
         match &*node.data() {
-            Data::Document => {}
-            Data::Doctype => out.push_str("<!DOCTYPE html>"),
+            Data::Document => return Err(Limit.into()),
+            Data::Doctype => out.write("<!DOCTYPE html>")?,
             Data::Comment(text) => {
-                out.push_str("<!--");
-                out.push_str(text);
-                out.push_str("-->");
+                out.write("<!--")?;
+                out.write(text)?;
+                out.write("-->")?;
             }
             Data::Text(text) => {
                 if matches!(&*tree.node(open)?.data(), Data::Element(e) if matches!(e.tag.as_str(), "style" | "script")) {
-                    out.push_str(text);
+                    out.write(text)?;
                 } else {
-                    escape(&mut out, text, false);
+                    out.escape(text, false, &mut poll)?;
                 }
             }
             Data::Element(element) => {
-                out.push('<');
-                out.push_str(&element.tag);
+                out.write("<")?;
+                out.write(&element.tag)?;
                 for (name, value) in element.attributes.as_slice() {
-                    out.push(' ');
-                    out.push_str(name);
-                    out.push_str("=\"");
-                    escape(&mut out, value, true);
-                    out.push('"');
+                    out.write(" ")?;
+                    out.write(name)?;
+                    out.write("=\"")?;
+                    out.escape(value, true, &mut poll)?;
+                    out.write("\"")?;
                 }
-                out.push('>');
+                out.write(">")?;
                 if !void(&element.tag) { open = i; }
             }
         }
-        while open != 0 {
+        if open != i && node.end() != i + 1 { return Err(Limit.into()); }
+        while open != base {
             let parent = tree.node(open)?;
             if parent.end() != i + 1 { break; }
-            if let Data::Element(element) = &*parent.data() {
-                out.push_str("</");
-                out.push_str(&element.tag);
-                out.push('>');
-            }
+            poll()?;
+            let Data::Element(element) = &*parent.data() else { return Err(Limit.into()) };
+            out.write("</")?;
+            out.write(&element.tag)?;
+            out.write(">")?;
             open = parent.parent().filter(|&p| p < open).ok_or(Limit)?;
         }
-        if out.len() > 8 << 20 { return Err(Limit); }
     }
-    if open != 0 { return Err(Limit); }
-    Ok(out)
+    if open != base { return Err(Limit.into()); }
+    poll()?;
+    Ok(out.0)
 }
 
 #[test]
@@ -473,6 +516,23 @@ fn inputs_consume_exactly_one_node_each() {
     assert_eq!(parse(&cx, html.as_bytes()).unwrap().count(), MAX_NODES);
     html.push_str("<input>");
     assert!(matches!(parse(&cx, html.as_bytes()), Err(Limit)));
+}
+
+#[test]
+fn subtree_cancellation_can_interrupt_a_single_long_text_node() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let html = format!("<p>{}</p>", "&".repeat(20_000));
+    let tree = parse(&cx, html.as_bytes()).unwrap();
+    let mut polls = 0;
+    let result = outer_html(&tree, 5, || {
+        polls += 1;
+        if polls == 4 { return Err(Unsupported("cancelled")); }
+        Ok(())
+    });
+    assert_eq!(result, Err(Unsupported("cancelled")));
+    assert_eq!(polls, 4);
+    assert_eq!(outer_html(&tree, 5, || Ok::<_, web_dom::Error>(())).unwrap(), "&amp;".repeat(20_000));
+    assert_eq!(outer_html(&tree, tree.count(), || Ok(())), Err(Limit));
 }
 
 #[test]

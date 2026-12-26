@@ -2,6 +2,8 @@ use super::{Destination, Error, Host, Loader, Viewport, scripts::Scripts, sheets
 use super::text::{Font, Masks};
 use js_engine::{Buf, Context, EvaluationError, Value};
 
+mod inspection;
+
 #[derive(Debug)]
 pub(super) struct Loaded<'a> {
     pub(super) tree: web_dom::Tree<'a>,
@@ -150,9 +152,9 @@ impl<'a> Page<'a> {
     /// Serialize the current document as UTF-8 HTML.
     ///
     /// # Errors
-    /// Returns an error for an invalid tree or exhausted resource budget.
+    /// Returns an error for cancellation, an invalid tree or exhausted resources.
     pub fn serialize(&self) -> Result<String, Error> {
-        Ok(web_html::serialize(&self.loaded.tree)?)
+        self.outer_html(0)
     }
 
     /// Rebuild layout and return straight RGBA over white at this viewport.

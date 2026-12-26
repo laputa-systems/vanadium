@@ -1,0 +1,122 @@
+use super::{Error, Page};
+use crate::scripts::poll;
+use js_engine::{Buf, Lease};
+use std::num::NonZeroU32;
+use web_css::SelectorQuery;
+use web_dom::{Data, Node};
+use web_protocol::{NodeKind, MAX_DOM, MAX_NODES, MAX_SELECTOR};
+
+struct Entry {
+    number: usize,
+    parent: usize,
+    node: Lease<Node>,
+}
+
+fn copy_text(text: &str, remaining: &mut usize) -> Result<String, Error> {
+    *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
+    let mut copy = String::new();
+    copy.try_reserve_exact(text.len()).map_err(|_| Error::Limit)?;
+    copy.push_str(text);
+    Ok(copy)
+}
+
+impl Page<'_> {
+    fn descendants(&self, scope: usize) -> Result<impl Iterator<Item = Result<Entry, Error>>, Error> {
+        let tree = &self.loaded.tree;
+        if tree.count() > MAX_NODES { return Err(Error::Limit); }
+        if scope >= tree.count() { return Err(Error::Failed("invalid node number")); }
+        let root = tree.node(scope)?;
+        if !matches!(&*root.data(), Data::Document | Data::Element(_)) {
+            return Err(Error::Failed("invalid query scope"));
+        }
+        let end = root.end();
+        if end <= scope || end > tree.count() { return Err(Error::Limit); }
+        let mut parent = scope;
+        Ok((scope + 1..end).map(move |number| {
+            poll(self.cx)?;
+            while tree.node(parent)?.end() <= number {
+                poll(self.cx)?;
+                parent = tree.node(parent)?.parent().filter(|&p| p >= scope && p < parent).ok_or(Error::Limit)?;
+            }
+            let node = tree.node(number)?;
+            if node.parent() != Some(parent) || node.end() <= number || node.end() > tree.node(parent)?.end() {
+                return Err(Error::Limit);
+            }
+            let entry = Entry { number, parent, node };
+            if entry.node.end() > number + 1 {
+                if !matches!(&*entry.node.data(), Data::Element(_)) { return Err(Error::Limit); }
+                parent = number;
+            }
+            Ok(entry)
+        }))
+    }
+
+    /// Copy the current DOM without running script. The document is node zero
+    /// and its own parent. Other numbers are preorder indices local to this page.
+    /// The returned strings remain valid after the page is dropped.
+    ///
+    /// # Errors
+    /// Returns [Error::Interrupted] on cancellation or [Error::Limit] on a
+    /// broken tree or exhausted node or string budget.
+    pub fn snapshot(&self) -> Result<Buf<web_protocol::Node>, Error> {
+        poll(self.cx)?;
+        let mut nodes = Buf::new();
+        nodes.push(web_protocol::Node { parent: 0, kind: NodeKind::Document });
+        let mut remaining = MAX_DOM;
+        for entry in self.descendants(0)? {
+            let Entry { parent, node, .. } = entry?;
+            let kind = match &*node.data() {
+                Data::Document => return Err(Error::Limit),
+                Data::Doctype => NodeKind::Doctype,
+                Data::Comment(text) => NodeKind::Comment(copy_text(text, &mut remaining)?),
+                Data::Text(text) => NodeKind::Text(copy_text(text, &mut remaining)?),
+                Data::Element(element) => NodeKind::Element {
+                    tag: copy_text(&element.tag, &mut remaining)?,
+                    attributes: element.attributes.as_slice().iter().map(|(name, value)| {
+                        Ok((copy_text(name, &mut remaining)?, copy_text(value, &mut remaining)?))
+                    }).collect::<Result<_, Error>>()?,
+                },
+            };
+            nodes.push(web_protocol::Node { parent: parent as u32, kind });
+        }
+        poll(self.cx)?;
+        Ok(nodes)
+    }
+
+    /// Return the first matching descendant in document order, excluding the
+    /// scope itself. Use zero for the document or an element's snapshot index.
+    ///
+    /// # Errors
+    /// Returns [Error::Failed] for an invalid scope, [Error::Unsupported] for
+    /// unsupported selector syntax, [Error::Limit] for resource limits and
+    /// [Error::Interrupted] on cancellation.
+    pub fn query_selector(&self, scope: u32, selector: &[u16]) -> Result<Option<NonZeroU32>, Error> {
+        poll(self.cx)?;
+        let scope = scope as usize;
+        let descendants = self.descendants(scope)?;
+        if std::mem::size_of_val(selector) > MAX_SELECTOR { return Err(Error::Limit); }
+        let source = String::from_utf16(selector).map_err(|_| Error::Unsupported("unpaired surrogate in selector"))?;
+        let mut query = SelectorQuery::parse(self.loaded.tree.nodes(), scope, &source)?;
+        for entry in descendants {
+            let number = entry?.number;
+            if query.matches(number)? {
+                poll(self.cx)?;
+                return Ok(NonZeroU32::new(number as u32));
+            }
+        }
+        poll(self.cx)?;
+        Ok(None)
+    }
+
+    /// Serialize the live subtree at a snapshot index, including the selected
+    /// node itself. Zero returns the entire document.
+    ///
+    /// # Errors
+    /// Returns [Error::Failed] for an invalid index, [Error::Interrupted] on
+    /// cancellation or [Error::Limit] if the serialization exceeds 8 MiB.
+    pub fn outer_html(&self, node: u32) -> Result<String, Error> {
+        poll(self.cx)?;
+        if node as usize >= self.loaded.tree.count() { return Err(Error::Failed("invalid node number")); }
+        web_html::outer_html(&self.loaded.tree, node as usize, || poll(self.cx))
+    }
+}
