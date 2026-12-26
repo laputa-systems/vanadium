@@ -84,6 +84,7 @@ struct Block {
     content_x: f64,
     content_width: f64,
     definite_height: Option<f64>,
+    height_limits: Limits,
     before: Margin,
     after: Margin,
     top: f64,
@@ -101,6 +102,18 @@ fn bounded(n: f64) -> Result<f64> {
 // Truncation also applies to negative margins and split auto margins.
 fn used(n: f64) -> f64 { (n * 64.).trunc() / 64. }
 
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    min: f64,
+    max: Option<f64>,
+}
+
+impl Limits {
+    fn constrain(self, size: f64) -> f64 {
+        self.max.map_or(size, |max| size.min(max)).max(self.min)
+    }
+}
+
 impl Block {
     fn new(i: usize, style: Style, x: f64, width: f64, height: Option<f64>) -> Result<Self> {
         let edge = |length: Length| used(length.resolve(Some(width)).unwrap_or(0.));
@@ -108,21 +121,29 @@ impl Block {
             edge(style.padding[i]) + style.border[i].device_width(1)
         });
         let [before, end, after, start] = style.margin.map(edge);
-        let specified = style.width.resolve(Some(width)).map(used);
-        let inner = match specified {
-            Some(n) if style.border_box => n - left - right,
-            Some(n) => n,
-            None => width - start - end - left - right,
-        }.max(0.);
-        let extra = (width - inner - left - right - start - end).max(0.);
-        let offset = match (specified, style.margin[3], style.margin[1]) {
-            (Some(_), Length::Auto, Length::Auto) => used(extra / 2.),
-            (Some(_), Length::Auto, _) => extra,
+        let content = |basis, edges| {
+            let inset = if style.border_box { edges } else { 0. };
+            move |length: Length| length.resolve(basis).map(|n| (used(n) - inset).max(0.))
+        };
+        let horizontal = content(Some(width), left + right);
+        let vertical = content(height, top + bottom);
+        let width_limits = Limits {
+            min: horizontal(style.min_width).unwrap_or(0.),
+            max: style.max_width.and_then(horizontal),
+        };
+        let height_limits = Limits {
+            min: vertical(style.min_height).unwrap_or(0.),
+            max: style.max_height.and_then(vertical),
+        };
+        let available = width - start - end - left - right;
+        let inner = width_limits.constrain(horizontal(style.width).unwrap_or(available));
+        let extra = (available - inner).max(0.);
+        let offset = match (style.margin[3], style.margin[1]) {
+            (Length::Auto, Length::Auto) => used(extra / 2.),
+            (Length::Auto, _) => extra,
             _ => start,
         };
-        let definite_height = style.height.resolve(height).map(used).map(|h| {
-            if style.border_box { (h - top - bottom).max(0.) } else { h }
-        });
+        let definite_height = vertical(style.height).map(|h| height_limits.constrain(h));
         let rect = LayoutBox {
             node: i as u64,
             x: bounded(x + offset)?,
@@ -133,7 +154,7 @@ impl Block {
         Ok(Self {
             rect, background: style.background, color: style.color, borders: style.border,
             content_x: rect.x + left, content_width: inner,
-            definite_height, before: Margin::new(before), after: Margin::new(after),
+            definite_height, height_limits, before: Margin::new(before), after: Margin::new(after),
             top, bottom, through: false,
             paragraph: None, italic: false,
         })
@@ -182,19 +203,26 @@ impl Block {
             cursor += lines.paragraphs.as_slice().get(index).ok_or(Limit)?.height;
             empty = false;
         }
-        self.through = !root && empty && self.top == 0. && self.bottom == 0.
-            && self.definite_height.unwrap_or(0.) == 0.;
+        let adjoining_bottom = !root && self.bottom == 0. && self.definite_height.is_none();
+        if !adjoining_bottom { cursor += pending.size(); }
+        let height = self.finish_height(cursor - self.top, adjoining_bottom.then_some(pending));
+        self.through = !root && empty && self.top == 0. && self.bottom == 0. && height == 0.;
         if self.through {
             self.before = self.before.join(self.after);
             self.after = self.before;
-        } else if !root && self.bottom == 0. && self.definite_height.is_none() {
-            self.after = self.after.join(pending);
-        } else {
-            cursor += pending.size();
         }
-        let height = self.definite_height.unwrap_or((cursor - self.top).max(0.));
         self.rect.height = bounded(self.top + height + self.bottom)?;
         Ok(())
+    }
+
+    fn finish_height(&mut self, natural: f64, adjoining: Option<Margin>) -> f64 {
+        if let Some(height) = self.definite_height { return height; }
+        let natural = natural.max(0.);
+        let height = self.height_limits.constrain(natural);
+        if height == natural && let Some(margin) = adjoining {
+            self.after = self.after.join(margin);
+        }
+        height
     }
 }
 
@@ -350,6 +378,10 @@ mod tests {
             visible: true,
             width: Length::Px(24.),
             height: Length::Px(20.),
+            min_width: Length::Auto,
+            min_height: Length::Auto,
+            max_width: None,
+            max_height: None,
             margin: [Length::Px(0.); 4],
             padding: [Length::Px(2.); 4],
             border: [1., 2., 3., 4.].map(|width| Border { width, color: Color::default() }),
@@ -357,6 +389,68 @@ mod tests {
             background: Color::default(),
             border_box: true,
         }
+    }
+
+    #[test]
+    fn auto_width_redistributes_space_after_maximum_and_minimum() -> Result<()> {
+        let mut style = bordered();
+        style.margin = [Length::Auto; 4];
+        style.width = Length::Auto;
+        style.max_width = Some(Length::Percent(50.));
+        let block = Block::new(1, style, 8., 100., None)?;
+        assert_eq!((block.rect.x, block.rect.width, block.content_width), (33., 50., 40.));
+
+        style.width = Length::Px(20.);
+        style.min_width = Length::Px(80.);
+        style.margin[1] = Length::Px(5.);
+        let block = Block::new(1, style, 8., 100., None)?;
+        assert_eq!((block.rect.x, block.rect.width, block.content_width), (23., 80., 70.));
+        style.border_box = false;
+        let block = Block::new(1, style, 8., 100., None)?;
+        assert_eq!((block.rect.x, block.rect.width, block.content_width), (13., 90., 80.));
+
+        style.min_width = Length::Px(110.);
+        let block = Block::new(1, style, 8., 100., None)?;
+        assert_eq!((block.rect.x, block.rect.width), (8., 120.));
+        Ok(())
+    }
+
+    #[test]
+    fn percentages_use_the_constrained_definite_content_height_only() -> Result<()> {
+        let mut style = bordered();
+        style.height = Length::Percent(80.);
+        style.max_height = Some(Length::Calc { px: -2., percent: 50., nonnegative: true });
+        let parent = Block::new(1, style, 0., 100., Some(100.))?;
+        assert_eq!(parent.definite_height, Some(40.));
+        style.height = Length::Auto;
+        style.min_height = Length::Percent(50.);
+        style.max_height = Some(Length::Px(1.));
+        let mut child = Block::new(2, style, 0., parent.content_width, parent.definite_height)?;
+        assert_eq!(child.definite_height, None);
+        assert_eq!(child.finish_height(10., None), 12.);
+        style.max_height = Some(Length::Percent(60.));
+        let mut grandchild = Block::new(3, style, 0., child.content_width, child.definite_height)?;
+        assert_eq!(grandchild.finish_height(50., None), 50.);
+        assert_eq!(grandchild.finish_height(0., None), 0.);
+        Ok(())
+    }
+
+    #[test]
+    fn a_height_constraint_can_separate_the_last_child_margin() -> Result<()> {
+        let mut style = bordered();
+        style.height = Length::Auto;
+        style.border = [Border::default(); 4];
+        style.padding = [Length::Px(0.); 4];
+        style.min_height = Length::Px(20.);
+        style.max_height = Some(Length::Px(30.));
+        for (natural, height, after) in [
+            (1., 20., 0.), (20., 20., 12.), (25., 25., 12.), (30., 30., 12.), (50., 30., 0.),
+        ] {
+            let mut block = Block::new(1, style, 0., 100., None)?;
+            assert_eq!(block.finish_height(natural, Some(Margin::new(12.))), height);
+            assert_eq!(block.after.size(), after);
+        }
+        Ok(())
     }
 
     #[test]

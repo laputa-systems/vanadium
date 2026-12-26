@@ -28,6 +28,12 @@ pub struct Style {
     pub visible: bool,
     pub width: Length,
     pub height: Length,
+    pub min_width: Length,
+    pub min_height: Length,
+    /// No maximum when the value is `none`.
+    pub max_width: Option<Length>,
+    /// No maximum when the value is `none`.
+    pub max_height: Option<Length>,
     pub margin: [Length; 4],
     pub padding: [Length; 4],
     pub border: [Border; 4],
@@ -43,6 +49,11 @@ enum Property {
     Border(usize, Component),
     Width(Length),
     Height(Length),
+    MinWidth(Length),
+    MinHeight(Length),
+    MaxWidth(Option<Length>),
+    MaxHeight(Option<Length>),
+    HorizontalLtr,
     Margin(usize, Length),
     Padding(usize, Length),
     Display(bool),
@@ -87,6 +98,11 @@ fn four_sides<T: Copy>(value: &str, parse: impl Fn(&str) -> Result<T>) -> Result
     Ok([top, right, bottom, left])
 }
 
+fn maximum(value: &str) -> Result<Option<Length>> {
+    if value == "none" { return Ok(None); }
+    length(value, LengthKind::Maximum).map(Some)
+}
+
 fn declarations(input: &str) -> Result<Buf<Declaration>> {
     if input.contains(['\'', '"']) { return Err(Unsupported("CSS declaration string")); }
     let mut out = Buf::new();
@@ -106,8 +122,14 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
                 border::expand(name, value, important, &mut out)?;
                 continue;
             }
-            "width" => Property::Width(length(value, LengthKind::Size)?),
-            "height" => Property::Height(length(value, LengthKind::Size)?),
+            "direction" if value == "ltr" => Property::HorizontalLtr,
+            "writing-mode" if value == "horizontal-tb" => Property::HorizontalLtr,
+            "width" | "inline-size" => Property::Width(length(value, LengthKind::Size)?),
+            "height" | "block-size" => Property::Height(length(value, LengthKind::Size)?),
+            "min-width" | "min-inline-size" => Property::MinWidth(length(value, LengthKind::Size)?),
+            "min-height" | "min-block-size" => Property::MinHeight(length(value, LengthKind::Size)?),
+            "max-width" | "max-inline-size" => Property::MaxWidth(maximum(value)?),
+            "max-height" | "max-block-size" => Property::MaxHeight(maximum(value)?),
             "display" if matches!(value, "block" | "none") => Property::Display(value == "block"),
             "box-sizing" if matches!(value, "border-box" | "content-box") => Property::BorderBox(value == "border-box"),
             "margin" | "padding" => {
@@ -152,7 +174,7 @@ struct Cascade {
     foreground: Ink,
     background: Ink,
     borders: [Specified; 4],
-    ranks: [Rank; 26],
+    ranks: [Rank; 30],
 }
 
 impl Cascade {
@@ -167,6 +189,10 @@ impl Cascade {
                 && element.attr("hidden").is_none(),
             width: Length::Auto,
             height: Length::Auto,
+            min_width: Length::Auto,
+            min_height: Length::Auto,
+            max_width: None,
+            max_height: None,
             margin,
             padding: [Length::Px(0.); 4],
             border: [Border::default(); 4],
@@ -179,7 +205,7 @@ impl Cascade {
             foreground: Ink::Current,
             background: Ink::Literal(Color::default()),
             borders: [Specified::default(); 4],
-            ranks: [(false, Source::Sheet([0; 3])); 26],
+            ranks: [(false, Source::Sheet([0; 3])); 30],
         }
     }
 
@@ -213,6 +239,10 @@ impl Cascade {
                 Property::Border(i, Component::Width(w)) if wins(14 + i) => self.borders[i].width = w,
                 Property::Border(i, Component::Solid(s)) if wins(18 + i) => self.borders[i].solid = s,
                 Property::Border(i, Component::Color(c)) if wins(22 + i) => self.borders[i].color = c,
+                Property::MinWidth(value) if wins(26) => self.style.min_width = value,
+                Property::MinHeight(value) if wins(27) => self.style.min_height = value,
+                Property::MaxWidth(value) if wins(28) => self.style.max_width = value,
+                Property::MaxHeight(value) if wins(29) => self.style.max_height = value,
                 _ => {}
             }
         }
@@ -352,6 +382,40 @@ impl Styles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn horizontal_logical_sizes_share_the_physical_cascade_slots() -> Result<()> {
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element);
+        assert_eq!((cascade.style.min_width, cascade.style.min_height), (Length::Auto, Length::Auto));
+        assert_eq!((cascade.style.max_width, cascade.style.max_height), (None, None));
+        cascade.apply(declarations("width:40px;min-height:30px!important;max-inline-size:25%;
+            min-inline-size:3px;max-height:50px")?.as_slice(), Source::Sheet([1, 0, 0]));
+        cascade.apply(declarations("max-width:50%;min-block-size:1px!important")?.as_slice(), Source::Sheet([0, 1, 0]));
+        cascade.apply(declarations("inline-size:60px;width:90px;min-width:120px;min-inline-size:10px;
+            height:20px;block-size:70px;min-block-size:auto;max-block-size:none")?.as_slice(), Source::Inline);
+        let style = cascade.compute(None);
+        assert_eq!(style.width, Length::Px(90.));
+        assert_eq!(style.height, Length::Px(70.));
+        assert_eq!(style.min_width, Length::Px(10.));
+        assert_eq!(style.min_height, Length::Px(30.));
+        assert_eq!(style.max_width, Some(Length::Percent(25.)));
+        assert_eq!(style.max_height, None);
+        Ok(())
+    }
+
+    #[test]
+    fn sizing_uses_only_supported_directions_and_constraints() -> Result<()> {
+        declarations("writing-mode:horizontal-tb;direction:ltr;max-width:none;min-inline-size:auto;
+            max-block-size:calc(40% - 4px);min-height:0")?;
+        for invalid in [
+            "direction:rtl", "writing-mode:vertical-rl", "min-width:none", "max-height:auto",
+            "min-inline-size:-2%", "max-block-size:-1px", "min-width:min-content", "height:fit-content",
+        ] {
+            assert!(matches!(declarations(invalid), Err(Unsupported(_))), "{invalid}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn calculated_edges_expand_and_compete_with_longhands() -> Result<()> {

@@ -35,6 +35,7 @@ impl Length {
 #[derive(Clone, Copy)]
 pub(super) enum LengthKind {
     Size,
+    Maximum,
     Margin,
     Padding,
 }
