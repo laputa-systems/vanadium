@@ -167,7 +167,9 @@ impl Parser<'_> {
         if id.0 >= 256 * 1024 {
             return Err(self.error(ErrorKind::Limit));
         }
-        self.program.nodes.push(Node { start, end: self.end, scope: self.scope, kind, proto_setter: false });
+        self.program.nodes.push(Node {
+            start, end: self.end, scope: self.scope, kind, proto_setter: false, parenthesized: false,
+        });
         Ok(id)
     }
 
@@ -852,6 +854,9 @@ impl Parser<'_> {
         if !matches!(self.program.node(id).kind, Kind::Array(_) | Kind::Object(_) | Kind::ObjectWithSpread(_)) {
             return self.reference(id);
         }
+        if self.program.node(id).is_parenthesized() {
+            return Err(self.invalid());
+        }
         self.nested(|p| p.assignment_pattern(id))
     }
 
@@ -968,7 +973,7 @@ impl Parser<'_> {
             if prec < min || (op == "in" && !accept_in) {
                 break;
             }
-            if prec == 15 && self.program.node(lhs).start == start && matches!(self.program.node(lhs).kind, Kind::Unary(..) | Kind::Await(_)) {
+            if prec == 15 && !self.program.node(lhs).is_parenthesized() && matches!(self.program.node(lhs).kind, Kind::Unary(..) | Kind::Await(_)) {
                 return Err(self.invalid());
             }
             if prec <= 3 {
@@ -1004,7 +1009,7 @@ impl Parser<'_> {
                 "(" => {
                     let args = self.arguments()?;
                     if min <= 2 && !token.newline && !self.look.newline &&
-                        self.program.node(lhs).start == start &&
+                        !self.program.node(lhs).is_parenthesized() &&
                         matches!(&self.program.node(lhs).kind, Kind::Identifier(s) if s == "async") &&
                         self.eat("=>")? {
                         return self.arrow(start, args, Flavor::Async);
@@ -1025,10 +1030,6 @@ impl Parser<'_> {
                         return Err(self.invalid());
                     }
                     if op == "=" {
-                        if self.program.node(lhs).start != start &&
-                            matches!(self.program.node(lhs).kind, Kind::Array(_) | Kind::Object(_) | Kind::ObjectWithSpread(_)) {
-                            return Err(self.invalid());
-                        }
                         self.assignment_target(lhs)?;
                     } else {
                         self.reference(lhs)?;
@@ -1241,7 +1242,7 @@ impl Parser<'_> {
     fn arrow(&mut self, start: usize, elements: Vec<Id>, flavor: Flavor) -> Result<Id> {
         let mut params = Parameters::default();
         for id in elements {
-            if params.rest {
+            if params.rest || self.program.node(id).is_parenthesized() {
                 return Err(self.invalid());
             }
             let target = match self.program.node(id).kind {
@@ -1256,7 +1257,7 @@ impl Parser<'_> {
                 _ => id,
             };
             match &self.program.node(target).kind {
-                Kind::Identifier(name) => params.names.push(name.clone()),
+                Kind::Identifier(name) if !self.program.node(target).is_parenthesized() => params.names.push(name.clone()),
                 Kind::Object(_) | Kind::Array(_) => return Err(self.error(ErrorKind::Unsupported("arrow parameter pattern"))),
                 _ => return Err(self.invalid()),
             }
@@ -1292,6 +1293,7 @@ impl Parser<'_> {
         for next in elements {
             expr = self.node(start, Kind::Binary(Op::Comma, expr, next))?;
         }
+        self.program.nodes[expr.0].parenthesized = true;
         Ok(expr)
     }
 
