@@ -172,6 +172,22 @@ mod tests {
 
 
     #[test]
+    fn regexp_exec_updates_state_and_obeys_overrides() -> JsResult<()> {
+        let cx = Context::new(4 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "var p = /(?<a>x)|(?<a>y)/g; var m = p.exec(' zy '); m.index === 2 && m.groups.a === 'y' && m[1] === undefined",
+            "p.lastIndex === 3 && !p.test(' zy ') && p.lastIndex === 0",
+            "p.exec = function(text) { return text === '3' ? {} : null }; p.test(3) && !p.test(4)",
+            "p.exec = function() { return 0 }; try { p.test('') } catch (e) { e instanceof TypeError }",
+            "'abc'.slice(-2, -1) === 'b' && 'abc'.slice(2, 1) === ''",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn direct_calls_capture_environment_only_for_intrinsic_eval() -> JsResult<()> {
         let cx = Context::new(4 << 20, false)?;
         initialize(&cx)?;

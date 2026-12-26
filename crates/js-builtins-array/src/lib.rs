@@ -140,12 +140,8 @@ fn species_create(cx: &Context, object: Value, length: usize) -> JsResult<Value>
 fn slice(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let object = cx.to_object(args.this())?;
     let length = cx.to_length(cx.get(object, cx.key("length")?)?)?;
-    let relative = |arg| -> JsResult<usize> {
-        let n = cx.to_integer_or_infinity(arg)?;
-        Ok(if n < 0. { length.saturating_sub((-n) as usize) } else { (n as usize).min(length) })
-    };
-    let start = relative(args.get(0))?;
-    let end = if args.get(1).same_bits(Value::undefined()) { length } else { relative(args.get(1))? };
+    let start = cx.relative_index(args.get(0), length)?;
+    let end = if args.get(1).same_bits(Value::undefined()) { length } else { cx.relative_index(args.get(1), length)? };
     let count = end.saturating_sub(start);
     let result = species_create(cx, object, count)?;
     for i in 0..count {

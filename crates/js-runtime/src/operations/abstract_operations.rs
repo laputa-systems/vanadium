@@ -96,6 +96,15 @@ impl Context {
         Ok(js_numbers::to_integer_or_infinity(self.to_number(value)?))
     }
 
+    /// Normalize a possibly negative position relative to the end of a sequence.
+    ///
+    /// # Errors
+    /// Propagates abrupt completions from numeric conversion.
+    pub fn relative_index(&self, index: Value, length: usize) -> JsResult<usize> {
+        let n = self.to_integer_or_infinity(index)?;
+        Ok(if n < 0. { length.saturating_sub((-n) as usize) } else { (n as usize).min(length) })
+    }
+
     pub fn to_length(&self, value: Value) -> JsResult<usize> {
         Ok(self.to_integer_or_infinity(value)?.clamp(0., 9_007_199_254_740_991.) as usize)
     }

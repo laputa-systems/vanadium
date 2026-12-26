@@ -27,7 +27,7 @@ const REG_EXP_STATICS: &[Entry] = &[
 ];
 
 const REG_EXP_PROTOTYPE: &[Entry] = &[
-    unsupported_method("exec", 1, "RegExp.prototype.exec"),
+    method("exec", 1, exec),
     getter("dotAll", |cx, _| Err(cx.unsupported("RegExp.prototype.dotAll"))),
     getter("flags", |cx, _| Err(cx.unsupported("RegExp.prototype.flags"))),
     getter("global", |cx, _| Err(cx.unsupported("RegExp.prototype.global"))),
@@ -40,7 +40,7 @@ const REG_EXP_PROTOTYPE: &[Entry] = &[
     getter("unicodeSets", |cx, _| Err(cx.unsupported("RegExp.prototype.unicodeSets"))),
     unsupported_method("compile", 2, "RegExp.prototype.compile"),
     unsupported_method("toString", 0, "RegExp.prototype.toString"),
-    unsupported_method("test", 1, "RegExp.prototype.test"),
+    method("test", 1, test),
     unsupported_method("", 1, "RegExp.prototype.Symbol.match").symbol(Symbol::Match),
     unsupported_method("", 1, "RegExp.prototype.Symbol.matchAll").symbol(Symbol::MatchAll),
     unsupported_method("", 2, "RegExp.prototype.Symbol.replace").symbol(Symbol::Replace),
@@ -50,3 +50,85 @@ const REG_EXP_PROTOTYPE: &[Entry] = &[
 
 pub const REG_EXP: Constructor = constructor("RegExp", 2, |cx, _| Err(cx.unsupported("RegExp")),
     REG_EXP_STATICS, REG_EXP_PROTOTYPE);
+
+fn test(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let receiver = args.this();
+    if receiver.downcast::<Object>().is_none() {
+        return Err(cx.incompatible("RegExp.prototype.test", receiver));
+    }
+    let input = cx.to_string(args.get(0))?;
+    let exec = cx.get(receiver, cx.key("exec")?)?;
+    let result = if cx.is_callable(exec) {
+        cx.call(exec, receiver, &[input])?
+    } else {
+        let regexp = receiver.downcast::<RegExp>().and_then(Gc::borrow)
+            .ok_or_else(|| cx.incompatible("RegExp.prototype.exec", receiver))?;
+        builtin_exec(cx, receiver, &regexp, input)?
+    };
+    if result.same_bits(Value::null()) { return Ok(Value::bool(false)); }
+    if result.downcast::<Object>().is_none() {
+        return Err(cx.type_error("RegExp exec method returned something other than an Object or null"));
+    }
+    Ok(Value::bool(true))
+}
+
+fn exec(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let regexp = args.this().downcast::<RegExp>().and_then(Gc::borrow)
+        .ok_or_else(|| cx.incompatible("RegExp.prototype.exec", args.this()))?;
+    builtin_exec(cx, args.this(), &regexp, cx.to_string(args.get(0))?)
+}
+
+fn builtin_exec(cx: &Context, object: Value, regexp: &RegExp, input: Value) -> JsResult<Value> {
+    use js_regexp::Error;
+    let key = cx.key("lastIndex")?;
+    let offset = cx.to_length(cx.get(object, key)?)?;
+    let (advance, indices) = cx.with_str(regexp.flags.get(), |s| {
+        (s.contains(&u16::from(b'g')) || s.contains(&u16::from(b'y')), s.contains(&u16::from(b'd')))
+    })?;
+    let start = if advance { offset } else { 0 };
+    let compiled = regexp.compiled.get().get();
+    let matched = cx.with_str(input, |s| {
+        if start > s.len() { return Ok(None); }
+        compiled.exec(s, start, || cx.poll())
+    })?.map_err(|error| match error {
+        Error::Syntax { reason, .. } => cx.syntax_error(reason.as_str()),
+        Error::Unsupported(feature) => cx.unsupported(feature.as_str()),
+        Error::Limit(limit) => cx.unsupported(limit.as_str()),
+        Error::Stop(stop) => stop,
+    })?;
+    let Some(matched) = matched else {
+        if advance { cx.set(object, key, Value::number(0.))?; }
+        return Ok(Value::null());
+    };
+    let whole = matched.capture(0).expect("successful matches always contain capture zero");
+    if advance { cx.set(object, key, Value::number(whole.end as f64))?; }
+    if indices { return Err(cx.unsupported("RegExp indices")); }
+    let result = cx.array()?;
+    let captures = cx.list();
+    for i in 0..=compiled.capture_count() {
+        cx.poll()?;
+        let capture = if let Some(range) = matched.capture(i) {
+            cx.with_str(input, |s| cx.utf16(s.get(range).expect("capture lies in the matched input")))??
+        } else { Value::undefined() };
+        captures.push(cx.heap(), capture)?;
+        cx.define(result, cx.key(&i.to_string())?, capture)?;
+    }
+    cx.define(result, cx.key("index")?, Value::number(whole.start as f64))?;
+    cx.define(result, cx.key("input")?, input)?;
+    let mut groups = Value::undefined();
+    for (name, alternatives) in compiled.named_captures() {
+        cx.poll()?;
+        if groups.same_bits(Value::undefined()) { groups = cx.object_with_prototype(Value::null())?; }
+        let mut value = Value::undefined();
+        for &i in alternatives {
+            cx.poll()?;
+            if matched.capture(i).is_some() {
+                value = captures.get(i).expect("named groups refer to numbered captures");
+                break;
+            }
+        }
+        cx.define(groups, cx.key(name)?, value)?;
+    }
+    cx.define(result, cx.key("groups")?, groups)?;
+    Ok(result)
+}

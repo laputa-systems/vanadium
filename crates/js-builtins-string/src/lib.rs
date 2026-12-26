@@ -52,7 +52,7 @@ const STRING_PROTOTYPE: &[Entry] = &[
     unsupported_method("replace", 2, "String.prototype.replace"),
     unsupported_method("replaceAll", 2, "String.prototype.replaceAll"),
     unsupported_method("search", 1, "String.prototype.search"),
-    unsupported_method("slice", 2, "String.prototype.slice"),
+    method("slice", 2, slice),
     unsupported_method("small", 0, "String.prototype.small"),
     unsupported_method("split", 2, "String.prototype.split"),
     unsupported_method("strike", 0, "String.prototype.strike"),
@@ -101,4 +101,15 @@ fn this_string(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let text = cx.unwrap_primitive(args.this());
     if text.downcast::<JsString>().is_none() { return Err(cx.type_error("String expected")); }
     Ok(text)
+}
+
+fn slice(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    if args.this().same_bits(Value::undefined()) || args.this().same_bits(Value::null()) {
+        return Err(cx.type_error("String.prototype.slice called on null or undefined"));
+    }
+    let text = cx.to_string(args.this())?;
+    let length = cx.with_str(text, |units| units.len())?;
+    let start = cx.relative_index(args.get(0), length)?;
+    let end = if args.get(1).same_bits(Value::undefined()) { length } else { cx.relative_index(args.get(1), length)? };
+    cx.with_str(text, |units| cx.utf16(units.get(start..end).unwrap_or_default()))?
 }
