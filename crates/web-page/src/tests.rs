@@ -251,3 +251,86 @@ fn translucent_backgrounds_use_premultiplied_source_bytes() {
         }
     }
 }
+
+#[test]
+fn late_metadata_and_trailing_comments_keep_their_parents() {
+    let cx = Context::new(8 << 20, true).unwrap();
+    let mut sink = Sink::new(&cx);
+    let source = concat!(
+        "<!doctype html><!--before--><head></head> \n<!--gap--><link rel=author href='https://example.org/' title='A'>",
+        "<meta HTTP-EQUIV=Content-Type content='text/html; charset=UTF-8'><title>X&amp;Y</title>",
+        "<body><div><meta name=author content=B><title>Z</title><!--a -- b--></div></body>",
+        "<!--after body-->\n</html><!--after html--!> "
+    );
+    sink.evaluate(source.as_bytes(), Request::Dom).unwrap();
+    assert_eq!(sink.loads, 0);
+    assert_eq!(sink.html, concat!(
+        "<!DOCTYPE html><!--before--><html><head><link rel=\"author\" href=\"https://example.org/\" title=\"A\">",
+        "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"><title>X&amp;Y</title></head>",
+        " \n<!--gap--><body><div><meta name=\"author\" content=\"B\"><title>Z</title><!--a -- b--></div>\n ",
+        "</body><!--after body--></html><!--after html-->"
+    ));
+    let mut again = Sink::new(&cx);
+    again.evaluate(sink.html.as_bytes(), Request::Dom).unwrap();
+    assert_eq!(again.html, sink.html);
+    assert_eq!(again.loads, 0);
+}
+
+#[test]
+fn character_references_obey_attribute_and_text_boundaries() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let mut sink = Sink::new(&cx);
+    let source = concat!(
+        "<!bogus><style>/* &copy; */</style><title>&copy &notit; </titlex></TITLE/>",
+        "<div DATA-item='&notit; &amp= &AMP; &quot;&lt;&gt;' data-ITEM=last ",
+        "aria-label=a=b&amp;c test:Å.1='&NotEqualTilde;' hidden>",
+        "1 < 2 &unknown; &#0;&#xD800;&#1114112;&#99999999999999999;&#128;&#X1f600 &nbsp;</div>"
+    );
+    sink.evaluate(source.as_bytes(), Request::Dom).unwrap();
+    assert_eq!(sink.html, concat!(
+        "<!--bogus--><html><head><style>/* &copy; */</style><title>© ¬it; &lt;/titlex&gt;</title></head>",
+        "<body><div data-item=\"&amp;notit; &amp;amp= &amp; &quot;&lt;&gt;\" ",
+        "aria-label=\"a=b&amp;c\" test:Å.1=\"≂\u{338}\" hidden=\"\">",
+        "1 &lt; 2 &amp;unknown; ����€😀 &nbsp;</div></body></html>"
+    ));
+}
+
+#[test]
+fn only_active_stylesheet_tokens_request_bytes() {
+    let cx = Context::new(8 << 20, true).unwrap();
+    let metadata = concat!(
+        "<link href='https://example.org/' title='info'><link rel=alternate type='application/rss+xml'>",
+        "<link rel=author rel=stylesheet href='bad'><link rel=stylesheet-copy href='bad'>",
+        "<body><link rel=help href='bad' media=print><meta charset=utf-8>"
+    );
+    for request in [Request::Dom, Request::Layout, Request::Pixels] {
+        let mut inert = Sink::new(&cx);
+        inert.evaluate(metadata.as_bytes(), request).unwrap();
+        assert_eq!(inert.loads, 0);
+        let mut active = Sink::new(&cx);
+        active.css = Some(b"body { background: blue }");
+        active.evaluate(b"<head></head><link REL='help\tStyleSheet\x0cstylesheet' rel=author \
+            href='..&#47;style.css' HREF='bad' media=SCREEN>", request).unwrap();
+        assert_eq!(active.loads, 1);
+        if request == Request::Pixels {
+            assert_eq!(&active.pixels.as_slice()[..4], &[0, 0, 255, 255]);
+        }
+    }
+}
+
+#[test]
+fn unsupported_resource_and_encoding_semantics_stay_explicit() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    for source in [
+        "<link rel='alternate stylesheet' href='bad'>", "<link rel='preload' href='bad'>",
+        "<link rel='stylesheet' disabled href='bad'>", "<link rel=stylesheet integrity=x href=bad>",
+        "<meta http-equiv=refresh content='1;url=bad'>", "<meta charset=windows-1252>",
+        "<meta http-equiv=content-type content='text/html;charset=latin1'>",
+        "<base href='bad'>", "<title></title x><script></script></title>",
+    ] {
+        let mut sink = Sink::new(&cx);
+        assert!(matches!(sink.evaluate(source.as_bytes(), Request::Dom), Err(Error::Unsupported(_))), "{source}");
+        assert_eq!(sink.presented, None);
+        assert_eq!(sink.loads, 0);
+    }
+}

@@ -7,6 +7,7 @@
 //! # Ok::<(), web_dom::Error>(())
 //! ```
 
+mod entities;
 mod token;
 
 use js_engine::Context;
@@ -29,7 +30,35 @@ fn current_is(tree: &Tree<'_>, tag: &str) -> Result<bool> {
     Ok(matches!(&*tree.node(tree.current())?.data(), Data::Element(element) if element.tag == tag))
 }
 
-fn ensure_body(tree: &mut Tree<'_>, mode: &mut Mode) -> Result<()> {
+// The tree is append-only in preorder. A late stylesheet can still be inserted
+// in head, and trailing whitespace still belongs to body. Buffer their siblings
+// until no more children can arrive.
+#[derive(Default)]
+struct Siblings(Buf<std::cell::Cell<Option<Data>>>);
+
+impl Siblings {
+    fn push(&mut self, node: Data) -> Result<()> {
+        if self.0.as_slice().len() >= 4096 { return Err(Limit); }
+        self.0.push(std::cell::Cell::new(Some(node)));
+        Ok(())
+    }
+
+    fn flush(&mut self, tree: &mut Tree<'_>) -> Result<()> {
+        for entry in self.0.as_slice() { tree.append(entry.take().ok_or(Limit)?)?; }
+        self.0 = Buf::new();
+        Ok(())
+    }
+}
+
+fn utf8_content_type(content: &str) -> bool {
+    let Some((mime, parameter)) = content.split_once(';') else { return false };
+    let Some((name, value)) = parameter.split_once('=') else { return false };
+    mime.trim_ascii().eq_ignore_ascii_case("text/html")
+        && name.trim_ascii().eq_ignore_ascii_case("charset")
+        && ["utf-8", "\"utf-8\"", "'utf-8'"].iter().any(|s| value.trim_ascii().eq_ignore_ascii_case(s))
+}
+
+fn ensure_body(tree: &mut Tree<'_>, mode: &mut Mode, siblings: &mut Siblings) -> Result<()> {
     use Mode::*;
     if *mode == BeforeHtml {
         implied(tree, "html")?;
@@ -39,11 +68,9 @@ fn ensure_body(tree: &mut Tree<'_>, mode: &mut Mode) -> Result<()> {
         implied(tree, "head")?;
         *mode = Head;
     }
-    if *mode == Head {
+    if matches!(*mode, Head | AfterHead) {
         tree.close()?;
-        *mode = AfterHead;
-    }
-    if *mode == AfterHead {
+        siblings.flush(tree)?;
         implied(tree, "body")?;
         *mode = Body;
     }
@@ -64,6 +91,8 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
     let mut input = normalized.as_str();
     let mut tree = Tree::new(cx)?;
     let mut mode = BeforeHtml;
+    let mut siblings = Siblings::default();
+    let mut trailing = Siblings::default();
     let mut doctype = false;
     while !input.is_empty() {
         let token = token::next(&mut input)?;
@@ -73,10 +102,11 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                 doctype = true;
             }
             Token::Doctype => return Err(Unsupported("misplaced doctype")),
-            Token::Comment(comment) => {
-                if matches!(mode, AfterBody | AfterHtml) { return Err(Unsupported("trailing comment")); }
-                tree.append(Data::Comment(comment))?;
-            }
+            Token::Comment(comment) => match mode {
+                AfterHead | AfterBody => siblings.push(Data::Comment(comment))?,
+                AfterHtml => trailing.push(Data::Comment(comment))?,
+                _ => tree.append(Data::Comment(comment))?,
+            },
             Token::Text(mut text) => {
                 if matches!(mode, BeforeHtml | BeforeHead) {
                     text = text.trim_start_matches(space).into();
@@ -85,20 +115,20 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                 if mode != Body && !text.chars().all(space) {
                     if matches!(mode, AfterBody | AfterHtml) { return Err(Unsupported("trailing text")); }
                     let prefix = text.len() - text.trim_start_matches(space).len();
-                    if prefix > 0 { tree.append(Data::Text(text[..prefix].into()))?; }
+                    if prefix > 0 {
+                        let spaces = Data::Text(text[..prefix].into());
+                        if mode == AfterHead { siblings.push(spaces)?; } else { tree.append(spaces)?; }
+                    }
                     text = text[prefix..].into();
-                    ensure_body(&mut tree, &mut mode)?;
+                    ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
-                tree.append(Data::Text(text))?;
+                if mode == AfterHead { siblings.push(Data::Text(text))?; } else { tree.append(Data::Text(text))?; }
             }
             Token::End(tag) => {
                 match tag.as_str() {
-                    "head" if mode == Head => {
-                        tree.close()?;
-                        mode = AfterHead;
-                    }
+                    "head" if mode == Head => mode = AfterHead,
                     "body" | "html" => {
-                        ensure_body(&mut tree, &mut mode)?;
+                        ensure_body(&mut tree, &mut mode, &mut siblings)?;
                         if current_is(&tree, "p")? { tree.close()?; }
                         if !current_is(&tree, "body")? { return Err(Unsupported("unclosed container")); }
                         mode = if tag == "body" { AfterBody } else { AfterHtml };
@@ -123,25 +153,29 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                     mode = Head;
                 }
                 if mode == Head && !metadata(&tag) {
-                    tree.close()?;
                     mode = AfterHead;
                 }
-                if mode == AfterHead && tag != "body" {
-                    if metadata(&tag) { return Err(Unsupported("metadata after head")); }
-                    ensure_body(&mut tree, &mut mode)?;
+                if mode == AfterHead && tag != "body" && !metadata(&tag) {
+                    ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
                 match tag.as_str() {
                     "html" if mode == BeforeHtml => mode = BeforeHead,
                     "head" if mode == BeforeHead => mode = Head,
-                    "body" if mode == AfterHead => mode = Body,
-                    "meta" if mode == Head => {
-                        if element.attr("http-equiv").is_some()
-                            || element.attr("charset").is_some_and(|s| !s.eq_ignore_ascii_case("utf-8")) {
+                    "body" if mode == AfterHead => {
+                        tree.close()?;
+                        siblings.flush(&mut tree)?;
+                        mode = Body;
+                    }
+                    "meta" if matches!(mode, Head | AfterHead | Body) => {
+                        if element.attr("charset").is_some_and(|s| !s.eq_ignore_ascii_case("utf-8"))
+                            || element.attr("http-equiv").is_some_and(|s| {
+                                !s.eq_ignore_ascii_case("content-type")
+                                    || !element.attr("content").is_some_and(utf8_content_type)
+                            }) {
                             return Err(Unsupported("document metadata"));
                         }
                     }
-                    "title" if mode == Head => {}
-                    "style" | "link" if matches!(mode, Head | Body) => {}
+                    "title" | "style" | "link" if matches!(mode, Head | AfterHead | Body) => {}
                     "div" | "p" | "section" | "article" | "header" | "footer" | "main" | "aside"
                         | "nav" | "address" if mode == Body => {
                         if current_is(&tree, "p")? { tree.close()?; }
@@ -159,8 +193,13 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
             }
         }
     }
-    ensure_body(&mut tree, &mut mode)?;
+    ensure_body(&mut tree, &mut mode, &mut siblings)?;
+    if matches!(mode, AfterBody | AfterHtml) {
+        tree.close()?;
+        siblings.flush(&mut tree)?;
+    }
     while tree.current() != 0 { tree.close()?; }
+    trailing.flush(&mut tree)?;
     tree.close()?;
     Ok(tree)
 }
