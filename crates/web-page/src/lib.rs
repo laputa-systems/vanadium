@@ -1,7 +1,11 @@
 //! A single page receives its input and publishes one complete answer through the embedder.
+//!
+//! Pass decoded paths and raw document bytes to [`run`]. Keep resource resolution
+//! and output policies in [`Host`]. A failure invalidates the entire answer.
 
 use std::fmt;
 
+/// Dimensions in CSS pixels and device pixels per CSS pixel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Viewport {
     pub width: u32,
@@ -9,9 +13,17 @@ pub struct Viewport {
     pub scale: u32,
 }
 
+/// Select a rendering answer or run scripts until completion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Request { Dom, Layout, Pixels, Run }
+pub enum Request {
+    Dom,
+    Layout,
+    Pixels,
+    /// Complete with [`Answer::Completed`] after all host messages.
+    Run,
+}
 
+/// The input remains borrowed for the duration of one evaluation.
 #[derive(Clone, Copy, Debug)]
 pub struct Document<'a> {
     /// Decoded origin-relative path with a leading slash.
@@ -21,6 +33,7 @@ pub struct Document<'a> {
     pub request: Request,
 }
 
+/// A resolved resource and its content, owned by the caller of [`Host::load`].
 #[derive(Debug)]
 pub struct Resource<T> {
     /// Use this decoded path as the base of nested requests.
@@ -28,6 +41,7 @@ pub struct Resource<T> {
     pub source: Source<T>,
 }
 
+/// Only the host can supply an injected script with a private binding.
 #[derive(Debug)]
 pub enum Source<T> {
     Bytes(T),
@@ -36,6 +50,7 @@ pub enum Source<T> {
     HostScript(&'static str),
 }
 
+/// One layout box in CSS pixels. Coordinates may be negative, dimensions may not.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutBox {
     pub node: u64,
@@ -45,16 +60,20 @@ pub struct LayoutBox {
     pub height: f64,
 }
 
+/// One complete result matching the original [`Request`].
 #[derive(Clone, Copy, Debug)]
 pub enum Answer<'a> {
+    /// Serialized HTML in UTF-8.
     Dom(&'a str),
     /// Viewport-relative CSS coordinates, in tree order.
     Layout(&'a [LayoutBox]),
     /// Straight RGBA over white at the requested dimensions, in row-major order.
     Pixels(&'a [u8]),
+    /// All host messages have been delivered.
     Completed,
 }
 
+/// Page and host failures are distinct from missing engine features.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     Unavailable(String),
@@ -78,6 +97,8 @@ impl std::error::Error for Error {}
 pub trait Host {
     type Bytes: AsRef<[u8]>;
 
+    /// Resolve a reference against the decoded path of its requesting resource.
+    ///
     /// # Errors
     /// Returns an error for unavailable or denied resources.
     fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error>;

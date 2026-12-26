@@ -1,0 +1,140 @@
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
+use web_page::Request;
+
+use crate::resources;
+
+pub struct Options {
+    pub root: PathBuf,
+    pub document: String,
+    pub request: Request,
+}
+
+pub enum Action { Help, Version, Page(Options) }
+
+const ROOT: &str = "--root";
+const DOCUMENT: &str = "--document";
+const DUMP: &str = "--dump";
+const HELP: [&str; 2] = ["-h", "--help"];
+const VERSION: [&str; 2] = ["-v", "--version"];
+
+const REQUIRED: [(&str, &str, &str); 3] = [
+    (ROOT, "DIR", "Use DIR as the read-only root for the document and resources."),
+    (DOCUMENT, "PATH", "Load one HTML document at a UTF-8 path relative to DIR."),
+    (DUMP, "MODE", "Write one complete answer to standard output."),
+];
+
+const MODES: [(&str, Request, &str); 4] = [
+    ("dom", Request::Dom, "UTF-8 HTML serialization"),
+    ("layout", Request::Layout, "tree-order rows of node, x, y, width and height separated by tabs"),
+    ("pixels", Request::Pixels, "800 by 600 straight RGBA pixels over white in row order"),
+    ("tests", Request::Run, "tab-separated case and completion lines with UTF-16 names in hex"),
+];
+
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String> {
+    let args: Vec<_> = args.into_iter().collect();
+    if args.is_empty() || args.iter().take_while(|arg| *arg != "--").any(|arg| HELP.iter().any(|h| arg == h)) {
+        return Ok(Action::Help);
+    }
+    if let [arg] = args.as_slice() && VERSION.iter().any(|v| arg == v) {
+        return Ok(Action::Version);
+    }
+    let mut values = [None; REQUIRED.len()];
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            if let Some(extra) = args.next() { return Err(format!("unexpected argument {extra:?}")); }
+            break;
+        }
+        let mut parts = arg.as_bytes().splitn(2, |b| *b == b'=');
+        let name = OsStr::from_bytes(parts.next().unwrap_or_default());
+        let index = REQUIRED.iter().position(|(flag, _, _)| name == *flag)
+            .ok_or_else(|| format!("unknown argument {arg:?}"))?;
+        if values[index].is_some() { return Err(format!("repeated option {name:?}")); }
+        let value = match parts.next() {
+            Some(value) => OsStr::from_bytes(value),
+            None => args.next().filter(|value| !value.as_bytes().starts_with(b"-"))
+                .ok_or_else(|| format!("missing value for {name:?}"))?,
+        };
+        if value.is_empty() { return Err(format!("empty value for {name:?}")); }
+        values[index] = Some(value);
+    }
+    let [root, document, dump] = values;
+    let root = PathBuf::from(root.ok_or_else(|| format!("missing {ROOT}"))?);
+    let document = document.ok_or_else(|| format!("missing {DOCUMENT}"))?;
+    let document = document.to_str().and_then(resources::document)
+        .ok_or_else(|| format!("invalid {DOCUMENT} path {document:?}"))?;
+    let dump = dump.ok_or_else(|| format!("missing {DUMP}"))?;
+    let request = MODES.iter().find(|(name, _, _)| dump == *name)
+        .map(|(_, request, _)| *request).ok_or_else(|| format!("invalid {DUMP} mode {dump:?}"))?;
+    Ok(Action::Page(Options { root, document, request }))
+}
+
+pub fn help() -> String {
+    let mut text = String::from("wsh loads one local HTML document at 800 by 600 CSS pixels and scale one.\n\nUsage\n  wsh");
+    for (flag, value, _) in REQUIRED { text.push_str(&format!(" {flag}={value}")); }
+    text.push_str("\n\nRequired exactly once, with '=' or a space before the value\n");
+    for (flag, value, description) in REQUIRED {
+        text.push_str(&format!("  {flag}={value}    {description}\n"));
+    }
+    text.push_str("\nOutput modes\n");
+    for (name, _, description) in MODES { text.push_str(&format!("  {name:<8} {description}\n")); }
+    text.push_str(&format!("\nOffline commands\n  {}    Show this help. No arguments also shows help.\n  {}    Show the version and build revision.\n",
+        HELP.join(", "), VERSION.join(", ")));
+    text.push_str("\nExamples\n");
+    for (mode, _, _) in MODES {
+        text.push_str(&format!("  wsh {ROOT}=site {DOCUMENT}=index.html {DUMP}={mode}\n"));
+    }
+    text.push_str("\nUse -- to end options. No positional arguments or runtime environment settings.\n\
+        Exit status is 0 on success, 1 on load, evaluation or output failure,\n\
+        2 for invalid arguments and 3 for an unsupported feature.\n\
+        Ctrl-C stops immediately (SIGINT, shell status 130). Discard interrupted output.\n\
+        This shell requires x86-64 Linux with /proc/self/fd.\n\n\
+        Vanadium at https://github.com/laputa-systems/vanadium\n\
+        See docs/page-shell.md for the formats and docs/roadmap.md for open work.\n");
+    text
+}
+
+pub fn version() -> String {
+    let package = env!("CARGO_PKG_VERSION");
+    match option_env!("VANADIUM_REVISION").filter(|s| !s.is_empty()) {
+        Some(revision) => format!("wsh {package} (git {revision})\n"),
+        None => format!("wsh {package} (unversioned)\n"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn every_example_parses_with_unique_options_and_modes() {
+        let mut names = HashSet::new();
+        for name in REQUIRED.map(|(flag, _, _)| flag).into_iter().chain(HELP).chain(VERSION) {
+            assert!(names.insert(name), "duplicate option {name}");
+        }
+        let help = help();
+        let examples: Vec<_> = help.lines().skip_while(|line| *line != "Examples")
+            .filter_map(|line| line.strip_prefix("  wsh ")).collect();
+        assert_eq!(examples.len(), MODES.len());
+        for ((mode, expected, _), example) in MODES.into_iter().zip(examples) {
+            assert!(names.insert(mode), "duplicate mode {mode}");
+            let Action::Page(options) = parse(example.split_whitespace().map(OsString::from)).unwrap()
+                else { panic!("invalid example {example}") };
+            assert_eq!(options.request, expected);
+            assert_eq!(options.document, "/index.html");
+        }
+    }
+
+    #[test]
+    fn native_root_and_separate_arguments() {
+        let root = OsString::from_vec(vec![0xfe, b'a']);
+        let args = [ROOT.into(), root.clone(), DOCUMENT.into(), "p.html".into(), DUMP.into(), "dom".into(), "--".into()];
+        let Action::Page(options) = parse(args).unwrap() else { panic!("expected page command") };
+        assert_eq!(options.root, PathBuf::from(root));
+        assert_eq!(options.request, Request::Dom);
+    }
+}

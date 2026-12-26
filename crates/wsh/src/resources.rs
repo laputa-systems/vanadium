@@ -17,7 +17,6 @@ pub struct Files {
 
 impl Files {
     pub fn open(root: &Path) -> Result<Self, Error> {
-        if !cfg!(target_os = "linux") { return Err(Error::Unsupported("local file descriptors")); }
         let root = open_path(&root.canonicalize().map_err(|_| Error::Failed("cannot resolve root"))?)
             .map_err(|_| Error::Failed("cannot open root"))?;
         if !root.metadata().is_ok_and(|m| m.is_dir()) { return Err(Error::Failed("root is not a directory")); }

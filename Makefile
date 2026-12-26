@@ -3,6 +3,7 @@
 
 # Every checkout grades the engine it built, whatever build directory the host shares.
 export CARGO_TARGET_DIR = target
+export VANADIUM_REVISION := $(shell git rev-parse --short=12 HEAD)
 
 CARGO = cargo
 CLIMB = target/debug/climb

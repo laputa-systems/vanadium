@@ -6,6 +6,16 @@ profile. A real browser will embed the same page code.
 
     wsh --root=DIR --document=PATH --dump=dom|layout|pixels|tests
 
+Run `wsh -h` for examples or `wsh --version` for the build revision.
+Make embeds the checkout revision. A direct Cargo build without
+`VANADIUM_REVISION` identifies itself as unversioned.
+
+The file loader requires x86-64 Linux with `/proc/self/fd`. It pins each
+component before opening a regular file for reading. It allows 4,096
+requests, at most 16 MiB each and 64 MiB altogether. The output limit
+is 8 MiB. Discard the output on interruption or any nonzero exit.
+The page library itself has no filesystem requirement.
+
 The document path is relative to the root. It names an HTML file. Treat
 the root as one HTTP origin. Resolve relative and root-relative resources
 there. The shell alone opens files. Refuse paths outside the tree,
