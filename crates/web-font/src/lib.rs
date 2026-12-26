@@ -62,9 +62,46 @@ impl<'data> Fonts<'data> {
     }
 }
 
+struct Scale {
+    linear: f64,
+    positioning: f64,
+}
+
+impl Scale {
+    const FIXED: f64 = 65536.;
+
+    fn new(units_per_em: u16) -> Self {
+        // FreeType stores the design-to-26.6 scale in 16.16. The linear
+        // advance returns to pixels in 16.16 before pair positioning.
+        let positioning = f64::from(SIZE) * Self::FIXED / f64::from(units_per_em);
+        Self { linear: (positioning * 64.).round() / 64., positioning }
+    }
+
+    fn metric(&self, units: f32) -> f64 {
+        (self.linear * f64::from(units)).round() / Self::FIXED
+    }
+
+    fn offset(&self, units: f64) -> f64 {
+        (self.positioning * units).round() / Self::FIXED
+    }
+
+    fn advance(&self, nominal: f32, shaped: i32) -> f64 {
+        self.metric(nominal) + self.offset(f64::from(shaped) - f64::from(nominal))
+    }
+
+    fn glyph(&self, nominal: f32, glyph: web_shaping::Glyph) -> Glyph {
+        Glyph {
+            id: glyph.id.to_u32(),
+            advance: self.advance(nominal, glyph.x_advance),
+            x_offset: self.offset(f64::from(glyph.x_offset)),
+            y_offset: -self.offset(f64::from(glyph.y_offset)),
+        }
+    }
+}
+
 struct Frame<'face, 'data> {
     font: FontInstance<'face, 'data>,
-    unit: f64,
+    scale: Scale,
     metrics: Metrics,
     scaler: Scaler<'face, 'data>,
     runs: Buf<Glyph>,
@@ -79,12 +116,14 @@ impl<'face, 'data> Frame<'face, 'data> {
         let metrics = scaler.metrics();
         let baseline = f64::from(metrics.ascent.round());
         let line_height = baseline + f64::from((-metrics.descent).round() + metrics.leading.round());
-        let space = fonts.outlines.glyph_id(' ').and_then(|glyph| scaler.linear_advance(glyph))
+        let font = fonts.face.instance(&[]).map_err(|_| Error::Unsupported("default font variation"))?;
+        let scale = Scale::new(fonts.face.units_per_em());
+        let space = fonts.outlines.glyph_id(' ').and_then(|glyph| font.glyph_metrics().advance_width(glyph))
             .ok_or(Error::Unsupported("missing space"))?;
         Ok(Self {
-            font: fonts.face.instance(&[]).map_err(|_| Error::Unsupported("default font variation"))?,
-            unit: f64::from(SIZE) / f64::from(fonts.face.units_per_em()),
-            metrics: Metrics { baseline, line_height, space_advance: f64::from(space) },
+            metrics: Metrics { baseline, line_height, space_advance: scale.metric(space) },
+            font,
+            scale,
             scaler,
             runs: Buf::new(),
             clusters: Buf::new(),
@@ -144,14 +183,11 @@ impl Font for Frame<'_, '_> {
         let start = self.runs.as_slice().len();
         if run.len() > GLYPHS - start { return Err(Error::Limit); }
         if run.iter().any(|glyph| glyph.id.to_u32() == 0) { return Err(Error::Unsupported("missing glyph")); }
+        let metrics = self.font.glyph_metrics();
         for glyph in run {
+            let nominal = metrics.advance_width(glyph.id).ok_or(Error::Unsupported("missing glyph advance"))?;
             self.clusters.push(glyph.cluster);
-            self.runs.push(Glyph {
-                id: glyph.id.to_u32(),
-                advance: self.unit * f64::from(glyph.x_advance),
-                x_offset: self.unit * f64::from(glyph.x_offset),
-                y_offset: -self.unit * f64::from(glyph.y_offset),
-            });
+            self.runs.push(self.scale.glyph(nominal, glyph));
         }
         Ok((&self.runs.as_slice()[start..], Some(&self.clusters.as_slice()[start..])))
     }
@@ -185,3 +221,65 @@ impl Masks for Frame<'_, '_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod advance_tests {
+    use super::{Glyph, GlyphId, Scale};
+
+    #[test]
+    fn linear_metrics_retain_the_extra_fraction_before_layout_rounding() {
+        let scale = Scale::new(1000);
+        for (advances, pixels) in [
+            ([561u16, 561, 564, 564], 36.),
+            ([561, 480, 480, 479], 32.),
+            ([480, 480, 480, 935], 38.),
+            ([564, 618, 258, 935], 38.),
+            ([480, 480, 935, 605], 40.),
+            ([935, 605, 605, 605], 44.),
+        ] {
+            let width: f64 = advances.into_iter().map(|a| scale.metric(f32::from(a))).sum();
+            assert!(pixels < width && width < pixels + 1. / 64., "{advances:?}: {width}");
+        }
+        assert_eq!(Scale::new(2048).metric(1024.), 8.);
+    }
+
+    #[test]
+    fn positioning_uses_signed_deltas_after_scaling_the_glyph() {
+        let scale = Scale::new(1000);
+        assert_eq!(scale.advance(639., 619), 649069. / 65536.);
+        assert_eq!(scale.advance(639., 669), 701498. / 65536.);
+    }
+
+    #[test]
+    fn a_ligature_keeps_its_substituted_metric_and_position() {
+        let ligature = web_shaping::Glyph {
+            id: GlyphId::new(31), cluster: 2, x_advance: 602, y_advance: 0,
+            x_offset: -20, y_offset: 20, unsafe_to_break: true,
+        };
+        assert_eq!(Scale::new(1000).glyph(602., ligature), Glyph {
+            id: 31, advance: 631244. / 65536., x_offset: -20972. / 65536., y_offset: -20972. / 65536.,
+        });
+    }
+
+    #[test]
+    fn a_space_and_four_equal_advances_wrap_at_the_design_width() {
+        let scale = Scale::new(1000);
+        let width = 4. * scale.metric(935.) + scale.metric(260.);
+        assert!(64. < width && width < 64.015625);
+        let binary = Scale::new(1024);
+        assert_eq!(4. * binary.metric(960.) + binary.metric(256.), 64.);
+    }
+
+    #[test]
+    fn repeated_kerned_words_cross_the_exact_design_width() {
+        let scale = Scale::new(1000);
+        let word = scale.metric(361.) + scale.metric(618.) + scale.advance(413., 393)
+            + 2. * scale.metric(564.);
+        assert_eq!(word, 40. + 5. / 65536.);
+        let pair = word * 2. + scale.metric(260.);
+        assert!(84.15625 < pair && pair < 84.171875);
+        let first = (word * 64.).ceil() / 64.;
+        let gap = (scale.metric(260.) * 64.).ceil() / 64.;
+        assert_eq!(8. + first + gap, 52.1875);
+    }
+}
