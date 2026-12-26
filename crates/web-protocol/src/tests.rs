@@ -35,7 +35,16 @@ fn corruptions<T: fmt::Debug + PartialEq>(packet: &[u8], decode: fn(&[u8]) -> Re
 fn version_one_browser_packets() {
     let id = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
     let serial = NonZeroU64::new(0x1817_1615_1413_1211).unwrap();
+    let cookie = NonZeroU32::new(0x1413_1211).unwrap();
     for (request, packet, size) in [
+        (ToPage::CookieValue { id, serial: cookie, bytes: 258 },
+            &b"VP\x01\x01\x1e\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x02\x01\0\0"[..], Some(258)),
+        (ToPage::CookieWritten { id, serial: cookie },
+            &b"VP\x01\x01\x1f\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14"[..], None),
+        (ToPage::CookieFailed { id, serial: cookie, reason: CookieFailure::Denied },
+            &b"VP\x01\x01\x20\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x01"[..], None),
+        (ToPage::CookieFailed { id, serial: cookie, reason: CookieFailure::Limit },
+            &b"VP\x01\x01\x20\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x02"[..], None),
         (ToPage::TakeRequest { id }, &b"VP\x01\x01\x10\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Viewport { id, width: 800, height: 600 },
             &b"VP\x01\x01\x17\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0"[..], None),
@@ -95,7 +104,10 @@ fn version_one_browser_packets() {
 fn version_one_page_packets() {
     let id = NonZeroU64::MAX;
     let serial = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
+    let cookie = NonZeroU32::new(0x1413_1211).unwrap();
     for (reply, payload, size) in [
+        (FromPage::ReadCookie { id, serial: cookie }, &[27, 17, 18, 19, 20][..], None),
+        (FromPage::WriteCookie { id, serial: cookie, bytes: 258 }, &[28, 17, 18, 19, 20, 2, 1, 0, 0][..], Some(258)),
         (FromPage::Request { id, serial, reference: "/é".into() },
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
         (FromPage::Idle { id }, &[17][..], None),
@@ -165,11 +177,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=29).contains(&tag) {
+        if !(1..=32).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=26).contains(&tag) {
+        if !(1..=28).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -398,6 +410,16 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
     ];
+    let serial = NonZeroU32::MIN;
+    for parent in &requests {
+        let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
+            | ToPage::Mouse { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
+        for callback in [FromPage::ReadCookie { id, serial }, FromPage::WriteCookie { id, serial, bytes: 0 }] {
+            let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
+            assert_eq!(callback.validate_cookie(parent, serial), expected, "{parent:?} {callback:?}");
+            assert_eq!(callback.validate_reply(parent), Err(Error::UnexpectedReply), "{parent:?} {callback:?}");
+        }
+    }
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
         (FromPage::Frame { id, width: 1, height: 1 }, 1),
@@ -1434,5 +1456,106 @@ fn identity_decoder_rejects_invalid_fields_before_use() {
         let mut packet = bytes[..20].to_vec();
         packet[19] = count;
         assert_eq!(ToPage::decode(&packet), Err(Error::InvalidIdentity(reason)), "count {count}");
+    }
+}
+
+#[test]
+fn cookie_exchanges_match_one_parent_serial_and_operation() {
+    let id = ID;
+    let serial = NonZeroU32::MIN;
+    let next = serial.checked_add(1).unwrap();
+    let parent = commit("/", 1);
+    let read = FromPage::ReadCookie { id, serial };
+    let write = FromPage::WriteCookie { id, serial, bytes: 0 };
+    let value = ToPage::CookieValue { id, serial, bytes: 0 };
+    let ack = ToPage::CookieWritten { id, serial };
+    let parser = fetch(serial, "/main.js");
+    let fetched = ToPage::Fetched { id, serial, path: "/main.js".into(), bytes: 0 };
+    let wrong = Err(Error::UnexpectedReply);
+    assert_eq!(value.validate_cookie_reply(&read), Ok(()));
+    assert_eq!(ack.validate_cookie_reply(&write), Ok(()));
+    assert_eq!(value.validate_cookie_reply(&write), wrong);
+    assert_eq!(ack.validate_cookie_reply(&read), wrong);
+    assert_eq!(read.cookie_text(b""), Err(Error::UnexpectedReply));
+    assert_eq!(parser.validate_fetch(&parent, serial), Ok(()));
+    assert_eq!(parser.validate_cookie(&parent, serial), wrong);
+    assert_eq!(fetched.validate_cookie_reply(&read), wrong);
+    let stale = ToPage::Commit { id: NonZeroU64::MAX, path: "/".into(), bytes: 1 };
+    for callback in [&read, &write] {
+        assert_eq!(callback.validate_cookie(&parent, serial), Ok(()), "{callback:?}");
+        assert_eq!(callback.validate_cookie(&parent, next), wrong, "repeated {callback:?}");
+        assert_eq!(callback.validate_cookie(&stale, serial), wrong, "wrong parent {callback:?}");
+        assert_eq!(callback.validate_fetch(&parent, serial), wrong, "{callback:?}");
+        assert_eq!(callback.validate_cookie(&fetched, serial), wrong, "{callback:?}");
+    }
+    let denied = ToPage::CookieFailed { id, serial, reason: CookieFailure::Denied };
+    let limit = ToPage::CookieFailed { id, serial, reason: CookieFailure::Limit };
+    for failure in [&denied, &limit] {
+        assert_eq!(failure.validate_cookie_reply(&read), Ok(()), "{failure:?}");
+        assert_eq!(failure.validate_cookie_reply(&write), Ok(()), "{failure:?}");
+        assert_eq!(failure.cookie_text(b""), Err(Error::UnexpectedReply), "{failure:?}");
+    }
+    assert_eq!(ack.cookie_text(b""), Err(Error::UnexpectedReply));
+    for response in [&value, &ack, &denied, &limit] {
+        assert_eq!(response.validate_cookie_reply(&parser), wrong, "{response:?}");
+        assert_eq!(response.validate_fetch_reply(&parser), wrong, "{response:?}");
+        for repeated in [
+            FromPage::ReadCookie { id, serial: next },
+            FromPage::WriteCookie { id, serial: next, bytes: 0 },
+            FromPage::ReadCookie { id: NonZeroU64::MAX, serial },
+            FromPage::WriteCookie { id: NonZeroU64::MAX, serial, bytes: 0 },
+        ] {
+            assert_eq!(response.validate_cookie_reply(&repeated), wrong, "{response:?} {repeated:?}");
+        }
+        assert_eq!(read.validate_cookie(response, serial), wrong, "{response:?}");
+        let mut packet = response.encode().unwrap();
+        packet[13..17].fill(0);
+        assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial), "{response:?}");
+    }
+    for callback in [read, write] {
+        let mut packet = callback.encode().unwrap();
+        packet[13..17].fill(0);
+        assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial), "{callback:?}");
+    }
+    let mut packet = denied.encode().unwrap();
+    for code in [0, 3, 4, 5, 6, 255] {
+        packet[17] = code;
+        assert_eq!(ToPage::decode(&packet), Err(Error::UnknownFailure(code)), "{code}");
+    }
+}
+
+#[test]
+fn cookie_attachments_are_exact_sealed_utf8_in_both_directions() {
+    let id = ID;
+    let serial = NonZeroU32::MAX;
+    let write = |bytes| FromPage::WriteCookie { id, serial, bytes };
+    let value = |bytes| ToPage::CookieValue { id, serial, bytes };
+    assert_eq!(MAX_COOKIE, 65536);
+    for text in [String::new(), "é".repeat(MAX_COOKIE / 2)] {
+        let len = text.len();
+        let callback = write(len as u32);
+        let response = value(len as u32);
+        assert_eq!(callback.attachment_len(), Ok(Some(len)), "{len}");
+        assert_eq!(response.attachment_len(), Ok(Some(len)), "{len}");
+        assert_eq!(callback.cookie_text(text.as_bytes()), Ok(text.as_str()), "{len}");
+        assert_eq!(response.cookie_text(text.as_bytes()), Ok(text.as_str()), "{len}");
+        assert_eq!(FromPage::decode(&callback.encode().unwrap()), Ok(callback), "{len}");
+        assert_eq!(ToPage::decode(&response.encode().unwrap()), Ok(response), "{len}");
+    }
+    for (body, error) in [(&b""[..], Error::Truncated), (b"ab", Error::TrailingData), (b"\xff", Error::InvalidUtf8)] {
+        assert_eq!(write(1).cookie_text(body), Err(error), "{body:?}");
+        assert_eq!(value(1).cookie_text(body), Err(error), "{body:?}");
+    }
+    for bytes in [MAX_COOKIE as u32 + 1, u32::MAX] {
+        let mut request = write(0).encode().unwrap();
+        let mut reply = value(0).encode().unwrap();
+        request[17..].copy_from_slice(&bytes.to_le_bytes());
+        reply[17..].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(FromPage::decode(&request), Err(Error::AttachmentTooLarge), "{bytes}");
+        assert_eq!(ToPage::decode(&reply), Err(Error::AttachmentTooLarge), "{bytes}");
+        assert_eq!(write(bytes).encode(), Err(Error::AttachmentTooLarge), "{bytes}");
+        assert_eq!(value(bytes).encode(), Err(Error::AttachmentTooLarge), "{bytes}");
+        assert_eq!(write(bytes).cookie_text(b""), Err(Error::AttachmentTooLarge), "{bytes}");
+        assert_eq!(value(bytes).cookie_text(b""), Err(Error::AttachmentTooLarge), "{bytes}");
     }
 }
