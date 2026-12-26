@@ -9,6 +9,7 @@
 
 mod color;
 mod selector;
+mod syntax;
 mod values;
 
 use selector::{Selector, charge};
@@ -52,23 +53,6 @@ struct Rule {
     declarations: Buf<Declaration>,
 }
 
-fn uncomment(mut input: &str) -> Result<String> {
-    let mut out = String::new();
-    while let Some((left, after)) = input.split_once("/*") {
-        out.push_str(left);
-        let (_, right) = after.split_once("*/").ok_or(Unsupported("CSS comment"))?;
-        if !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '('])
-            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', ')'])
-            && !right.is_empty() {
-            return Err(Unsupported("comment within CSS token sequence"));
-        }
-        out.push(' ');
-        input = right;
-    }
-    out.push_str(input);
-    Ok(out)
-}
-
 fn edge_values(value: &str) -> impl Iterator<Item = &str> {
     let mut depth = 0usize;
     value.split(move |c: char| {
@@ -82,6 +66,7 @@ fn edge_values(value: &str) -> impl Iterator<Item = &str> {
 }
 
 fn declarations(input: &str) -> Result<Buf<Declaration>> {
+    if input.contains(['\'', '"']) { return Err(Unsupported("CSS declaration string")); }
     let mut out = Buf::new();
     let lower = input.to_ascii_lowercase();
     for text in lower.split(';').map(str::trim_ascii).filter(|s| !s.is_empty()) {
@@ -158,7 +143,7 @@ impl Cascade {
             _ => [Length::Px(0.); 4],
         };
         let style = Style {
-            visible: !matches!(element.tag.as_str(), "head" | "title" | "style" | "link" | "meta")
+            visible: !matches!(element.tag.as_str(), "head" | "title" | "style" | "link" | "meta" | "script")
                 && element.attr("hidden").is_none(),
             width: Length::Auto,
             height: Length::Auto,
@@ -192,16 +177,22 @@ impl Cascade {
     }
 }
 
-/// A bounded set of rules in document order. Matching shares one work budget.
+const STYLE_BYTES: usize = 512 << 10;
+const MATCH_WORK: usize = 32 << 20;
+
+/// A bounded set of rules in document order. Each layout shares one matching budget.
 #[derive(Debug)]
 pub struct Styles {
     rules: Buf<Rule>,
-    bytes: usize,
+    remaining_sheet_bytes: usize,
+    inline_bytes: usize,
     work: usize,
 }
 
 impl Default for Styles {
-    fn default() -> Self { Self { rules: Buf::new(), bytes: 512 << 10, work: 32 << 20 } }
+    fn default() -> Self {
+        Self { rules: Buf::new(), remaining_sheet_bytes: STYLE_BYTES, inline_bytes: 0, work: MATCH_WORK }
+    }
 }
 
 impl Styles {
@@ -210,23 +201,35 @@ impl Styles {
     /// # Errors
     /// Rejects unsupported syntax and sheets beyond the aggregate size and rule limits.
     pub fn add(&mut self, bytes: &[u8]) -> Result<()> {
-        charge(&mut self.bytes, bytes.len())?;
+        charge(&mut self.remaining_sheet_bytes, bytes.len())?;
         let source = std::str::from_utf8(bytes).map_err(|_| Unsupported("CSS encoding"))?;
-        let source = uncomment(source.strip_prefix('\u{feff}').unwrap_or(source))?;
+        let source = syntax::uncomment(source.strip_prefix('\u{feff}').unwrap_or(source))?;
         let mut input = source.trim_ascii();
         while !input.is_empty() {
             if self.rules.as_slice().len() >= 1024 { return Err(Limit); }
-            let (list, rest) = input.split_once('{').ok_or(Unsupported("CSS rule"))?;
-            let (body, tail) = rest.split_once('}').ok_or(Unsupported("unterminated CSS rule"))?;
             let mut selectors = Buf::new();
-            for selector in list.split(',') {
+            let (body, tail) = syntax::rule(input, |selector| {
                 if selectors.as_slice().len() >= 64 { return Err(Limit); }
-                selectors.push(Selector::parse(selector.trim_ascii())?);
-            }
+                selectors.push(Selector::parse(selector)?);
+                Ok(())
+            })?;
             self.rules.push(Rule { selectors, declarations: declarations(body)? });
-            input = tail.trim_ascii_start();
+            input = tail;
         }
         Ok(())
+    }
+
+    /// Reset matching and inline style costs once before resolving a complete frame.
+    /// Stored author sheets still count toward the frame's style byte limit.
+    pub fn begin_layout(&mut self) {
+        self.inline_bytes = 0;
+        self.work = MATCH_WORK;
+    }
+
+    fn inline(&mut self, text: &str) -> Result<Buf<Declaration>> {
+        self.inline_bytes = self.inline_bytes.checked_add(text.len())
+            .filter(|&total| total <= self.remaining_sheet_bytes).ok_or(Limit)?;
+        declarations(&syntax::uncomment(text)?)
     }
 
     /// Resolve the element at a document index. Non-elements produce no style.
@@ -254,8 +257,7 @@ impl Styles {
             }
         }
         if let Some(text) = element.attr("style") {
-            charge(&mut self.bytes, text.len())?;
-            cascade.apply(declarations(&uncomment(text)?)?.as_slice(), Source::Inline);
+            cascade.apply(self.inline(text)?.as_slice(), Source::Inline);
         }
         Ok(Some(cascade.style))
     }
@@ -323,6 +325,58 @@ mod tests {
         assert_eq!(cascade.style.width, Length::Px(4.0));
         cascade.apply(declarations("width:5px!important;width:6px!important")?.as_slice(), low);
         assert_eq!(cascade.style.width, Length::Px(6.0));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::*;
+
+    #[test]
+    fn layouts_renew_only_their_inline_and_matching_allowance() -> Result<()> {
+        let mut styles = Styles::default();
+        let sheet = b"div{height:5px}";
+        let inline = "width:2px";
+        styles.add(sheet)?;
+        styles.add(" ".repeat(STYLE_BYTES - sheet.len() - 2 * inline.len()).as_bytes())?;
+        for _ in 0..3 {
+            styles.begin_layout();
+            assert_eq!(styles.rules.as_slice().len(), 1);
+            assert_eq!(styles.inline(inline)?.as_slice().len(), 1);
+            assert_eq!(styles.inline(inline)?.as_slice().len(), 1);
+            assert!(matches!(styles.inline(" "), Err(Limit)));
+            charge(&mut styles.work, MATCH_WORK)?;
+            assert_eq!(charge(&mut styles.work, 1), Err(Limit));
+        }
+        styles.begin_layout();
+        styles.add(" ".repeat(2 * inline.len()).as_bytes())?;
+        assert_eq!(styles.add(b" "), Err(Limit));
+        styles.begin_layout();
+        assert!(matches!(styles.inline(" "), Err(Limit)));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_layout_keeps_its_cost_until_the_next_frame() -> Result<()> {
+        let mut styles = Styles::default();
+        styles.add(" ".repeat(STYLE_BYTES - 2).as_bytes())?;
+        assert!(matches!(styles.inline("/*"), Err(Unsupported("CSS comment"))));
+        assert!(matches!(styles.inline(" "), Err(Limit)));
+        styles.begin_layout();
+        assert!(styles.inline("  ")?.as_slice().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn scripts_default_to_hidden_like_metadata() -> Result<()> {
+        for tag in ["head", "style", "link", "meta", "title", "script", "div"] {
+            let element = Element { tag: tag.into(), attributes: Buf::new() };
+            let mut cascade = Cascade::user_agent(&element);
+            assert_eq!(cascade.style.visible, tag == "div", "{tag}");
+            cascade.apply(declarations("display:block")?.as_slice(), Source::Inline);
+            assert!(cascade.style.visible);
+        }
         Ok(())
     }
 }
