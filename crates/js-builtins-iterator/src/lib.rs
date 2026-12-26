@@ -8,6 +8,8 @@ use js_runtime::{
 const ITERATOR_STATICS: &[Entry] = &[
     unsupported_method("from", 1, "Iterator.from"),
     unsupported_method("concat", 0, "Iterator.concat"),
+    unsupported_method("zip", 1, "Iterator.zip"),
+    unsupported_method("zipKeyed", 1, "Iterator.zipKeyed"),
 ];
 
 const ITERATOR_PROTOTYPE: &[Entry] = &[
@@ -24,6 +26,8 @@ const ITERATOR_PROTOTYPE: &[Entry] = &[
     unsupported_method("take", 1, "Iterator.prototype.take"),
     unsupported_method("drop", 1, "Iterator.prototype.drop"),
     unsupported_method("flatMap", 1, "Iterator.prototype.flatMap"),
+    unsupported_method("join", 1, "Iterator.prototype.join"),
+    unsupported_method("includes", 1, "Iterator.prototype.includes"),
     method("", 0, |_, args| Ok(args.this())).symbol(Symbol::Iterator),
     accessor("", Some(|cx, _| cx.string("Iterator")),
         Some(|cx, args| set_inherited(cx, args, cx.well_known(Symbol::ToStringTag)?))).symbol(Symbol::ToStringTag),

@@ -82,6 +82,7 @@ pub(super) fn initialize(cx: &Context) -> JsResult<()> {
     ] {
         cx.set_intrinsic(id, cx.to_object(value)?)?;
     }
+    namespace(cx, "Atomics", Intrinsic::Atomics, js_builtins_typed_array::ATOMICS)?;
     namespace(cx, "JSON", Intrinsic::Json, js_builtins_json::JSON)?;
     namespace(cx, "Math", Intrinsic::Math, js_builtins_math::MATH)?;
     namespace(cx, "Reflect", Intrinsic::Reflect, js_builtins_proxy::REFLECT)?;
