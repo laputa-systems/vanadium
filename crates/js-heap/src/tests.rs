@@ -8,6 +8,30 @@ cell! { struct Child: Object { n: u32 } }
 cell! { struct Grandchild: Child { other: Option<Gc<Object>> } }
 
 #[test]
+fn termination_flag_shares_state_and_releases_the_last_owner() {
+    fn cross_thread<T: Send + Sync>() {}
+    cross_thread::<TerminationFlag>();
+    let agent = TerminationFlag::new();
+    let owner = Arc::downgrade(&agent.0);
+    let embedder = agent.clone();
+    assert!(!agent.requested());
+    embedder.request();
+    assert!(agent.requested());
+    agent.clear();
+    assert!(!embedder.requested());
+    drop(embedder);
+    drop(agent);
+    assert!(owner.upgrade().is_none());
+}
+
+#[test]
+fn native_stack_reserve_uses_thread_bounds() {
+    let heap = heap();
+    assert!(heap.has_stack_space(4096));
+    assert!(!heap.has_stack_space(usize::MAX));
+}
+
+#[test]
 fn bases_reentry_and_pinned_trace() {
     let heap = heap();
     let child = heap.alloc(Object::new(Value::null()));

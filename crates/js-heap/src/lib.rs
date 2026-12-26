@@ -28,6 +28,9 @@ use std::{
     rc::Rc,
 };
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use arena::Allocation;
 #[doc(inline)]
 pub use collector::{Heap, Limit, Registers, Tracer};
@@ -35,6 +38,17 @@ pub use collector::{Heap, Limit, Registers, Tracer};
 pub use storage::{Bytes, Flat, List, Slots, Weak, WeakTable};
 #[doc(inline)]
 pub use value::{Key, Value};
+
+/// A stop request shared between an agent and its embedder.
+#[derive(Clone, Debug, Default)]
+pub struct TerminationFlag(Arc<AtomicBool>);
+
+impl TerminationFlag {
+    pub fn new() -> Self { Self::default() }
+    pub fn request(&self) { self.0.store(true, Ordering::Relaxed); }
+    pub fn requested(&self) -> bool { self.0.load(Ordering::Relaxed) }
+    pub fn clear(&self) { self.0.store(false, Ordering::Relaxed); }
+}
 
 /// # Safety
 /// Implementors must contain no references into the managed heap.

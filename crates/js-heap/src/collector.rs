@@ -37,7 +37,7 @@ impl std::fmt::Display for Limit {
 impl std::error::Error for Limit {}
 
 struct Inner {
-    top: usize,
+    stack: stack::Bounds,
     arena: RefCell<Arena>,
     registers: Registers,
     embedder: Cell<Value>,
@@ -59,7 +59,7 @@ impl Heap {
         OWNER.with(|owner| {
             assert!(owner.get().is_none(), "one context per thread");
             let inner = Rc::new(Inner {
-                top: stack::top(),
+                stack: stack::bounds(),
                 arena: RefCell::default(),
                 registers: Registers::new(),
                 embedder: Cell::new(Value::undefined()),
@@ -73,6 +73,9 @@ impl Heap {
             Self(inner)
         })
     }
+
+    /// Whether the current native stack has at least `reserve` bytes below its pointer.
+    pub fn has_stack_space(&self, reserve: usize) -> bool { self.0.stack.has_space(reserve) }
 
     pub fn registers(&self) -> &Registers { &self.0.registers }
     pub fn jobs(&self) -> List<Value> { *self.0.jobs.get_or_init(|| self.list()) }
@@ -143,7 +146,7 @@ impl Heap {
             pending: Vec::new(),
             weak: Vec::new(),
         };
-        if scan { stack::scan(self.0.top, |word| tracer.candidate(word)); }
+        if scan { stack::scan(self.0.stack, |word| tracer.candidate(word)); }
         for (&address, record) in &arena.records {
             if record.kept.get() || Rc::strong_count(record) > 1 { tracer.mark(address); }
         }

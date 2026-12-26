@@ -1,7 +1,31 @@
 use std::arch::asm;
 
+#[derive(Clone, Copy)]
+pub(crate) struct Bounds {
+    low: usize,
+    top: usize,
+}
+
+impl Bounds {
+    pub fn has_space(self, reserve: usize) -> bool {
+        let sp: usize;
+        // SAFETY: read the current stack pointer without touching memory.
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags));
+            #[cfg(target_arch = "aarch64")]
+            asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
+        }
+        self.has_space_at(sp, reserve)
+    }
+
+    fn has_space_at(self, sp: usize, reserve: usize) -> bool {
+        sp <= self.top && sp.checked_sub(self.low).is_some_and(|room| room >= reserve)
+    }
+}
+
 #[cfg(target_os = "linux")]
-pub fn top() -> usize {
+pub fn bounds() -> Bounds {
     use std::ffi::c_void;
     unsafe extern "C" {
         safe fn pthread_self() -> usize;
@@ -22,21 +46,26 @@ pub fn top() -> usize {
     // SAFETY: the attributes are initialized and exclusively owned here.
     assert_eq!(unsafe { pthread_attr_destroy(attr) }, 0);
     assert_eq!(result, 0);
-    base.addr() + size
+    Bounds { low: base.addr(), top: base.addr() + size }
 }
 
 #[cfg(target_os = "macos")]
-pub fn top() -> usize {
+pub fn bounds() -> Bounds {
     unsafe extern "C" {
         safe fn pthread_self() -> usize;
         unsafe fn pthread_get_stackaddr_np(thread: usize) -> usize;
+        unsafe fn pthread_get_stacksize_np(thread: usize) -> usize;
     }
+    let current = pthread_self();
     // SAFETY: the stack address is queried only for the current thread.
-    unsafe { pthread_get_stackaddr_np(pthread_self()) }
+    let top = unsafe { pthread_get_stackaddr_np(current) };
+    // SAFETY: the thread is still active and owns this native stack.
+    let size = unsafe { pthread_get_stacksize_np(current) };
+    Bounds { low: top - size, top }
 }
 
 #[inline(never)]
-pub fn scan(top: usize, mut visit: impl FnMut(usize)) {
+pub fn scan(bounds: Bounds, mut visit: impl FnMut(usize)) {
     let mut cursor: usize;
     #[cfg(target_arch = "x86_64")]
     {
@@ -71,7 +100,8 @@ pub fn scan(top: usize, mut visit: impl FnMut(usize)) {
         }
         for word in saved { visit(word); }
     }
-    while cursor + size_of::<usize>() <= top {
+    assert!(bounds.has_space_at(cursor, 0), "collection outside the original native stack");
+    while cursor + size_of::<usize>() <= bounds.top {
         let word: usize;
         // SAFETY: between this frame and the pre-sandbox stack top on this
         // thread. Read padding as machine words, never as Rust references.
@@ -83,5 +113,20 @@ pub fn scan(top: usize, mut visit: impl FnMut(usize)) {
         }
         visit(word);
         cursor += size_of::<usize>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Bounds;
+
+    #[test]
+    fn native_stack_grows_toward_lower_addresses() {
+        let bounds = Bounds { low: 1024, top: 8192 };
+        assert!(bounds.has_space_at(4096, 3072));
+        assert!(!bounds.has_space_at(4095, 3072));
+        assert!(!bounds.has_space_at(1023, 0));
+        assert!(!bounds.has_space_at(8193, 0));
+        assert!(!bounds.has_space_at(4096, usize::MAX));
     }
 }
