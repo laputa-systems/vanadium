@@ -47,6 +47,7 @@ fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
                 .status().unwrap();
             assert!(status.success());
             before_deadline("SIGINT delivery", || shell_interrupt::interrupted().then_some(()));
+            assert_eq!(resources::read_font(std::path::Path::new("absent.ttf")), Err(Error::Interrupted));
             assert!(matches!(host.load(doc.path, "no-report.html", Destination::ClassicScript), Err(Error::Interrupted)));
             assert!(matches!(host.submit_form(doc.path, form::PATH, b"x"), Err(Error::Interrupted)));
             assert!(matches!(host.publish("begin", 0, &[]), Err(Error::Interrupted)));
@@ -526,4 +527,47 @@ fn data_urls_are_unsupported_by_the_file_host() {
         });
         assert_eq!((code, output), (3, Vec::new()), "{html} {diagnostics}");
     }
+}
+
+#[test]
+fn operator_font_is_separate_from_the_document_root_and_rejects_symlink_components() {
+    let fixture = Fixture::new();
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(b"face\xff.ttf");
+    let file = fixture.0.join(name);
+    fs::write(&file, b"font bytes").unwrap();
+    assert_eq!(resources::read_font(&file).unwrap(), b"font bytes");
+    symlink(&file, fixture.0.join("root/alias")).unwrap();
+    symlink(&fixture.0, fixture.0.join("root/dir")).unwrap();
+    for relative in [PathBuf::from("alias"), PathBuf::from("dir").join(name)] {
+        let path = fixture.0.join("root").join(relative);
+        assert_eq!(resources::read_font(&path), Err(Error::Failed("--font does not allow symlinks")));
+    }
+    assert_eq!(fixture.run("layout", |_, host| {
+        host.load("/", "alias", Destination::Style)?;
+        panic!("operator file became available to the page")
+    }).0, 1);
+    let handle = fs::File::create(&file).unwrap();
+    handle.set_len(16 << 20).unwrap();
+    assert_eq!(resources::read_font(&file).unwrap().len(), 16 << 20);
+    handle.set_len((16 << 20) + 1).unwrap();
+    assert_eq!(resources::read_font(&file), Err(Error::Failed("--font exceeds 16 MiB")));
+}
+
+#[test]
+fn fifo_inputs_are_rejected_without_waiting_for_a_writer() {
+    if std::env::var_os("WSH_FIFO_CHILD").is_some() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("root");
+        let fifo = root.join("pipe");
+        rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR).unwrap();
+        assert_eq!(resources::read_font(&fifo), Err(Error::Failed("--font requires a regular file")));
+        assert!(matches!(resources::Files::open(&root).unwrap().read("/pipe"), Err(Error::Unavailable(_))));
+        return;
+    }
+    let mut child = Running(Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::fifo_inputs_are_rejected_without_waiting_for_a_writer"])
+        .env("WSH_FIFO_CHILD", "1").spawn().unwrap());
+    let status = before_deadline("FIFO refusal", || child.0.try_wait().unwrap());
+    assert!(status.success(), "{status}");
 }

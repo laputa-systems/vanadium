@@ -1,4 +1,4 @@
-use super::{Destination, Error, Host, Loader, Viewport, scripts::Scripts, sheets};
+use super::{Destination, Error, Host, Loader, Viewport, scripts::{Scripts, poll}, sheets};
 use super::text::{Font, Masks};
 use js_engine::{Buf, Context, EvaluationError, Value};
 
@@ -63,6 +63,22 @@ impl<'a> Loaded<'a> {
 
     pub(super) fn layout(&mut self, view: Viewport) -> Result<web_layout::Layout, Error> {
         Ok(web_layout::layout(&self.tree, &mut self.styles, view.width, view.height)?)
+    }
+
+    pub(super) fn layout_with_text(&mut self, cx: &Context, view: Viewport, font: &mut impl Font)
+        -> Result<web_layout::Layout, Error> {
+        poll(cx)?;
+        let layout = web_layout::layout_with_font(&self.tree, &mut self.styles, view.width, view.height, font);
+        poll(cx)?;
+        Ok(layout?)
+    }
+
+    pub(super) fn render_with_text(&mut self, cx: &Context, view: Viewport, font: &mut (impl Font + Masks))
+        -> Result<Buf<u8>, Error> {
+        let layout = self.layout_with_text(cx, view, font)?;
+        let frame = web_paint::paint_with_masks(&layout, view.width, view.height, view.scale, font);
+        poll(cx)?;
+        Ok(frame?)
     }
 
     pub(super) fn render(&mut self, view: Viewport) -> Result<Buf<u8>, Error> {
@@ -165,6 +181,16 @@ impl<'a> Page<'a> {
         self.loaded.render(viewport)
     }
 
+    /// Rebuild CSS pixel geometry with one borrowed host face. Layout uses
+    /// the viewport width and height independently of the device scale.
+    /// Shaping callbacks must not run page code.
+    ///
+    /// # Errors
+    /// Returns an interruption, a layout limit or the first layout or font error.
+    pub fn layout_with_text(&mut self, viewport: Viewport, font: &mut impl Font) -> Result<web_layout::Layout, Error> {
+        self.loaded.layout_with_text(self.cx, viewport, font)
+    }
+
     /// Render straight RGBA over white using one host face for shaping and glyph coverage.
     /// The face is borrowed only for this frame. Its callbacks must not run page code.
     ///
@@ -179,11 +205,9 @@ impl<'a> Page<'a> {
     /// ```
     ///
     /// # Errors
-    /// Returns the first layout, font or paint error. Visible text requires scale one.
+    /// Returns an interruption or the first layout, font or paint error. Visible text requires scale one.
     pub fn render_with_text(&mut self, viewport: Viewport, font: &mut (impl Font + Masks)) -> Result<Buf<u8>, Error> {
-        let Viewport { width, height, scale } = viewport;
-        let layout = web_layout::layout_with_font(&self.loaded.tree, &mut self.loaded.styles, width, height, font)?;
-        Ok(web_paint::paint_with_masks(&layout, width, height, scale, font)?)
+        self.loaded.render_with_text(self.cx, viewport, font)
     }
 
     /// Evaluate a UTF-16 classic script and run the agent's job checkpoint.

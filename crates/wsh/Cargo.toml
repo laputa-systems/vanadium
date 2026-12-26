@@ -10,6 +10,8 @@ description = "Headless local document shell"
 workspace = true
 
 [dependencies]
+rustix = { version = "=1.1.6", features = ["fs"] }
 js-engine = { path = "../js-engine" }
+web-font = { path = "../web-font" }
 web-page = { path = "../web-page" }
 shell-interrupt = { path = "../../tools/shell-interrupt" }

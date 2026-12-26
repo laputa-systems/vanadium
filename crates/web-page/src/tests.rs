@@ -610,3 +610,37 @@ fn interruption_during_a_resource_load_precedes_consumption_and_further_requests
         assert_eq!(cx.take_stop(), None);
     }
 }
+
+#[test]
+fn one_shot_and_live_text_share_the_same_geometry_and_pixels() {
+    use text::{Font, Glyph, Mask, Masks, Metrics};
+    struct Face;
+    impl Font for Face {
+        fn metrics(&self) -> text::Result<Metrics> {
+            Ok(Metrics { baseline: 3., line_height: 4., space_advance: 1. })
+        }
+        fn shape(&mut self, word: &str) -> text::Result<&[Glyph]> {
+            assert_eq!(word, "ab");
+            Ok(&[Glyph { id: 1, advance: 3., x_offset: 0., y_offset: 0. }])
+        }
+    }
+    impl Masks for Face {
+        fn mask(&mut self, _: u32, _: u8) -> text::Result<Mask<'_>> {
+            Ok(Mask { left: 0, top: -2, width: 1, height: 1, coverage: &[255] })
+        }
+    }
+    let cx = Context::new(16 << 20, false).unwrap();
+    let bytes = b"<body style='margin:0'><div style='width:5px'>ab ab</div>";
+    let mut sink = Sink::new(&cx);
+    let mut page = Page::load(&cx, "/", bytes, &mut sink).unwrap();
+    let document = Document { path: "/", bytes, viewport: VIEW, request: Request::Layout };
+    run_in_with_text(&cx, document, &mut sink, &mut Face).unwrap();
+    assert_eq!(sink.presented, Some(Request::Layout));
+    assert_eq!(sink.boxes.as_slice(), page.layout_with_text(VIEW, &mut Face).unwrap().boxes());
+    assert_eq!(sink.boxes.as_slice()[2].height, 8.);
+    let mut sink = Sink::new(&cx);
+    run_in_with_text(&cx, Document { request: Request::Pixels, ..document }, &mut sink, &mut Face).unwrap();
+    assert_eq!(sink.presented, Some(Request::Pixels));
+    assert_eq!(sink.pixels.as_slice(), page.render_with_text(VIEW, &mut Face).unwrap().as_slice());
+    assert_eq!(sink.pixels.as_slice().chunks_exact(4).filter(|pixel| **pixel == [0, 0, 0, 255]).count(), 2);
+}
