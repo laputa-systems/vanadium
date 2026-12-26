@@ -49,6 +49,8 @@ web-shell	expert	-	crates/wsh crates/web-page	-	-
 web-first-page	expert	core web-shell	crates/web-page crates/web-dom crates/web-html crates/web-css crates/web-layout crates/web-paint	-	-
 web-markup	expert	web-first-page	crates/web-html crates/web-page	-	-
 web-colors	expert	web-first-page	crates/web-css	-	-
+web-lengths	expert	web-colors	crates/web-css/src/values.rs crates/web-css/src/values/calc.rs	-	-
+web-selectors	expert	web-colors	crates/web-css/src/selector.rs	-	-
 web-realm	expert	web-markup	crates/js-engine crates/web-api-dom crates/web-page	-	-
 web-evaluation	expert	web-protocol	crates/web-protocol	-	-
 web-depth	expert	web-markup	crates/web-dom crates/web-layout crates/web-html crates/web-page/src/tests.rs	-	-

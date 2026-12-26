@@ -65,6 +65,11 @@ The first CSS box run stopped before layout on all 16 tests. Metadata links and 
 
 Metadata and character references landed at `bd2fbc4`, colors at `5d6f921`. Hydrogen and the pinned standard differ on three HWB samples. Follow the [CSS conversion](https://www.w3.org/TR/css-color-4/#hwb-to-rgb) and the [WPT rounding expectation](https://github.com/web-platform-tests/wpt/blob/ce7ec4ba11aa2ceac6c330dbde92af3caa1494bc/css/css-color/parsing/color-valid-hwb.html#L47-L50). The equivalent RGB literals agreed across engines.
 
+The CSS box references reach seven length errors and nine HTML element errors after those changes. The larger corpus also uses attribute and structural selectors. Extend these shared parts of style resolution before adding new kinds of box.
+
+- `web-lengths` parses absolute units, resolves sums of lengths and percentages at the containing block and handles the range rules of CSS math expressions. Check definite and indefinite heights, negative margins, clamping, invalid syntax and bounded work.
+- `web-selectors` adds attribute and structural selectors for HTML elements. Test specificity, attribute quoting and comparison flags, element sibling positions, nested chains and work limits. Unsupported selector syntax must stay visible.
+
 ### Live documents
 
 Manganese `81ff615a` uses the page protocol at `fb3aa78`. It starts a filtered page, submits HTML and asks for a DOM dump and a frame. The first version parses the document again on each request and has no execution context for CDP. Keep one document per page and preserve script state across calls.
@@ -72,6 +77,8 @@ Manganese `81ff615a` uses the page protocol at `fb3aa78`. It starts a filtered p
 - `web-realm` connects a live document to a JavaScript realm. Expose browser globals and the first read-only DOM bindings. Check identity, document queries, error recovery, script jobs and collection between calls. Keep shell-only globals out of the page.
 - `web-evaluation` extends the page protocol for a bounded script evaluation with a primitive result or an explicit failure. Keep the source and string results in sealed attachments and preserve UTF-16 code units. Test direction, lengths, tags and reply matching.
 - `web-depth` removes the 64-level document restriction. Test the full parse, serialize and layout path with 3000 nested blocks and 2000 siblings, under a small stack, while keeping a finite node and work budget. Invalid tree relationships must return errors.
+
+Evaluation messages landed at `69cc517`. At `5ddcc05`, the 3000-level document round-trips and renders on a 256 KiB stack with 2000 sibling leaves. Hydrogen flattens this HTML at 511 levels. Keep all levels for the live DOM. See the reproduction in `41cb9a4`.
 
 ### JavaScript performance
 
