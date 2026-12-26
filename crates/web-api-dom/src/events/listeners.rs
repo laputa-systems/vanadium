@@ -27,9 +27,13 @@ struct Registration {
     capture: bool,
 }
 
+fn receiver(cx: &Context, value: Value) -> JsResult<Lease<EventTarget>> {
+    let object = if absent(value) || value.same_bits(cx.global_this()) { cx.global() } else { value };
+    object.downcast::<EventTarget>().and_then(Gc::borrow).ok_or_else(|| cx.type_error("Illegal invocation"))
+}
+
 fn registration(cx: &Context, args: Args<'_>) -> JsResult<Registration> {
-    let target = args.this().downcast::<EventTarget>().and_then(Gc::borrow)
-        .ok_or_else(|| cx.type_error("Illegal invocation"))?;
+    let target = receiver(cx, args.this())?;
     if args.count() < 2 { return Err(cx.type_error("Expected event type and listener")); }
     let name = cx.to_string(args.get(0))?;
     let callback = args.get(1);
@@ -115,10 +119,10 @@ fn call(cx: &Context, callback: Value, current: Value, event: Value) -> JsResult
     }
 }
 
-pub(super) fn invoke(cx: &Context, event: &Event, value: Value, capture: bool) -> JsResult<()> {
+pub(super) fn invoke(cx: &Context, event: &Event, value: Value, capture: bool,
+    checkpoint: Option<super::Checkpoint>) -> JsResult<()> {
     let current = event.current.get();
-    let target = current.downcast::<EventTarget>().and_then(Gc::borrow)
-        .expect("only a node wrapper enters the event path");
+    let target = receiver(cx, current)?;
     let mut next = target.first.get();
     if next.is_none() { return Ok(()); }
     // DOM §2.9 clones the list for each invocation. Removals still affect
@@ -140,9 +144,10 @@ pub(super) fn invoke(cx: &Context, event: &Event, value: Value, capture: bool) -
         if listener.once.get() { unlink(cx, &target, event.name.get(), callback, capture)?; }
         event.passive.set(listener.passive.get());
         let result = call(cx, callback, current, value);
-        event.passive.set(false);
         // As for classic scripts, exceptions end this callback. Stops abort dispatch.
         if let Err(error) = result { error.exception()?; }
+        if let Some(run_jobs) = checkpoint { run_jobs(cx)?; }
+        event.passive.set(false);
         if event.immediate.get() { break; }
     }
     Ok(())

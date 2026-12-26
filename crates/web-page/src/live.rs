@@ -149,7 +149,9 @@ impl std::fmt::Debug for Page<'_> {
 impl<'a> Page<'a> {
     /// Parse HTML, load author styles once and bind the tree to a fresh window.
     /// Inline and external classic scripts run in parser order with a job checkpoint after each.
-    /// After parsing, the document becomes complete and runs its readiness callbacks and jobs.
+    /// After blocking resources finish, the document becomes interactive,
+    /// dispatches DOMContentLoaded, becomes complete and fires Window load.
+    /// Listener jobs run before the next callback.
     /// Ordinary exceptions end the current script or job. Error events are not dispatched.
     /// The host, decoded document path and input bytes are borrowed only for loading.
     ///

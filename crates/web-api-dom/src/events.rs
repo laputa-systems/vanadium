@@ -1,6 +1,6 @@
 //! DOM §2.7 and §2.9. The host supplies a hit-tested node in the current document.
 
-use js_engine::{Args, Attributes, Buf, Context, Field, Gc, JsResult, Object, Symbol, Value,
+use js_engine::{Args, Attributes, Buf, Context, Field, Gc, JsResult, Object, Shared, Symbol, Value,
     cell, constant, getter, method, unsupported_method};
 use web_dom::Data;
 use super::{Document, EventTarget, document_receiver, index, node, nodes, wrap};
@@ -8,6 +8,26 @@ use super::{Document, EventTarget, document_receiver, index, node, nodes, wrap};
 mod interfaces;
 mod listeners;
 pub(super) use listeners::Listener;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReadyState { Loading, Interactive, Complete }
+
+type Checkpoint = fn(&Context) -> JsResult<()>;
+cell! { pub(super) struct Window: EventTarget { checkpoint: Shared<Checkpoint> } }
+
+/// Create a Window global in a fresh realm.
+///
+/// Call before installing the standard globals and DOM. The embedder
+/// supplies a job checkpoint to run after each listener returns and
+/// JavaScript has left the stack.
+///
+/// # Errors
+/// Returns allocation failures and execution stops.
+pub fn new_window(cx: &Context, checkpoint: fn(&Context) -> JsResult<()>) -> JsResult<Value> {
+    cx.poll()?;
+    let object = cx.object_base(cx.intrinsic(js_engine::Intrinsic::ObjectPrototype), None)?;
+    Ok(cx.heap().try_alloc(Window::new(EventTarget::new(object, None), Shared::new(checkpoint)))?.into())
+}
 
 /// Mouse events accepted from the page loop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,12 +61,14 @@ cell! { struct Event: Object {
     name: Value, target: Value, current: Value, phase: u8, bubbles: bool, cancelable: bool, composed: bool,
     canceled: bool, stopped: bool, immediate: bool, passive: bool
 } }
-enum HostEvent { ReadyStateChange, Mouse(MouseKind) }
+enum HostEvent { ReadyStateChange, DomContentLoaded, Load, Mouse(MouseKind) }
 
 impl Event {
     fn for_dispatch(cx: &Context, document: &Document, target: Value, kind: HostEvent) -> JsResult<Self> {
         let (name, prototype) = match kind {
             HostEvent::ReadyStateChange => ("readystatechange", document.event_prototype.get()),
+            HostEvent::DomContentLoaded => ("DOMContentLoaded", document.event_prototype.get()),
+            HostEvent::Load => ("load", document.event_prototype.get()),
             HostEvent::Mouse(kind) => (kind.name(), document.mouse_prototype.get()),
         };
         let mouse = matches!(kind, HostEvent::Mouse(_));
@@ -56,7 +78,7 @@ impl Event {
             target: Field::new(target),
             current: Field::new(Value::null()),
             phase: Field::new(0),
-            bubbles: Field::new(mouse),
+            bubbles: Field::new(mouse || matches!(kind, HostEvent::DomContentLoaded)),
             cancelable: Field::new(mouse),
             composed: Field::new(mouse),
             canceled: Field::new(false),
@@ -94,11 +116,15 @@ fn current_document(cx: &Context) -> JsResult<Gc<Document>> {
 
 pub(super) fn ready_state(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let document = document_receiver(cx, args.this())?.borrow().expect("the receiver is rooted");
-    cx.string(if document.complete.get() { "complete" } else { "loading" })
+    cx.string(match *document.readiness.get().get() {
+        ReadyState::Loading => "loading",
+        ReadyState::Interactive => "interactive",
+        ReadyState::Complete => "complete",
+    })
 }
 
-/// Count the live registrations on one node in its default world. Nodes
-/// without a wrapper have no registrations. This does not run page script.
+/// Count live registrations on a node without running script. Include the
+/// associated Window once, with the document. Unwrapped nodes have none.
 ///
 /// # Errors
 /// Returns an engine stop or an error for an invalid cached wrapper.
@@ -108,28 +134,46 @@ pub fn listener_count(cx: &Context, node: &web_dom::Node) -> JsResult<usize> {
     if wrapper.same_bits(Value::undefined()) { return Ok(0); }
     let target = wrapper.downcast::<EventTarget>().and_then(Gc::borrow)
         .ok_or_else(|| cx.type_error("Invalid event target wrapper"))?;
-    listeners::count(cx, &target)
+    let mut count = listeners::count(cx, &target)?;
+    if let Some(document) = wrapper.downcast::<Document>().and_then(Gc::borrow)
+        && let Some(window) = document.window.get().and_then(Gc::borrow) {
+        count += listeners::count(cx, &window.base)?;
+    }
+    Ok(count)
 }
 
-/// Mark the current realm's document complete after parsing. The first
-/// transition delivers readystatechange. The page loop owns job checkpoints.
+/// Finish parsing once in the current realm. The interactive transition
+/// precedes DOMContentLoaded. The complete transition precedes Window load.
 ///
 /// # Errors
 /// Fails without an installed document or if execution stops.
 pub fn complete(cx: &Context) -> JsResult<()> {
     let handle = current_document(cx)?;
     let document = handle.borrow().expect("the global traces the document");
-    if document.complete.get() { return Ok(()); }
-    let event = Event::for_dispatch(cx, &document, handle.into(), HostEvent::ReadyStateChange)?;
-    let event = cx.heap().try_alloc(event)?;
-    document.complete.set(true);
-    dispatch(cx, handle, &[], event)?;
+    if *document.readiness.get().get() != ReadyState::Loading { return Ok(()); }
+    let fire = |kind, path| {
+        cx.poll()?;
+        let event = Event::for_dispatch(cx, &document, handle.into(), kind)?;
+        dispatch(cx, handle, path, cx.heap().try_alloc(event)?)
+    };
+    document.readiness.set(Shared::new(ReadyState::Interactive));
+    fire(HostEvent::ReadyStateChange, Path::Nodes(&[]))?;
+    fire(HostEvent::DomContentLoaded, Path::Nodes(&[]))?;
+    document.readiness.set(Shared::new(ReadyState::Complete));
+    fire(HostEvent::ReadyStateChange, Path::Nodes(&[]))?;
+    if document.window.get().is_some() {
+        // HTML's legacy target override dispatches at Window with target Document.
+        fire(HostEvent::Load, Path::Window)?;
+    }
     Ok(())
 }
 
-/// Dispatch trusted input to an element by insertion number in the current
-/// realm's document. Returns true unless canceled. Call from the page loop,
-/// which performs the job checkpoint and any default action.
+/// Dispatch trusted mouse input to an element in the current document.
+///
+/// The target is the element's insertion number. A Window created by
+/// [`new_window`] runs its job checkpoint after each listener, while the
+/// current target and phase are still set. Returns true unless canceled.
+/// The page loop handles the final job checkpoint and any default action.
 ///
 /// # Errors
 /// Fails without a document, for invalid or non-element targets, or on an
@@ -153,7 +197,7 @@ pub fn dispatch_mouse(cx: &Context, target: usize, input: MouseInput) -> JsResul
     let base = Event::for_dispatch(cx, &document, receiver, HostEvent::Mouse(input.kind))?;
     let event = cx.heap().try_alloc(MouseEvent::new(base, cx.global_this(), input.client_x,
         input.client_y, input.button, input.buttons, input.detail))?;
-    dispatch(cx, handle, path.as_slice(), event.upcast())
+    dispatch(cx, handle, Path::Nodes(path.as_slice()), event.upcast())
 }
 
 enum Invocation { Capture, TargetCapture, TargetBubble, Bubble }
@@ -168,19 +212,30 @@ impl Invocation {
     }
 }
 
-fn dispatch(cx: &Context, document: Gc<Document>, path: &[usize], handle: Gc<Event>) -> JsResult<bool> {
+enum Path<'a> { Nodes(&'a [usize]), Window }
+
+fn dispatch(cx: &Context, document: Gc<Document>, path: Path<'_>, handle: Gc<Event>) -> JsResult<bool> {
     let event = handle.borrow().expect("the newly allocated event is live");
     let value = Value::from(handle);
     cx.install(value, &[getter("isTrusted", interfaces::trusted).attributes(Attributes::ENUMERABLE)])?;
     let tree = index(document);
+    let window = document.borrow().expect("the global traces the document").window.get();
+    let checkpoint = window.and_then(Gc::borrow).map(|w| *w.checkpoint.get().get());
     let invoke = |target, invocation: Invocation| {
         cx.poll()?;
         if event.stopped.get() || Value::undefined().same_bits(target) { return Ok(()); }
         event.phase.set(invocation.phase());
         event.current.set(target);
-        listeners::invoke(cx, &event, value, matches!(invocation, Invocation::Capture | Invocation::TargetCapture))
+        let capture = matches!(invocation, Invocation::Capture | Invocation::TargetCapture);
+        listeners::invoke(cx, &event, value, capture, checkpoint)
     };
     let deliver = || -> JsResult<()> {
+        let Path::Nodes(path) = path else {
+            invoke(cx.global_this(), Invocation::TargetCapture)?;
+            invoke(cx.global_this(), Invocation::TargetBubble)?;
+            return cx.poll();
+        };
+        if window.is_some() { invoke(cx.global_this(), Invocation::Capture)?; }
         for &number in path.iter().rev() {
             invoke(node(&tree, number).wrapper(), Invocation::Capture)?;
         }
@@ -190,6 +245,7 @@ fn dispatch(cx: &Context, document: Gc<Document>, path: &[usize], handle: Gc<Eve
             for &number in path {
                 invoke(node(&tree, number).wrapper(), Invocation::Bubble)?;
             }
+            if window.is_some() { invoke(cx.global_this(), Invocation::Bubble)?; }
         }
         cx.poll()
     };

@@ -11,7 +11,7 @@
 //! ```
 
 use js_engine::{
-    Args, Attributes, Context, Descriptor, Gc, JsResult, Lease, Object, Symbol, Value,
+    Args, Attributes, Context, Descriptor, Gc, JsResult, Lease, Object, Shared, Symbol, Value,
     accessor, cell, constant, getter, method,
 };
 use web_css::SelectorQuery;
@@ -23,14 +23,15 @@ mod lists;
 mod nodes;
 
 #[doc(inline)]
-pub use events::{MouseInput, MouseKind, complete, dispatch_mouse, listener_count};
+pub use events::{MouseInput, MouseKind, complete, dispatch_mouse, listener_count, new_window};
 
 cell! { struct EventTarget: Object { first: Option<Gc<events::Listener>> } }
 cell! { struct Document: EventTarget {
     index: Gc<Index>, element_prototype: Value, text_prototype: Value, comment_prototype: Value,
     doctype_prototype: Value, list_prototype: Value, child_nodes: Value,
     exception_prototype: Value, attribute_budget: usize,
-    event_prototype: Value, mouse_prototype: Value, complete: bool
+    event_prototype: Value, mouse_prototype: Value, readiness: Shared<events::ReadyState>,
+    window: Option<Gc<events::Window>>
 } }
 cell! { struct ChildNode: EventTarget { document: Gc<Document>, number: usize, child_nodes: Value } }
 cell! { struct Element: ChildNode {} }
@@ -96,7 +97,7 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     let exception = exception::install(cx)?;
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
         interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception, ATTRIBUTE_BUDGET,
-        interfaces.event, interfaces.mouse, false))?.into();
+        interfaces.event, interfaces.mouse, Shared::new(events::ReadyState::Loading), cx.global().downcast()))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }
