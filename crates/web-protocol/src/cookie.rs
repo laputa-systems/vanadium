@@ -61,7 +61,7 @@ impl FromPage {
         parent.attachment_len()?;
         self.attachment_len()?;
         if !matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
-            | ToPage::Mouse { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. }) {
+            | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. }) {
             return Err(Error::UnexpectedReply);
         }
         match self {

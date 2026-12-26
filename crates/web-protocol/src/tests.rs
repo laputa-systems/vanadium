@@ -139,6 +139,7 @@ fn version_one_page_packets() {
         (FromPage::Snapshot { id, bytes: 258 }, &[12, 2, 1, 0, 0][..], Some(258)),
         (FromPage::Boxes { id, bytes: 139 }, &[14, 139, 0, 0, 0][..], Some(139)),
         (FromPage::MouseProcessed { id }, &[15][..], None),
+        (FromPage::WheelProcessed { id }, &[29][..], None),
         (FromPage::Selected { id, node: None }, &[13, 0, 0, 0, 0][..], None),
         (FromPage::Selected { id, node: NonZeroU32::new(258) }, &[13, 2, 1, 0, 0][..], None),
         (FromPage::Executed { id }, &[11][..], None),
@@ -177,11 +178,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=32).contains(&tag) {
+        if !(1..=33).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=28).contains(&tag) {
+        if !(1..=29).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -409,11 +410,12 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::CollectGarbage { id },
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
+        ToPage::Wheel { id, width: 1, height: 1, input: WheelInput::new(0., 0., 0., 1.).unwrap() },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
-            | ToPage::Mouse { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
+            | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
         for callback in [FromPage::ReadCookie { id, serial }, FromPage::WriteCookie { id, serial, bytes: 0 }] {
             let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(callback.validate_cookie(parent, serial), expected, "{parent:?} {callback:?}");
@@ -447,6 +449,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::GarbageCollected { id }, 24),
         (FromPage::Frame { id, width: 4, height: 3 }, 25),
         (FromPage::IdentitySet { id }, 26),
+        (FromPage::WheelProcessed { id }, 27),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -480,7 +483,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let id = NonZeroU64::MAX;
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
                   FromPage::Boxes { id, bytes: 7 },
-                  FromPage::MouseProcessed { id },
+                  FromPage::MouseProcessed { id }, FromPage::WheelProcessed { id },
                   FromPage::Request { id, serial: ID, reference: "x".into() },
                   FromPage::Idle { id }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
@@ -1557,5 +1560,82 @@ fn cookie_attachments_are_exact_sealed_utf8_in_both_directions() {
         assert_eq!(value(bytes).encode(), Err(Error::AttachmentTooLarge), "{bytes}");
         assert_eq!(write(bytes).cookie_text(b""), Err(Error::AttachmentTooLarge), "{bytes}");
         assert_eq!(value(bytes).cookie_text(b""), Err(Error::AttachmentTooLarge), "{bytes}");
+    }
+}
+
+#[test]
+fn wheel_packet_has_four_signed_binary64_fields_and_no_attachment() {
+    let id = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
+    let input = WheelInput::new(1.25, -0.5, -3.75, 20.5).unwrap();
+    let request = ToPage::Wheel { id, width: 800, height: 600, input };
+    let mut packet = b"VP\x01\x01\x21\x01\x02\x03\x04\x05\x06\x07\x08".to_vec();
+    packet.extend([32, 3, 0, 0, 88, 2, 0, 0]);
+    packet.extend([0, 0, 0, 0, 0, 0, 244, 63, 0, 0, 0, 0, 0, 0, 224, 191]);
+    packet.extend([0, 0, 0, 0, 0, 0, 14, 192, 0, 0, 0, 0, 0, 128, 52, 64]);
+    assert_eq!(request.id(), id);
+    assert_eq!(request.attachment_len(), Ok(None));
+    assert_eq!(request.encode().unwrap(), packet);
+    assert_eq!(ToPage::decode(&packet), Ok(request));
+    assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+    corruptions(&packet, ToPage::decode);
+}
+
+#[test]
+fn wheel_input_preserves_fractional_deltas_and_checks_every_component() {
+    let limit = MAX_BOX_COORDINATE;
+    let request = |input| ToPage::Wheel { id: ID, width: 1, height: 1, input };
+    let new = |[x, y, dx, dy]: [f64; 4]| WheelInput::new(x, y, dx, dy);
+    for values in [[-limit, limit, limit, -limit], [limit, -limit, -limit, limit],
+        [-0., 0., 0., -0.], [f64::MIN_POSITIVE, -0.5, f64::from_bits(1), -0.125]] {
+        let packet = request(new(values).unwrap()).encode().unwrap();
+        let ToPage::Wheel { input, .. } = ToPage::decode(&packet).unwrap() else { panic!() };
+        let actual = [input.x(), input.y(), input.delta_x(), input.delta_y()];
+        assert_eq!(actual.map(f64::to_bits), values.map(f64::to_bits));
+    }
+    let good = request(new([0.; 4]).unwrap()).encode().unwrap();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN,
+        limit.next_up(), (-limit).next_down()] {
+        for index in 0..4 {
+            let mut values = [0.; 4];
+            values[index] = bad;
+            assert_eq!(new(values), Err(Error::InvalidWheelInput));
+            let mut packet = good.clone();
+            let start = 21 + index * 8;
+            packet[start..start + 8].copy_from_slice(&bad.to_le_bytes());
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWheelInput));
+        }
+    }
+}
+
+#[test]
+fn wheel_turn_checks_the_viewport_and_nested_cookie_correlation() {
+    let id = ID;
+    let input = WheelInput::new(-0.5, 3., 0., 1.5).unwrap();
+    let request = |width, height| ToPage::Wheel { id, width, height, input };
+    let ack = FromPage::WheelProcessed { id };
+    let max = MAX_PIXELS as u32;
+    let parent = request(max, 1);
+    assert_eq!(ack.validate_reply(&parent), Ok(()));
+    let serial = NonZeroU32::MIN;
+    let read = FromPage::ReadCookie { id, serial };
+    let write = FromPage::WriteCookie { id, serial, bytes: 2 };
+    for callback in [&read, &write] {
+        assert_eq!(callback.validate_cookie(&parent, serial), Ok(()));
+        assert_eq!(callback.validate_cookie(&parent, NonZeroU32::MAX), Err(Error::UnexpectedReply));
+        assert_eq!(callback.validate_reply(&parent), Err(Error::UnexpectedReply));
+    }
+    let wrong = FromPage::ReadCookie { id: NonZeroU64::MAX, serial };
+    assert_eq!(wrong.validate_cookie(&parent, serial), Err(Error::UnexpectedReply));
+    assert_eq!(ToPage::CookieValue { id, serial, bytes: 0 }.validate_cookie_reply(&read), Ok(()));
+    assert_eq!(ToPage::CookieWritten { id, serial }.validate_cookie_reply(&write), Ok(()));
+    for (width, height) in [(0,1), (1,0), (max + 1,1), (1,max + 1), (65536,65536), (u32::MAX,u32::MAX)] {
+        let invalid = request(width, height);
+        assert_eq!(invalid.encode(), Err(Error::InvalidDimensions));
+        assert_eq!(ack.validate_reply(&invalid), Err(Error::InvalidDimensions));
+        assert_eq!(read.validate_cookie(&invalid, serial), Err(Error::InvalidDimensions));
+        let mut packet = parent.encode().unwrap();
+        packet[13..17].copy_from_slice(&width.to_le_bytes());
+        packet[17..21].copy_from_slice(&height.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
     }
 }

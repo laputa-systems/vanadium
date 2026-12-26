@@ -84,7 +84,7 @@ pub use cookie::{CookieFailure, MAX_COOKIE};
 #[doc(inline)]
 pub use identity::{Identity, IdentityError};
 #[doc(inline)]
-pub use input::{MouseAction, MouseInput};
+pub use input::{MouseAction, MouseInput, WheelInput};
 #[doc(inline)]
 pub use request::RequestState;
 #[doc(inline)]
@@ -152,6 +152,7 @@ pub enum Error {
     InvalidSnapshot,
     InvalidBoxes,
     InvalidMouseInput,
+    InvalidWheelInput,
     AttachmentTooLarge,
     OddUtf16Length,
     UnknownPrimitive(u8),
@@ -185,6 +186,7 @@ impl fmt::Display for Error {
             Self::InvalidSnapshot => "invalid document snapshot",
             Self::InvalidBoxes => "invalid box geometry",
             Self::InvalidMouseInput => "invalid mouse input",
+            Self::InvalidWheelInput => "invalid wheel input",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
@@ -307,6 +309,8 @@ pub enum ToPage {
     ClientRects { id: NonZeroU64, width: u32, height: u32, node: u32 },
     /// Process mouse input against current layout at this CSS viewport.
     Mouse { id: NonZeroU64, width: u32, height: u32, input: MouseInput },
+    /// Process wheel input at the current viewport without a button transition.
+    Wheel { id: NonZeroU64, width: u32, height: u32, input: WheelInput },
     /// Stop the page and acknowledge with [FromPage::Stopped].
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
@@ -392,6 +396,8 @@ pub enum FromPage {
     ClientRects { id: NonZeroU64, bytes: u32 },
     /// Processing finished. This grants no gesture authority and reports no target.
     MouseProcessed { id: NonZeroU64 },
+    /// Acknowledge [`ToPage::Wheel`] even if script canceled its default action.
+    WheelProcessed { id: NonZeroU64 },
     /// A matching element number or no match. No attachment in either case.
     Selected { id: NonZeroU64, node: Option<NonZeroU32> },
     /// Acknowledge [ToPage::Preload] without an attachment or execution result.
@@ -457,7 +463,7 @@ impl ToPage {
             | Self::Capture { id, .. }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
-            | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
+            | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
@@ -499,7 +505,8 @@ impl ToPage {
                 Ok(None)
             }
             Self::Render { width, height, .. } | Self::Boxes { width, height, .. }
-            | Self::Viewport { width, height, .. } | Self::Mouse { width, height, .. } => {
+            | Self::Viewport { width, height, .. } | Self::Mouse { width, height, .. }
+            | Self::Wheel { width, height, .. } => {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
@@ -555,7 +562,7 @@ impl FromPage {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
-            | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
+            | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
@@ -601,7 +608,7 @@ impl FromPage {
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
-            | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
+            | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
                 if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
@@ -673,6 +680,7 @@ impl FromPage {
             | (ToPage::HitTest { .. }, Self::HitTest { .. } | Self::Failed { .. })
             | (ToPage::ClientRects { .. }, Self::ClientRects { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
+            | (ToPage::Wheel { .. }, Self::WheelProcessed { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
