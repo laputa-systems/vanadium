@@ -24,6 +24,7 @@ web-colors
 web-cookie-failures
 web-cookie-messages
 web-depth
+web-document-address
 web-document-cookie
 web-document-counts
 web-document-view

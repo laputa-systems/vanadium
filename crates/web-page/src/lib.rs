@@ -161,6 +161,14 @@ impl std::error::Error for Error {
 pub trait Host {
     type Bytes: AsRef<[u8]>;
 
+    /// Supply the committed URL after redirects, including query and fragment.
+    ///
+    /// The page snapshots this serialized text before any initialization script.
+    /// It conveys no authority for requests or cookies. A supplied address must
+    /// be nonempty, free of control characters and at most [`web_protocol::MAX_ADDRESS`]
+    /// UTF-8 bytes. Without an address, location reads are explicitly unsupported.
+    fn document_address(&self) -> Option<&str> { None }
+
     /// Supply synchronous document cookie hooks for this window.
     ///
     /// The window copies the functions before any initialization scripts run.

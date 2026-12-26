@@ -21,6 +21,7 @@ mod cookie;
 mod events;
 mod exception;
 mod lists;
+mod location;
 mod nodes;
 
 #[doc(inline)]
@@ -35,7 +36,7 @@ cell! { struct Document: EventTarget {
     doctype_prototype: Value, list_prototype: Value, child_nodes: Value,
     exception_prototype: Value, attribute_budget: usize, character_budget: usize,
     event_prototype: Value, mouse_prototype: Value, wheel_prototype: Value, readiness: Shared<events::ReadyState>,
-    window: Option<Gc<events::Window>>, cookies: Option<Shared<CookieAccess>>
+    window: Option<Gc<events::Window>>, cookies: Option<Shared<CookieAccess>>, location: Option<Gc<location::Location>>
 } }
 cell! { struct ChildNode: EventTarget { document: Gc<Document>, number: usize, child_nodes: Value } }
 cell! { struct Element: ChildNode {} }
@@ -61,6 +62,19 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
 /// # Errors
 /// Returns the same initialization errors as [`install`].
 pub fn install_with_cookies(cx: &Context, tree: &Tree<'_>, cookies: Option<Shared<CookieAccess>>) -> JsResult<()> {
+    install_with_address(cx, tree, cookies, None)
+}
+
+/// Bind a document with optional cookie hooks and a committed URL.
+///
+/// The embedder supplies bounded, serialized address text for display only.
+/// The realm copies it during installation. Without an address the getters
+/// report an unsupported feature.
+///
+/// # Errors
+/// Returns the same initialization errors as [`install`].
+pub fn install_with_address(cx: &Context, tree: &Tree<'_>, cookies: Option<Shared<CookieAccess>>,
+    address: Option<&str>) -> JsResult<()> {
     let root = tree.node(0).expect("every tree owns a document node");
     if !root.wrapper().same_bits(Value::undefined()) {
         return Err(cx.unsupported("multiple worlds for one document"));
@@ -71,6 +85,8 @@ pub fn install_with_cookies(cx: &Context, tree: &Tree<'_>, cookies: Option<Share
         constant(Symbol::ToStringTag, "HTMLDocument"),
         accessor("title", Some(title), Some(document_mutation)).attributes(PROPERTY),
         accessor("cookie", Some(cookie::read), Some(cookie::write)).attributes(PROPERTY),
+        getter("URL", location::url).attributes(PROPERTY),
+        getter("documentURI", location::url).attributes(PROPERTY),
         getter("readyState", events::ready_state).attributes(PROPERTY),
         getter("documentElement", |cx, args| find_tag(cx, args, "html")).attributes(PROPERTY),
         getter("head", |cx, args| find_tag(cx, args, "head")).attributes(PROPERTY),
@@ -115,7 +131,8 @@ pub fn install_with_cookies(cx: &Context, tree: &Tree<'_>, cookies: Option<Share
         interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception,
         ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET,
         interfaces.event, interfaces.mouse, interfaces.wheel, Shared::new(events::ReadyState::Loading), cx.global().downcast(),
-        cookies))?.into();
+        cookies, address.map(|url| location::create(cx, url)).transpose()?))?.into();
+    location::install(cx, wrapper)?;
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }

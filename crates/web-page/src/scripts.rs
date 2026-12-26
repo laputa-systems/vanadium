@@ -58,7 +58,7 @@ impl Scripts {
 
     #[cfg(test)]
     pub(super) fn new(cx: &Context, tree: &web_dom::Tree<'_>) -> Result<Self, Error> {
-        Self::with_identity(cx, tree, NavigatorIdentity::default(), None)
+        Self::with_identity(cx, tree, NavigatorIdentity::default(), None, None)
     }
 
     pub(super) fn set_identity(&self, cx: &Context, identity: NavigatorIdentity<'_>) -> Result<(), Error> {
@@ -67,14 +67,14 @@ impl Scripts {
     }
 
     pub(super) fn with_identity(cx: &Context, tree: &web_dom::Tree<'_>, identity: NavigatorIdentity<'_>,
-        hooks: Option<CookieHooks>) -> Result<Self, Error> {
+        hooks: Option<CookieHooks>, address: Option<&str>) -> Result<Self, Error> {
         let initialize = || -> JsResult<Self> {
             cx.poll()?;
             let realm = cx.new_realm()?;
             cx.in_realm(realm, || {
                 window::initialize(cx, identity)?;
                 let cookies = hooks.map(|hooks| Shared::new(CookieAccess::new(hooks, web_protocol::MAX_COOKIE)));
-                web_api_dom::install_with_cookies(cx, tree, cookies.clone())?;
+                web_api_dom::install_with_address(cx, tree, cookies.clone(), address)?;
                 let root = cx.heap().try_alloc(Root::new(realm, request::install(cx)?))?;
                 Ok(Self { root: root.borrow().expect("the new page root is live"), cookies, pressed: None })
             })
