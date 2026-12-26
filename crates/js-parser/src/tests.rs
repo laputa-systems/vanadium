@@ -495,3 +495,97 @@ fn escaped_keywords_are_names_only_in_identifier_name_positions() {
     let Kind::Member(_, key) = p.node(expression(&p, 0)).kind else { panic!() };
     assert!(matches!(&p.node(key).kind, Kind::String(s) if s == &units("if")));
 }
+
+#[test]
+fn arrow_cover_preserves_parameter_positions_and_binding_scope() {
+    let p = script("({x: [y = 1], z = 2, ...obj}, a = y, ...[b]) => a; async v => await v");
+    let Kind::Function(f) = &p.node(expression(&p, 0)).kind else { panic!() };
+    assert!(f.arrow && f.rest && !f.has_simple_parameters());
+    assert_eq!(f.params, ["a"]);
+    assert!(matches!(f.patterns.as_slice(), [(0, _), (2, _)]));
+    assert!(matches!(f.defaults.as_slice(), [(1, _)]));
+    assert!(matches!(p.node(f.patterns[0].1).kind, Kind::ObjectPattern { rest: Some(_), .. }));
+    assert!(matches!(p.node(f.patterns[1].1).kind, Kind::ArrayPattern { .. }));
+    for name in ["y", "z", "obj", "a", "b"] {
+        assert_eq!(p.scopes[f.scope].bindings[name], Binding::Parameter);
+    }
+    assert!(p.scopes[0].bindings.is_empty());
+    let Kind::Function(f) = &p.node(expression(&p, 1)).kind else { panic!() };
+    assert!(f.arrow && f.flavor.is_async());
+    script("async ([a] = [], {x: {b}} = {},) => a + b");
+    script("f(...xs,); async(...xs,); (x, y); async\nx => x");
+}
+
+#[test]
+fn arrow_bindings_are_stricter_than_assignment_targets() {
+    for src in [
+        "([a.b]) => a", "({x: a.b}) => a", "([f()]) => a", "([a], a) => a",
+        "({a}, [a]) => a", "({x: (a)}) => a", "([(a) = 0]) => a", "({x}) => {let x}",
+        "({x}) => {'use strict'}", "(...a,) => 0", "async (...a,) => 0", "(...a, b) => 0",
+        "([a, ...b,]) => a", "({ ...a, b }) => 0", "(...x)", "...x => x", "({x = 1})",
+        "async await => 1", "async ({await}) => 1", "async (a = await) => 1",
+        "async (a = (await) => 1) => 1", "function* g() { ([a = yield 1]) => a }",
+        "async function f() { (a = await v) => a }", "async x\n=> 0",
+    ] {
+        reject(src, Goal::Script);
+    }
+    script("([a.b] = arr); ({x: a.b} = obj)");
+    script("function* g() { yield 1; ([a = function*(){ yield 2 }]) => a }");
+    script("async (x = function(){ return await }) => x");
+}
+
+#[test]
+fn html_comments_depend_on_goal_and_line_start() {
+    script("<!-- ignore\nx(); <!-- inline\n/*\n*/--> close\ny();");
+    program("  --> ignore\r\nx();", Goal::Strict).unwrap();
+    let p = script("a-->b");
+    assert!(matches!(p.node(expression(&p, 0)).kind, Kind::Binary(Op::Gt, ..)));
+    reject("x(); --> inline", Goal::Script);
+    reject("<!-- ignore\nx();", Goal::Module);
+    reject(" --> ignore\nx();", Goal::Module);
+}
+
+#[test]
+fn latin_one_identifier_start_and_continuation() {
+    let p = script(r"let µs, pµs, é·ñ, ª, º, ÿ; \u00b5s; p\u{b5}s");
+    assert_eq!(p.scopes[0].bindings["é·ñ"], Binding::Let);
+    assert!(matches!(&p.node(expression(&p, 1)).kind, Kind::Identifier(name) if name == "µs"));
+    assert!(matches!(&p.node(expression(&p, 2)).kind, Kind::Identifier(name) if name == "pµs"));
+    for src in ["let ·x", r"let \u00b7x", "x×y", "÷", "1é", r"let ÿ, \u00ff"] {
+        reject(src, Goal::Script);
+    }
+}
+
+#[test]
+fn private_in_requires_a_declared_private_name_and_relational_context() {
+    script("class C { check(v) { return #x in v && #x in (v.a || v) } #x }");
+    for src in [
+        "#x in v", "class C { m(v){ return #y in v } #x }",
+        "class C { #x; m(v){ return #x } }", "class C { #x; m(v){ return !#x in v } }",
+        "class C { #x; m(v){ return v + #x in v } }", "class C { #x; m(v){ for (#x in v); } }",
+    ] {
+        reject(src, Goal::Script);
+    }
+}
+
+#[test]
+fn context_sensitive_binding_and_property_names() {
+    script("async function await(){} function* yield(){} function* g(){ (function yield(){}) }");
+    script("async function f(){ return class { x = await; } }");
+    script("({ 1n: 1, async 2n(){} }); class C { get\n*g(){} set\n*h(){} 128n; }");
+    script("let = 1; for (let in obj); for (let = 3;;) break;");
+    script("{function f(){} function f(){}}");
+    script("({__proto__: a, __proto__: b} = source)");
+    for src in [
+        "(async function await(){})", "(function* yield(){})", "async function f(){function await(){}}",
+        "function* g(){ yield\n* 1 }", "async function f(){return class { x = await 1 }}",
+        "class C { get *g(){} }", "{function f(){} function* f(){}}",
+        "{async function f(){} function f(){}}", "{function f(){} let f}",
+        "({__proto__: a, __proto__: b})",
+    ] {
+        reject(src, Goal::Script);
+    }
+    reject("for (let in obj);", Goal::Strict);
+    reject("{function f(){} function f(){}}", Goal::Strict);
+    reject("class C { x = await 1 }", Goal::Module);
+}

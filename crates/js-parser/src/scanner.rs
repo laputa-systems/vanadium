@@ -1,5 +1,6 @@
 //! Partial port of V8 src/parsing/scanner.cc: no Unicode identifier tables
-//! Partial port of V8 src/parsing/scanner-inl.h: no HTML comments
+//! Partial port of V8 src/parsing/scanner-inl.h: no token cache
+//! Partial port of V8 src/strings/char-predicates-inl.h: one-byte identifier predicates.
 
 use crate::{Error, ErrorKind, Op};
 
@@ -104,6 +105,7 @@ impl Token {
 pub(super) struct Scanner<'a> {
     pub source: &'a [u16],
     pub pos: usize,
+    pub module: bool,
     pub poll: &'a mut dyn FnMut() -> std::result::Result<(), ErrorKind>,
 }
 
@@ -116,7 +118,12 @@ fn space(c: u16) -> bool {
 }
 
 fn first(c: u16) -> bool {
-    matches!(c, 36 | 65..=90 | 95 | 97..=122)
+    matches!(c, 36 | 65..=90 | 95 | 97..=122 | 0xaa | 0xb5 | 0xba |
+        0xc0..=0xd6 | 0xd8..=0xf6 | 0xf8..=0xff)
+}
+
+fn identifier_part(c: u16) -> bool {
+    first(c) || digit(c) || c == 0xb7
 }
 
 fn digit(c: u16) -> bool {
@@ -150,11 +157,13 @@ impl Scanner<'_> {
     }
 
     pub fn next(&mut self) -> Result<Token> {
+        let initial = self.pos == 0;
         let mut newline = false;
         while let Some(c) = self.peek() {
             if space(c) {
                 newline |= line(self.advance()?);
-            } else if self.starts("//") || (self.pos == 0 && self.starts("#!")) {
+            } else if self.starts("//") || (self.pos == 0 && self.starts("#!"))
+                || (!self.module && (self.starts("<!--") || ((initial || newline) && self.starts("-->")))) {
                 while self.peek().is_some_and(|x| !line(x)) {
                     self.advance()?;
                 }
@@ -185,7 +194,7 @@ impl Scanner<'_> {
             Some(c) if digit(c) || (c == 46 && self.source.get(start + 1).is_some_and(|d| digit(*d))) => {
                 self.number()?
             }
-            Some(128..) => return Err(self.error(ErrorKind::Unsupported("Unicode identifier"))),
+            Some(256..) => return Err(self.error(ErrorKind::Unsupported("Unicode identifier"))),
             _ => self.operator()?,
         };
         Ok(Token { value, start, end: self.pos, newline })
@@ -204,19 +213,19 @@ impl Scanner<'_> {
                 if matches!(cp, 0xd800..=0xdfff) || (cp <= 0xffff && space(cp as u16)) {
                     return Err(self.invalid());
                 }
-                if cp >= 128 {
+                if cp >= 256 {
                     return Err(self.error(ErrorKind::Unsupported("Unicode identifier")));
                 }
                 escaped = true;
                 cp as u16
-            } else if first(c) || digit(c) {
+            } else if identifier_part(c) {
                 self.advance()?
-            } else if c >= 128 && !space(c) {
+            } else if c >= 256 && !space(c) {
                 return Err(self.error(ErrorKind::Unsupported("Unicode identifier")));
             } else {
                 break;
             };
-            if !first(unit) && (name.is_empty() || !digit(unit)) {
+            if !identifier_part(unit) || (name.is_empty() && !first(unit)) {
                 return Err(self.invalid());
             }
             name.push(unit as u8 as char);
@@ -457,7 +466,7 @@ impl Scanner<'_> {
             }
         }
         let flags = self.pos;
-        while self.peek().is_some_and(|c| first(c) || digit(c)) {
+        while self.peek().is_some_and(identifier_part) {
             self.advance()?;
         }
         Ok((&self.source[start + 1..flags - 1], &self.source[flags..self.pos]))
