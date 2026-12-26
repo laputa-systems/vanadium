@@ -44,6 +44,26 @@ impl MarginTrim {
     }
 }
 
+/// The outer edge of a solid background.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BackgroundClip {
+    #[default]
+    Border,
+    Padding,
+    Content,
+}
+
+impl BackgroundClip {
+    fn parse(token: &str) -> Option<Self> {
+        match token {
+            "border-box" => Some(Self::Border),
+            "padding-box" => Some(Self::Padding),
+            "content-box" => Some(Self::Content),
+            _ => None,
+        }
+    }
+}
+
 /// Edges are ordered clockwise starting at the top.
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
@@ -62,12 +82,14 @@ pub struct Style {
     pub border: [Border; 4],
     pub color: Color,
     pub background: Color,
+    pub background_clip: BackgroundClip,
     pub border_box: bool,
 }
 
 #[derive(Debug)]
 enum Property {
     Background(Ink),
+    BackgroundClip(BackgroundClip),
     Foreground(Ink),
     Border(usize, Component),
     Width(Length),
@@ -168,6 +190,27 @@ fn expand_spacing(name: &str, value: &str, important: bool, out: &mut Buf<Declar
     Ok(())
 }
 
+fn background(value: &str) -> Result<(Ink, BackgroundClip)> {
+    let mut parts = edge_values(value).peekable();
+    let mut clip = None;
+    let mut color = None;
+    let mut no_image = false;
+    if parts.peek().is_none() { return Err(Unsupported("empty CSS background")); }
+    while let Some(part) = parts.next() {
+        if let Some(first) = BackgroundClip::parse(part) {
+            if clip.is_some() { return Err(Unsupported("CSS background boxes")); }
+            clip = Some(parts.next_if_map(|s| BackgroundClip::parse(s).ok_or(s)).unwrap_or(first));
+        } else if part == "none" && !no_image {
+            no_image = true;
+        } else if color.is_none() {
+            color = Some(Ink::parse(part)?);
+        } else {
+            return Err(Unsupported("CSS background"));
+        }
+    }
+    Ok((color.unwrap_or(Ink::Literal(Color::default())), clip.unwrap_or_default()))
+}
+
 fn declarations(input: &str) -> Result<Buf<Declaration>> {
     if input.contains(['\'', '"']) { return Err(Unsupported("CSS declaration string")); }
     let mut out = Buf::new();
@@ -181,7 +224,14 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
             _ => (value.trim_ascii(), false),
         };
         let property = match name {
-            "background-color" | "background" => Property::Background(Ink::parse(value)?),
+            "background-color" => Property::Background(Ink::parse(value)?),
+            "background-clip" => Property::BackgroundClip(BackgroundClip::parse(value).ok_or(Unsupported("CSS background-clip"))?),
+            "background" => {
+                if out.as_slice().len() + 2 > 256 { return Err(Limit); }
+                let (color, clip) = background(value)?;
+                out.push(Declaration { property: Property::Background(color), important });
+                Property::BackgroundClip(clip)
+            }
             "color" => Property::Foreground(Ink::parse(value)?),
             _ if name == "border" || name.starts_with("border-") => {
                 border::expand(name, value, important, &mut out)?;
@@ -221,7 +271,7 @@ struct Cascade {
     foreground: Ink,
     background: Ink,
     borders: [Specified; 4],
-    ranks: [Rank; 31],
+    ranks: [Rank; 32],
 }
 
 impl Cascade {
@@ -246,6 +296,7 @@ impl Cascade {
             border: [Border::default(); 4],
             color: Color([0, 0, 0, 255]),
             background: Color::default(),
+            background_clip: BackgroundClip::default(),
             border_box: false,
         };
         Self {
@@ -253,7 +304,7 @@ impl Cascade {
             foreground: Ink::Current,
             background: Ink::Literal(Color::default()),
             borders: [Specified::default(); 4],
-            ranks: [(false, Source::Sheet([0; 3])); 31],
+            ranks: [(false, Source::Sheet([0; 3])); 32],
         }
     }
 
@@ -292,6 +343,7 @@ impl Cascade {
                 Property::MaxWidth(value) if wins(28) => self.style.max_width = value,
                 Property::MaxHeight(value) if wins(29) => self.style.max_height = value,
                 Property::MarginTrim(value) if wins(30) => self.style.margin_trim = value,
+                Property::BackgroundClip(value) if wins(31) => self.style.background_clip = value,
                 _ => {}
             }
         }
@@ -431,6 +483,45 @@ impl Styles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_resets_clip_and_color_at_independent_cascade_ranks() -> Result<()> {
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element);
+        let sheet = Source::Sheet([0, 1, 0]);
+        cascade.apply(declarations("background:rgb(1, 2, 3) content-box")?.as_slice(), sheet);
+        assert_eq!(cascade.compute(None).background, Color([1, 2, 3, 255]));
+        assert_eq!(cascade.style.background_clip, BackgroundClip::Content);
+        cascade.apply(declarations("background-color:blue!important")?.as_slice(), sheet);
+        assert_eq!(cascade.style.background_clip, BackgroundClip::Content);
+        cascade.apply(declarations("background:red")?.as_slice(), Source::Inline);
+        assert_eq!(cascade.compute(None).background, Color([0, 0, 255, 255]));
+        assert_eq!(cascade.style.background_clip, BackgroundClip::Border);
+        cascade.apply(declarations("background-clip:padding-box!important")?.as_slice(), sheet);
+        cascade.apply(declarations("background:content-box none")?.as_slice(), Source::Inline);
+        assert_eq!(cascade.style.background_clip, BackgroundClip::Padding);
+        cascade.apply(declarations("background:padding-box content-box currentColor!important")?.as_slice(), Source::Inline);
+        let color = Color([10, 20, 30, 80]);
+        assert_eq!(cascade.compute(Some(color)).background, color);
+        assert_eq!(cascade.style.background_clip, BackgroundClip::Content);
+        cascade.apply(declarations("background:border-box!important")?.as_slice(), Source::Inline);
+        assert_eq!(cascade.compute(None).background, Color::default());
+        assert_eq!(cascade.style.background_clip, BackgroundClip::Border);
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_background_layers_do_not_fall_back_to_a_solid_fill() {
+        for css in [
+            "background-clip:text", "background-clip:border-area", "background-clip:border-box,padding-box",
+            "background-color:red content-box", "background:red url(test)", "background:linear-gradient(red,blue)",
+            "background:padding-box border-box content-box", "background:blue red", "background:none none",
+            "background:none, red", "background-image:url(test)", "background:", "background:red text",
+        ] {
+            assert!(matches!(declarations(css), Err(Unsupported(_))), "{css}");
+        }
+        assert!(matches!(declarations(&format!("{}background:red", "color:red;".repeat(255))), Err(Limit)));
+    }
 
     #[test]
     fn logical_edges_compete_with_physical_declarations_per_side() -> Result<()> {

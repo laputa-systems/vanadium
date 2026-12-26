@@ -113,7 +113,7 @@ impl Raster<'_> {
         Ok(())
     }
 
-    fn draw(&mut self, rect: &LayoutBox, background: Color, borders: &[Border; 4]) -> Result<()> {
+    fn draw(&mut self, rect: &LayoutBox, background: Color, insets: [f64; 4], borders: &[Border; 4]) -> Result<()> {
         let widths = borders.map(|b| b.device_width(1));
         for (i, border) in borders.iter().enumerate() {
             if widths[i] * f64::from(self.scale) != border.device_width(self.scale) {
@@ -124,10 +124,11 @@ impl Raster<'_> {
                 return Err(Unsupported("multicolor border join"));
             }
         }
-        let [top, right, bottom, left] = widths;
         let (x, y) = (rect.x, rect.y);
         let (end, base) = (x + rect.width, y + rect.height);
-        self.fill(background, [x, y, end, base])?;
+        let [top, right, bottom, left] = insets;
+        self.fill(background, [x + left, y + top, end - right, base - bottom])?;
+        let [top, right, bottom, left] = widths;
         self.fill(borders[0].color, [x, y, end, y + top])?;
         self.fill(borders[1].color, [end - right, y + top, end, base - bottom])?;
         self.fill(borders[2].color, [x, base - bottom, end, base])?;
@@ -175,8 +176,9 @@ fn render(
     let canvas = over(layout.canvas(), [255; 3]);
     for _ in 0..count { pixels.push(Cell::new(canvas)); }
     let mut raster = Raster { pixels: pixels.as_slice(), width, height, scale, budget: 32 << 20 };
-    for ((rect, color), borders) in layout.backgrounds().zip(layout.borders()) {
-        raster.draw(rect, color, borders)?;
+    let backgrounds = layout.backgrounds().zip(layout.background_insets());
+    for (((rect, color), &insets), borders) in backgrounds.zip(layout.borders()) {
+        raster.draw(rect, color, insets, borders)?;
     }
     raster.text(layout.glyphs(), masks)?;
     let mut output = Buf::new();
@@ -208,7 +210,7 @@ mod tests {
     fn clipped_masks_blend_coverage_and_foreground_opacity_in_order() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 4];
         let mut raster = Raster { pixels: &pixels, width: 2, height: 2, scale: 1, budget: 28 };
-        raster.draw(&square(0., 0., 2.), BLUE, &[Border::default(); 4])?;
+        raster.draw(&square(0., 0., 2.), BLUE, [0.; 4], &[Border::default(); 4])?;
         let mut face = Face(Mask {
             left: 0, top: -2, width: 4, height: 3,
             coverage: &[255, 255, 255, 255, 255, 255, 128, 255, 255, 0, 255, 255],
@@ -245,19 +247,49 @@ mod tests {
     }
 
     #[test]
+    fn padding_clip_keeps_the_fill_out_from_under_translucent_borders() -> Result<()> {
+        let pixels = [const { Cell::new([255; 3]) }; 16];
+        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 16 };
+        let edge = Border { width: 1., color: Color([255, 0, 0, 128]) };
+        raster.draw(&square(0., 0., 4.), BLUE, [1.; 4], &[edge; 4])?;
+        for (i, pixel) in pixels.iter().enumerate() {
+            let expected = if matches!(i, 5 | 6 | 9 | 10) { [0, 0, 255] } else { [255, 127, 127] };
+            assert_eq!(pixel.get(), expected, "pixel {i}");
+        }
+        assert_eq!(raster.budget, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn fractional_clip_edges_snap_after_scaling_and_before_viewport_clipping() -> Result<()> {
+        let pixels = [const { Cell::new([255; 3]) }; 64];
+        let mut raster = Raster { pixels: &pixels, width: 8, height: 8, scale: 2, budget: 25 };
+        let rect = square(-0.75, 0.25, 4.);
+        let borders = [Border::default(); 4];
+        raster.draw(&rect, RED, [0., 2., 0., 2.], &borders)?;
+        raster.draw(&rect, BLUE, [0.5, 1., 1., 0.25], &borders)?;
+        for (i, pixel) in pixels.iter().enumerate() {
+            let expected = if i % 8 < 5 && (2..7).contains(&(i / 8)) { [0, 0, 255] } else { [255; 3] };
+            assert_eq!(pixel.get(), expected, "pixel {i}");
+        }
+        assert_eq!(raster.budget, 0);
+        Ok(())
+    }
+
+    #[test]
     fn translucent_corners_blend_once_over_the_background_before_children() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 16];
         let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 29 };
         let edge = Border { width: 1., color: Color([255, 0, 0, 128]) };
-        raster.draw(&square(0., 0., 4.), BLUE, &[edge; 4])?;
+        raster.draw(&square(0., 0., 4.), BLUE, [0.; 4], &[edge; 4])?;
         for (i, pixel) in pixels.iter().enumerate() {
             let expected = if matches!(i, 5 | 6 | 9 | 10) { [0, 0, 255] } else { [128, 0, 127] };
             assert_eq!(pixel.get(), expected, "pixel {i}");
         }
-        raster.draw(&square(0., 0., 1.), BLACK, &[Border::default(); 4])?;
+        raster.draw(&square(0., 0., 1.), BLACK, [0.; 4], &[Border::default(); 4])?;
         assert_eq!(pixels[0].get(), [0; 3]);
         assert_eq!(raster.budget, 0);
-        assert_eq!(raster.draw(&square(0., 0., 1.), RED, &[Border::default(); 4]), Err(Limit));
+        assert_eq!(raster.draw(&square(0., 0., 1.), RED, [0.; 4], &[Border::default(); 4]), Err(Limit));
         Ok(())
     }
 
@@ -266,7 +298,7 @@ mod tests {
         let pixels = [const { Cell::new([255; 3]) }; 36];
         let mut raster = Raster { pixels: &pixels, width: 6, height: 6, scale: 2, budget: 56 };
         let edge = Border { width: 1., color: RED };
-        raster.draw(&square(-1., -1., 4.), BLUE, &[edge; 4])?;
+        raster.draw(&square(-1., -1., 4.), BLUE, [0.; 4], &[edge; 4])?;
         for (i, pixel) in pixels.iter().enumerate() {
             let expected = if i % 6 < 4 && i / 6 < 4 { [0, 0, 255] } else { [255, 0, 0] };
             assert_eq!(pixel.get(), expected, "pixel {i}");
@@ -283,8 +315,8 @@ mod tests {
         let bottom = Border { width: 1., color: BLUE };
         let none = Border::default();
         let rect = square(0., 0., 4.);
-        assert_eq!(raster.draw(&rect, BLACK, &[top, bottom, none, none]), Err(Unsupported("multicolor border join")));
-        raster.draw(&rect, Color::default(), &[top, none, bottom, none])?;
+        assert_eq!(raster.draw(&rect, BLACK, [0.; 4], &[top, bottom, none, none]), Err(Unsupported("multicolor border join")));
+        raster.draw(&rect, Color::default(), [0.; 4], &[top, none, bottom, none])?;
         assert_eq!(pixels[0].get(), [255, 0, 0]);
         assert_eq!(pixels[4].get(), [255; 3]);
         assert_eq!(pixels[15].get(), [0, 0, 255]);
@@ -297,7 +329,7 @@ mod tests {
         let pixels = [const { Cell::new([255; 3]) }; 16];
         let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 2, budget: 32 };
         let edge = Border { width: 0.5, color: RED };
-        assert_eq!(raster.draw(&square(0., 0., 2.), BLUE, &[edge; 4]), Err(Unsupported("scale-dependent border layout")));
+        assert_eq!(raster.draw(&square(0., 0., 2.), BLUE, [0.; 4], &[edge; 4]), Err(Unsupported("scale-dependent border layout")));
         assert!(pixels.iter().all(|p| p.get() == [255; 3]));
     }
 }
