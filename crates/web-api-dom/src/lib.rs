@@ -36,6 +36,12 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
         constant(Symbol::ToStringTag, "HTMLDocument"),
         accessor("title", Some(title), Some(document_mutation)).attributes(PROPERTY),
         getter("documentElement", |cx, args| find_tag(cx, args, "html")).attributes(PROPERTY),
+        getter("head", |cx, args| find_tag(cx, args, "head")).attributes(PROPERTY),
+        getter("parentElement", |cx, args| parent(cx, args, false)).attributes(PROPERTY),
+        getter("parentNode", |cx, args| parent(cx, args, true)).attributes(PROPERTY),
+        getter("firstElementChild", |cx, args| document_child(cx, args, Child::First)).attributes(PROPERTY),
+        getter("lastElementChild", |cx, args| document_child(cx, args, Child::Last)).attributes(PROPERTY),
+        getter("childElementCount", |cx, args| document_child(cx, args, Child::Count)).attributes(PROPERTY),
         accessor("body", Some(|cx, args| find_tag(cx, args, "body")), Some(document_mutation)).attributes(PROPERTY),
         getter("textContent", |cx, args| {
             document_receiver(cx, args.this())?;
@@ -46,6 +52,13 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     let element = cx.object()?;
     cx.install(element, &[
         constant(Symbol::ToStringTag, "Element"),
+        getter("parentElement", |cx, args| parent(cx, args, false)).attributes(PROPERTY),
+        getter("parentNode", |cx, args| parent(cx, args, true)).attributes(PROPERTY),
+        getter("firstElementChild", |cx, args| element_child(cx, args, Child::First)).attributes(PROPERTY),
+        getter("lastElementChild", |cx, args| element_child(cx, args, Child::Last)).attributes(PROPERTY),
+        getter("childElementCount", |cx, args| element_child(cx, args, Child::Count)).attributes(PROPERTY),
+        getter("previousElementSibling", |cx, args| sibling(cx, args, Child::Before)).attributes(PROPERTY),
+        getter("nextElementSibling", |cx, args| sibling(cx, args, Child::After)).attributes(PROPERTY),
         getter("tagName", |cx, args| read_element(cx, args.this(), |e| cx.string(&e.tag.to_ascii_uppercase()))).attributes(PROPERTY),
         accessor("id", Some(|cx, args| reflected(cx, args, "id")),
             Some(|cx, args| set_reflected(cx, args, "id"))).attributes(PROPERTY),
@@ -125,6 +138,63 @@ fn wrap(cx: &Context, document: Gc<Document>, number: Option<usize>) -> JsResult
 fn find_tag(cx: &Context, args: Args<'_>, tag: &str) -> JsResult<Value> {
     let document = document_receiver(cx, args.this())?;
     wrap(cx, document, find(cx, document, |element| element.tag == tag)?)
+}
+
+fn parent_number(cx: &Context, element: &Element) -> JsResult<usize> {
+    let number = element.number.get();
+    node(&index(element.document.get()), number).parent()
+        .filter(|&parent| parent < number)
+        .ok_or_else(|| cx.range_error("Invalid DOM parent"))
+}
+
+fn parent(cx: &Context, args: Args<'_>, include_document: bool) -> JsResult<Value> {
+    if args.this().downcast::<Document>().is_some() { return Ok(Value::null()); }
+    let element = element_receiver(cx, args.this())?;
+    let document = element.document.get();
+    match parent_number(cx, &element)? {
+        0 if include_document => Ok(document.into()),
+        0 => Ok(Value::null()),
+        number => wrap(cx, document, Some(number)),
+    }
+}
+
+enum Child { First, Last, Count, Before(usize), After(usize) }
+
+fn document_child(cx: &Context, args: Args<'_>, query: Child) -> JsResult<Value> {
+    child(cx, document_receiver(cx, args.this())?, 0, query)
+}
+
+fn element_child(cx: &Context, args: Args<'_>, query: Child) -> JsResult<Value> {
+    let element = element_receiver(cx, args.this())?;
+    child(cx, element.document.get(), element.number.get(), query)
+}
+
+fn sibling(cx: &Context, args: Args<'_>, query: fn(usize) -> Child) -> JsResult<Value> {
+    let element = element_receiver(cx, args.this())?;
+    child(cx, element.document.get(), parent_number(cx, &element)?, query(element.number.get()))
+}
+
+fn child(cx: &Context, document: Gc<Document>, parent: usize, query: Child) -> JsResult<Value> {
+    let index = index(document);
+    let invalid = |_| cx.range_error("Invalid DOM child");
+    let mut count = 0usize;
+    let mut found = None;
+    for entry in index.children(parent).map_err(invalid)? {
+        cx.poll()?;
+        let (number, node) = entry.map_err(invalid)?;
+        if !matches!(&*node.data(), Data::Element(_)) { continue; }
+        match query {
+            Child::Count => count += 1,
+            Child::First => return wrap(cx, document, Some(number)),
+            Child::Last => found = Some(number),
+            Child::Before(target) if number >= target => break,
+            Child::Before(_) => found = Some(number),
+            Child::After(target) if number > target => return wrap(cx, document, Some(number)),
+            Child::After(_) => {}
+        }
+    }
+    if matches!(query, Child::Count) { return Ok(Value::number(count as f64)); }
+    wrap(cx, document, found)
 }
 
 fn argument(cx: &Context, args: Args<'_>) -> JsResult<Value> {
@@ -226,22 +296,7 @@ fn text_content(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 
 fn title(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let document = document_receiver(cx, args.this())?;
-    let Some(number) = find(cx, document, |e| e.tag == "title")? else { return cx.string(""); };
-    let index = index(document);
-    let mut title = String::new();
-    let mut space = false;
-    for i in number + 1..node(&index, number).end() {
-        cx.poll()?;
-        let child = node(&index, i);
-        if child.parent() != Some(number) { continue; }
-        if let Data::Text(value) = &*child.data() {
-            for ch in value.chars() {
-                cx.poll()?;
-                if ch.is_ascii_whitespace() { space = !title.is_empty(); continue; }
-                if space { title.push(' '); space = false; }
-                title.push(ch);
-            }
-        }
-    }
+    cx.poll()?;
+    let title = index(document).title().map_err(|_| cx.range_error("Document title limit"))?;
     cx.string(&title)
 }
