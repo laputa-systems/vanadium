@@ -17,8 +17,9 @@ mod values;
 pub use border::Border;
 use border::{Component, Ink, Specified};
 use selector::{Selector, charge};
-pub use values::{Color, Length};
-use values::{LengthKind, length};
+#[doc(inline)]
+pub use values::{Color, Length, Viewport};
+use values::{LengthKind, SpecifiedLength, length};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, Index, Result, Tree};
 
@@ -92,16 +93,16 @@ enum Property {
     BackgroundClip(BackgroundClip),
     Foreground(Ink),
     Border(usize, Component),
-    Width(Length),
-    Height(Length),
-    MinWidth(Length),
-    MinHeight(Length),
-    MaxWidth(Option<Length>),
-    MaxHeight(Option<Length>),
+    Width(SpecifiedLength),
+    Height(SpecifiedLength),
+    MinWidth(SpecifiedLength),
+    MinHeight(SpecifiedLength),
+    MaxWidth(Option<SpecifiedLength>),
+    MaxHeight(Option<SpecifiedLength>),
     HorizontalLtr,
-    Margin(usize, Length),
+    Margin(usize, SpecifiedLength),
     MarginTrim(MarginTrim),
-    Padding(usize, Length),
+    Padding(usize, SpecifiedLength),
     Display(bool),
     BorderBox(bool),
 }
@@ -144,7 +145,7 @@ fn four_sides<T: Copy>(value: &str, parse: impl Fn(&str) -> Result<T>) -> Result
     Ok([top, right, bottom, left])
 }
 
-fn maximum(value: &str) -> Result<Option<Length>> {
+fn maximum(value: &str) -> Result<Option<SpecifiedLength>> {
     if value == "none" { return Ok(None); }
     length(value, LengthKind::Maximum).map(Some)
 }
@@ -267,6 +268,7 @@ enum Source {
 type Rank = (bool, Source);
 
 struct Cascade {
+    viewport: Viewport,
     style: Style,
     foreground: Ink,
     background: Ink,
@@ -275,10 +277,10 @@ struct Cascade {
 }
 
 impl Cascade {
-    fn user_agent(element: &Element) -> Self {
+    fn user_agent(element: &Element, viewport: Viewport) -> Self {
         let margin = match element.tag.as_str() {
             "body" => [Length::Px(8.); 4],
-            "p" => [Length::Px(16.), Length::Px(0.), Length::Px(16.), Length::Px(0.)],
+            "p" => [values::DEFAULT_FONT_SIZE, 0., values::DEFAULT_FONT_SIZE, 0.].map(Length::Px),
             _ => [Length::Px(0.); 4],
         };
         let style = Style {
@@ -300,6 +302,7 @@ impl Cascade {
             border_box: false,
         };
         Self {
+            viewport,
             style,
             foreground: Ink::Current,
             background: Ink::Literal(Color::default()),
@@ -313,12 +316,13 @@ impl Cascade {
         Style {
             color,
             background: self.background.resolve(color),
-            border: self.borders.map(|b| b.compute(color)),
+            border: self.borders.map(|b| b.compute(color, self.viewport)),
             ..self.style
         }
     }
 
     fn apply(&mut self, declarations: &[Declaration], source: Source) {
+        let size = |length: SpecifiedLength| length.compute(self.viewport, LengthKind::Size);
         for declaration in declarations {
             let rank = (declaration.important, source);
             let mut wins = |slot: usize| {
@@ -328,20 +332,24 @@ impl Cascade {
             };
             match declaration.property {
                 Property::Background(value) if wins(0) => self.background = value,
-                Property::Width(value) if wins(1) => self.style.width = value,
-                Property::Height(value) if wins(2) => self.style.height = value,
+                Property::Width(value) if wins(1) => self.style.width = size(value),
+                Property::Height(value) if wins(2) => self.style.height = size(value),
                 Property::Display(value) if wins(3) => self.style.visible = value,
                 Property::BorderBox(value) if wins(4) => self.style.border_box = value,
-                Property::Margin(i, value) if wins(5 + i) => self.style.margin[i] = value,
-                Property::Padding(i, value) if wins(9 + i) => self.style.padding[i] = value,
+                Property::Margin(i, value) if wins(5 + i) => {
+                    self.style.margin[i] = value.compute(self.viewport, LengthKind::Margin);
+                }
+                Property::Padding(i, value) if wins(9 + i) => {
+                    self.style.padding[i] = value.compute(self.viewport, LengthKind::Padding);
+                }
                 Property::Foreground(value) if wins(13) => self.foreground = value,
                 Property::Border(i, Component::Width(w)) if wins(14 + i) => self.borders[i].width = w,
                 Property::Border(i, Component::Solid(s)) if wins(18 + i) => self.borders[i].solid = s,
                 Property::Border(i, Component::Color(c)) if wins(22 + i) => self.borders[i].color = c,
-                Property::MinWidth(value) if wins(26) => self.style.min_width = value,
-                Property::MinHeight(value) if wins(27) => self.style.min_height = value,
-                Property::MaxWidth(value) if wins(28) => self.style.max_width = value,
-                Property::MaxHeight(value) if wins(29) => self.style.max_height = value,
+                Property::MinWidth(value) if wins(26) => self.style.min_width = size(value),
+                Property::MinHeight(value) if wins(27) => self.style.min_height = size(value),
+                Property::MaxWidth(value) if wins(28) => self.style.max_width = value.map(size),
+                Property::MaxHeight(value) if wins(29) => self.style.max_height = value.map(size),
                 Property::MarginTrim(value) if wins(30) => self.style.margin_trim = value,
                 Property::BackgroundClip(value) if wins(31) => self.style.background_clip = value,
                 _ => {}
@@ -448,19 +456,21 @@ impl Styles {
         declarations(&syntax::uncomment(text)?)
     }
 
-    /// Resolve the element at a document index with the parent's computed foreground color.
+    /// Resolve an element for the current viewport and its parent's computed foreground color.
     /// The root uses the default canvas text color. Non-elements produce no style.
     ///
     /// # Errors
     /// Rejects unsupported styles, invalid indices and excessive matching work.
-    pub fn resolve(&mut self, tree: &Tree<'_>, i: usize, inherited: Option<Color>) -> Result<Option<Style>> {
+    pub fn resolve(
+        &mut self, tree: &Tree<'_>, i: usize, inherited: Option<Color>, viewport: Viewport,
+    ) -> Result<Option<Style>> {
         let data = tree.node(i)?.data();
         let Data::Element(element) = &*data else { return Ok(None) };
         if ["dir", "align", "bgcolor", "background", "text", "popover", "inert", "leftmargin", "topmargin",
             "marginwidth", "marginheight"].iter().any(|name| element.attr(name).is_some()) {
             return Err(Unsupported("HTML presentation attribute"));
         }
-        let mut cascade = Cascade::user_agent(element);
+        let mut cascade = Cascade::user_agent(element, viewport);
         for rule in self.rules.as_slice() {
             let mut best = None;
             for selector in rule.selectors.as_slice() {
@@ -481,13 +491,16 @@ impl Styles {
 }
 
 #[cfg(test)]
+const TEST_VIEWPORT: Viewport = Viewport { width: 800, height: 600 };
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn background_resets_clip_and_color_at_independent_cascade_ranks() -> Result<()> {
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         let sheet = Source::Sheet([0, 1, 0]);
         cascade.apply(declarations("background:rgb(1, 2, 3) content-box")?.as_slice(), sheet);
         assert_eq!(cascade.compute(None).background, Color([1, 2, 3, 255]));
@@ -526,7 +539,7 @@ mod tests {
     #[test]
     fn logical_edges_compete_with_physical_declarations_per_side() -> Result<()> {
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         cascade.apply(declarations("margin:1px;margin-block:-4px 7px!important;
             margin-inline-start:3px;padding-inline:8px 5px!important;padding-block:4px;
             margin-trim:block-end!important")?.as_slice(), Source::Sheet([0, 1, 0]));
@@ -562,7 +575,7 @@ mod tests {
     #[test]
     fn horizontal_logical_sizes_share_the_physical_cascade_slots() -> Result<()> {
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         assert_eq!((cascade.style.min_width, cascade.style.min_height), (Length::Auto, Length::Auto));
         assert_eq!((cascade.style.max_width, cascade.style.max_height), (None, None));
         cascade.apply(declarations("width:40px;min-height:30px!important;max-inline-size:25%;
@@ -604,7 +617,7 @@ mod tests {
             height: calc(25px + 50%);
         }")?;
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
         let used = |value: Length| value.resolve(Some(200.0));
         assert_eq!(cascade.style.margin.map(used), [Some(-20.0), None, Some(24.0), Some(24.0)]);
@@ -623,7 +636,7 @@ mod tests {
     #[test]
     fn dimensions_and_edges_enforce_their_own_length_rules() -> Result<()> {
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         let valid = declarations("width:auto;height:25%;margin:-2px auto;margin-left:-5%;padding:1px 2%;padding-top:0")?;
         cascade.apply(valid.as_slice(), Source::Inline);
         assert_eq!(cascade.style.width, Length::Auto);
@@ -639,7 +652,7 @@ mod tests {
     #[test]
     fn cascade_ranks_importance_before_source_and_specificity() -> Result<()> {
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         let high = Source::Sheet([1, 0, 0]);
         let low = Source::Sheet([0, 2, 0]);
         cascade.apply(declarations("width:1px")?.as_slice(), high);
@@ -658,6 +671,34 @@ mod tests {
 #[cfg(test)]
 mod frame_tests {
     use super::*;
+
+    #[test]
+    fn one_sheet_reflows_sizes_edges_and_borders_without_reparsing() -> Result<()> {
+        let mut styles = Styles::default();
+        styles.add(b"div {inline-size:calc(50% - 2VW); min-width:1rem; max-block-size:10dvb;
+            padding:1vmin 1vmax; margin-left:calc(1vi - 5px); border:solid calc(1svh - 3px)}")?;
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        for (viewport, width, height, padding, margin, border) in [
+            (TEST_VIEWPORT, 84., 60., [6., 8., 6., 8.], 3., 3.),
+            (Viewport { width: 300, height: 900 }, 94., 90., [3., 9., 3., 9.], -2., 6.),
+            (Viewport { width: 400, height: 200 }, 92., 20., [2., 4., 2., 4.], -1., 0.),
+        ] {
+            styles.begin_layout();
+            let mut cascade = Cascade::user_agent(&element, viewport);
+            cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
+            let style = cascade.compute(None);
+            assert_eq!(style.width.resolve(Some(200.)), Some(width));
+            assert_eq!(style.min_width, Length::Px(16.));
+            assert_eq!(style.max_height, Some(Length::Px(height)));
+            assert_eq!(style.padding, padding.map(Length::Px));
+            assert_eq!(style.margin[3], Length::Px(margin));
+            assert_eq!(style.border.map(|b| b.width), [border; 4]);
+        }
+        for css in ["font-size:2em", "height:1lh", "border:solid 1ch", "border-width:calc(1vw + 0%)"] {
+            assert!(matches!(declarations(css), Err(Unsupported(_))), "{css}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn layouts_renew_only_their_inline_and_matching_allowance() -> Result<()> {
@@ -698,7 +739,7 @@ mod frame_tests {
     fn scripts_default_to_hidden_like_metadata() -> Result<()> {
         for tag in ["head", "style", "link", "meta", "title", "script", "div"] {
             let element = Element { tag: tag.into(), attributes: Buf::new() };
-            let mut cascade = Cascade::user_agent(&element);
+            let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
             assert_eq!(cascade.style.visible, tag == "div", "{tag}");
             cascade.apply(declarations("display:block")?.as_slice(), Source::Inline);
             assert!(cascade.style.visible);

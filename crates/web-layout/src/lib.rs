@@ -13,7 +13,7 @@
 //! ```
 
 use std::cell::Cell;
-use web_css::{BackgroundClip, Border, Color, Length, MarginTrim, Style, Styles};
+use web_css::{BackgroundClip, Border, Color, Length, MarginTrim, Style, Styles, Viewport};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Result, Tree};
 
@@ -306,6 +306,7 @@ fn rebuild(
 ) -> Result<Layout> {
     let mut lines = Lines::new(font);
     styles.begin_layout();
+    let viewport = Viewport { width, height };
     let mut blocks: Buf<Cell<Option<Block>>> = Buf::new();
     let mut canvas = Color::default();
     let mut root = 0;
@@ -324,7 +325,7 @@ fn rebuild(
         } else {
             blocks.as_slice().get(parent).ok_or(Limit)?.get()
         };
-        let style = styles.resolve(tree, i, parent_block.map(|p| p.color))?;
+        let style = styles.resolve(tree, i, parent_block.map(|p| p.color), viewport)?;
         let container = if parent == 0 {
             Some((0., f64::from(width), Some(f64::from(height))))
         } else {
