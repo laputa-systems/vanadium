@@ -1,5 +1,7 @@
 use crate::{Error, MAX_BOX_COORDINATE};
 
+fn bounded(value: f64) -> bool { (-MAX_BOX_COORDINATE..=MAX_BOX_COORDINATE).contains(&value) }
+
 /// A move or a change to the primary mouse button. Press and release
 /// carry the browser's click count, including zero when unspecified.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,8 +41,7 @@ impl MouseInput {
     /// Returns [`Error::InvalidMouseInput`] for non-finite coordinates or
     /// absolute values greater than [`MAX_BOX_COORDINATE`].
     pub fn new(x: f64, y: f64, action: MouseAction) -> Result<Self, Error> {
-        let range = -MAX_BOX_COORDINATE..=MAX_BOX_COORDINATE;
-        if !range.contains(&x) || !range.contains(&y) { return Err(Error::InvalidMouseInput); }
+        if !bounded(x) || !bounded(y) { return Err(Error::InvalidMouseInput); }
         Ok(Self { x, y, action })
     }
 
@@ -52,4 +53,51 @@ impl MouseInput {
 
     /// The move or button transition supplied by the browser.
     pub fn action(self) -> MouseAction { self.action }
+}
+
+/// A wheel action in CSS pixels, independent of mouse button transitions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelInput {
+    x: f64,
+    y: f64,
+    delta_x: f64,
+    delta_y: f64,
+}
+
+// Construction excludes NaN from every component.
+impl Eq for WheelInput {}
+
+impl WheelInput {
+    /// Preserve viewport coordinates and signed pixel deltas without rounding.
+    ///
+    /// ```
+    /// use std::num::NonZeroU64;
+    /// use web_protocol::{FromPage, ToPage, WheelInput};
+    /// let id = NonZeroU64::MIN;
+    /// let input = WheelInput::new(5.25, -0.5, -3.75, 20.5)?;
+    /// let request = ToPage::Wheel { id, width: 800, height: 600, input };
+    /// assert_eq!(ToPage::decode(&request.encode()?)?, request);
+    /// FromPage::WheelProcessed { id }.validate_reply(&request)?;
+    /// # Ok::<(), web_protocol::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidWheelInput`] for non-finite coordinates or
+    /// deltas, or magnitudes greater than [`MAX_BOX_COORDINATE`].
+    pub fn new(x: f64, y: f64, delta_x: f64, delta_y: f64) -> Result<Self, Error> {
+        if ![x, y, delta_x, delta_y].into_iter().all(bounded) { return Err(Error::InvalidWheelInput); }
+        Ok(Self { x, y, delta_x, delta_y })
+    }
+
+    /// Horizontal position relative to the left edge of the viewport.
+    pub fn x(self) -> f64 { self.x }
+
+    /// Vertical position relative to the top edge of the viewport.
+    pub fn y(self) -> f64 { self.y }
+
+    /// Horizontal scroll delta, positive to the right.
+    pub fn delta_x(self) -> f64 { self.delta_x }
+
+    /// Vertical scroll delta, positive downwards.
+    pub fn delta_y(self) -> f64 { self.delta_y }
 }

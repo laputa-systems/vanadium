@@ -17,6 +17,8 @@
 //! Boxes requests carry two u32 dimensions and replies a u32 byte count.
 //! Mouse carries two u32 dimensions, little-endian binary64 x and y, an
 //! action byte and a click count byte. MouseProcessed has no payload.
+//! Wheel carries two u32 viewport dimensions and four little-endian binary64
+//! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
 //! TakeRequest, Idle and Completed have no payload. Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
@@ -38,7 +40,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     MAX_RESOURCE_PACKET,
-    MouseAction, MouseInput, Primitive, RequestState, ToPage, ViewportMetrics,
+    MouseAction, MouseInput, Primitive, RequestState, ToPage, ViewportMetrics, WheelInput,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -81,6 +83,7 @@ const SET_IDENTITY: u8 = 29;
 const COOKIE_VALUE: u8 = 30;
 const COOKIE_WRITTEN: u8 = 31;
 const COOKIE_FAILED: u8 = 32;
+const WHEEL: u8 = 33;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -110,6 +113,7 @@ const GARBAGE_COLLECTED: u8 = 25;
 const IDENTITY_SET: u8 = 26;
 const READ_COOKIE: u8 = 27;
 const WRITE_COOKIE: u8 = 28;
+const WHEEL_PROCESSED: u8 = 29;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -369,6 +373,15 @@ impl ToPage {
                 out.extend_from_slice(&input.action().bytes());
                 out
             }
+            Self::Wheel { id, width, height, input } => {
+                let mut out = header(Direction::To, WHEEL, *id, 8 + 4 * 8);
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
+                for value in [input.x(), input.y(), input.delta_x(), input.delta_y()] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out
+            }
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
             Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
@@ -476,6 +489,15 @@ impl ToPage {
                     MouseAction::decode(reader.read()?)?,
                 )?,
             },
+            WHEEL => Self::Wheel {
+                id, width: reader.number()?, height: reader.number()?,
+                input: WheelInput::new(
+                    f64::from_le_bytes(reader.read()?),
+                    f64::from_le_bytes(reader.read()?),
+                    f64::from_le_bytes(reader.read()?),
+                    f64::from_le_bytes(reader.read()?),
+                )?,
+            },
             STOP => Self::Stop { id },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             GET_SNAPSHOT => Self::Snapshot { id },
@@ -541,6 +563,7 @@ impl FromPage {
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
             Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
+            Self::WheelProcessed { id } => header(Direction::From, WHEEL_PROCESSED, id, 0),
             Self::MouseProcessed { id } => header(Direction::From, MOUSE_PROCESSED, id, 0),
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
@@ -608,6 +631,7 @@ impl FromPage {
             STOPPED => Self::Stopped { id },
             SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
             BOXES => Self::Boxes { id, bytes: reader.number()? },
+            WHEEL_PROCESSED => Self::WheelProcessed { id },
             MOUSE_PROCESSED => Self::MouseProcessed { id },
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },
