@@ -1,4 +1,5 @@
-use web_dom::Error::Unsupported;
+mod calc;
+
 use web_dom::Result;
 
 /// sRGB components and straight alpha.
@@ -12,6 +13,8 @@ pub enum Length {
     Auto,
     Px(f64),
     Percent(f64),
+    /// A percentage term, even a cancelled one, requires a definite basis.
+    Calc { px: f64, percent: f64, nonnegative: bool },
 }
 
 impl Length {
@@ -21,6 +24,10 @@ impl Length {
             Self::Auto => None,
             Self::Px(n) => Some(n),
             Self::Percent(n) => basis.map(|base| base * n / 100.),
+            Self::Calc { px, percent, nonnegative } => {
+                let value = px + basis? * percent / 100.;
+                Some(if nonnegative { value.max(0.) } else { value })
+            }
         }
     }
 }
@@ -33,20 +40,8 @@ pub(super) enum LengthKind {
 }
 
 pub(super) fn length(text: &str, kind: LengthKind) -> Result<Length> {
-    let error = Unsupported("CSS length");
     if text == "auto" && matches!(kind, LengthKind::Size | LengthKind::Margin) {
         return Ok(Length::Auto);
     }
-    let number = text.strip_suffix("px").or_else(|| text.strip_suffix('%')).unwrap_or(text);
-    let n = number.parse::<f64>().map_err(|_| error)?;
-    if !n.is_finite() || n.abs() > 1_000_000. || (n < 0. && !matches!(kind, LengthKind::Margin)) || number.ends_with('.') {
-        return Err(error);
-    }
-    if text.ends_with('%') {
-        Ok(Length::Percent(n))
-    } else if text.ends_with("px") || n == 0. {
-        Ok(Length::Px(n))
-    } else {
-        Err(error)
-    }
+    calc::parse(text, kind)
 }

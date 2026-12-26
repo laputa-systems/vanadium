@@ -69,6 +69,18 @@ fn uncomment(mut input: &str) -> Result<String> {
     Ok(out)
 }
 
+fn edge_values(value: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    value.split(move |c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0 && c.is_ascii_whitespace()
+    }).filter(|part| !part.is_empty())
+}
+
 fn declarations(input: &str) -> Result<Buf<Declaration>> {
     let mut out = Buf::new();
     let lower = input.to_ascii_lowercase();
@@ -90,7 +102,7 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
                 let kind = if name == "margin" { LengthKind::Margin } else { LengthKind::Padding };
                 let mut sides = [Length::Auto; 4];
                 let mut count = 0;
-                for part in value.split_ascii_whitespace() {
+                for part in edge_values(value) {
                     if count == 4 { return Err(Unsupported("CSS edge shorthand")); }
                     sides[count] = length(part, kind)?;
                     count += 1;
@@ -252,6 +264,33 @@ impl Styles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calculated_edges_expand_and_compete_with_longhands() -> Result<()> {
+        let mut styles = Styles::default();
+        styles.add(b"div {
+            margin: calc(10% - 40px) auto CALC(1IN / 4) 2Q;
+            margin-left: calc(1pc + 2pt * 3);
+            padding: calc(10% - 40px) calc(10% + 40px);
+            padding-bottom: calc(30px - (10px * 4));
+            height: calc(25px + 50%);
+        }")?;
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element);
+        cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
+        let used = |value: Length| value.resolve(Some(200.0));
+        assert_eq!(cascade.style.margin.map(used), [Some(-20.0), None, Some(24.0), Some(24.0)]);
+        assert_eq!(cascade.style.padding.map(used), [Some(0.0), Some(60.0), Some(0.0), Some(60.0)]);
+        assert_eq!(cascade.style.height.resolve(None), None);
+        assert_eq!(cascade.style.height.resolve(Some(100.0)), Some(75.0));
+        for invalid in [
+            "padding:calc(1px + 2px) 0 0 0 0", "margin:calc(1px + 2px", "padding:calc(1px)2px",
+            "margin:calc(10px) auto)", "padding:calc(1px + 2px) -2px",
+        ] {
+            assert!(declarations(invalid).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn dimensions_and_edges_enforce_their_own_length_rules() -> Result<()> {
