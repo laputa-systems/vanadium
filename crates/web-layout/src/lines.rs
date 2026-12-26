@@ -1,4 +1,4 @@
-use super::{Block, Layout, LayoutBox, bounded};
+use super::{Block, Layout, LayoutBox, Rect, bounded};
 use web_css::Color;
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Result};
@@ -46,7 +46,7 @@ pub trait Font {
     }
 }
 
-/// A glyph origin in viewport CSS pixels, with the element's foreground.
+/// A glyph origin in document CSS pixels, with the element's foreground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PositionedGlyph {
     pub id: u32,
@@ -63,12 +63,10 @@ pub(super) struct Paragraph {
 }
 
 impl Paragraph {
-    pub fn place(&self, block: &Block, viewport: (u32, u32), output: &mut Layout) -> Result<()> {
+    pub fn place(&self, block: &Block, output: &mut Layout) -> Result<()> {
         let x = block.content_x;
         let y = block.rect.y + block.top;
-        if x + self.width > f64::from(viewport.0) || y + self.height > f64::from(viewport.1) {
-            return Err(Unsupported("viewport scrollbars"));
-        }
+        output.extent.include(Rect { x, y, width: self.width, height: self.height })?;
         for &glyph in self.glyphs.as_slice() {
             output.glyphs.push(PositionedGlyph { x: bounded(x + glyph.x)?, y: bounded(y + glyph.y)?, ..glyph });
         }
@@ -175,7 +173,7 @@ impl<'a> Lines<'a> {
         Ok(())
     }
 
-    pub fn format(&mut self, mut content: Content, width: f64) -> Result<Option<usize>> {
+    pub fn format(&mut self, mut content: Content, width: f64, poll: &mut dyn FnMut() -> Result<()>) -> Result<Option<usize>> {
         content.finish_word()?;
         let marks = content.marks.as_slice();
         let mut paragraph = Paragraph { height: 0., width: 0., glyphs: Buf::new(), fragments: Fragments::new() };
@@ -187,7 +185,10 @@ impl<'a> Lines<'a> {
             return Ok(Some(index));
         }
         let font = self.font.as_deref_mut().ok_or(Unsupported("text layout"))?;
-        let Metrics { baseline, line_height, space_advance } = font.metrics()?;
+        poll()?;
+        let metrics = font.metrics();
+        poll()?;
+        let Metrics { baseline, line_height, space_advance } = metrics?;
         if bounded(line_height)? <= 0. || bounded(space_advance)? <= 0.
             || !(0.0..=line_height).contains(&baseline) {
             return Err(Limit);
@@ -210,7 +211,10 @@ impl<'a> Lines<'a> {
             if !word.bytes().all(|b| b.is_ascii_graphic()) {
                 return Err(Unsupported("non-Roman text"));
             }
-            let (run, clusters) = font.shape_with_clusters(word)?;
+            poll()?;
+            let shaped = font.shape_with_clusters(word);
+            poll()?;
+            let (run, clusters) = shaped?;
             if run.is_empty() { return Err(Unsupported("empty glyph run")); }
             self.glyphs = self.glyphs.checked_sub(run.len()).ok_or(Limit)?;
             let mut measured = pen;
@@ -279,7 +283,7 @@ mod tests {
         fn plain(&mut self, text: &str, width: f64) -> Result<Option<usize>> {
             let mut content = Content::new();
             self.append(&mut content, text, BLACK)?;
-            self.format(content, width)
+            self.format(content, width, &mut || Ok(()))
         }
     }
 
@@ -308,7 +312,7 @@ mod tests {
         let mut content = Content::new();
         lines.append(&mut content, "  f", color)?;
         lines.append(&mut content, "i\t\r\n a  bbb \n", color)?;
-        assert_eq!(lines.format(content, 14.)?, Some(0));
+        assert_eq!(lines.format(content, 14., &mut || Ok(()))?, Some(0));
         let paragraph = &lines.paragraphs.as_slice()[0];
         assert_eq!((paragraph.width, paragraph.height), (15.75, 34.));
         let expected = [(-0.25, 13.), (8.5, 13.), (-0.25, 30.), (5., 30.), (10.25, 30.)]
@@ -344,7 +348,7 @@ mod tests {
         let mut content = Content::new();
         lines.append(&mut content, "a", BLACK)?;
         lines.append(&mut content, "bc", BLACK)?;
-        assert_eq!(lines.format(content, 20.), Err(Unsupported("missing glyph clusters")));
+        assert_eq!(lines.format(content, 20., &mut || Ok(())), Err(Unsupported("missing glyph clusters")));
         Ok(())
     }
 
@@ -368,7 +372,7 @@ mod tests {
         let mut lines = Lines::new(Some(&mut face));
         let mut content = Content::new();
         for node in ["  C ", " D  ", "  E"] { lines.append(&mut content, node, BLACK)?; }
-        lines.format(content, 100.)?;
+        lines.format(content, 100., &mut || Ok(()))?;
         lines.plain("C D E", 100.)?;
         let [split, flat] = lines.paragraphs.as_slice() else { panic!("two paragraphs"); };
         assert_eq!(split.glyphs.as_slice()[1].x, 14.28125);
@@ -386,7 +390,7 @@ mod tests {
         for parts in [["a b", "", ""], ["a ", " ", " b"], ["a", " ", "b"]] {
             let mut content = Content::new();
             for part in parts { lines.append(&mut content, part, BLACK)?; }
-            lines.format(content, 2.53125)?;
+            lines.format(content, 2.53125, &mut || Ok(()))?;
         }
         let [flat, joined, separate] = lines.paragraphs.as_slice() else { panic!("three paragraphs"); };
         assert!((flat.glyphs.as_slice()[1].x - 1.502).abs() < 1e-12);
@@ -413,7 +417,7 @@ mod tests {
         lines.append(&mut text, "a bb", BLACK)?;
         assert_eq!(lines.append(&mut text, "  ", BLACK), Err(Limit));
         lines.glyphs = 3;
-        lines.format(text, 0.)?;
+        lines.format(text, 0., &mut || Ok(()))?;
         assert_eq!(lines.plain("a", 1.), Err(Limit));
         Ok(())
     }
