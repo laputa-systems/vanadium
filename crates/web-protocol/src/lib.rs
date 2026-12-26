@@ -99,6 +99,8 @@ pub const MAX_SCRIPT: usize = 1 << 20;
 pub const MAX_STRING: usize = 8 << 20;
 /// Maximum selector attachment bytes. The page enforces its UTF-8 parser limit.
 pub const MAX_SELECTOR: usize = 128 << 10;
+/// Largest listener count representable as a signed DevTools integer.
+pub const MAX_LISTENERS: u32 = i32::MAX as u32;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
 /// Largest packet, including its header and excluding sealed attachments.
@@ -120,6 +122,7 @@ pub enum Error {
     UnknownDestination(u8),
     InvalidReference,
     InvalidStatus,
+    InvalidCounters,
     InvalidUtf8,
     InvalidPath,
     InvalidNode,
@@ -148,6 +151,7 @@ impl fmt::Display for Error {
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidStatus => "invalid response status",
+            Self::InvalidCounters => "invalid document counters",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
@@ -281,8 +285,10 @@ pub enum ToPage {
     FetchFailed { id: NonZeroU64, serial: NonZeroU32, reason: FetchFailure },
     /// Take one queued GET. Expect [FromPage::Request] or [FromPage::Idle].
     TakeRequest { id: NonZeroU64 },
-    /// Complete a page-local request with status 200 through 599 and one
-    /// sealed UTF-8 attachment, including when the response body is empty.
+    /// Read the document node and listener counts without running script.
+    Counters { id: NonZeroU64 },
+    /// Complete a page-local request with HTTP status 200 through 599.
+    /// Supply one sealed UTF-8 attachment even when the response body is empty.
     Response { id: NonZeroU64, serial: NonZeroU64, status: u16, bytes: u32 },
     /// Complete a page-local request without an HTTP response or attachment.
     NetworkError { id: NonZeroU64, serial: NonZeroU64 },
@@ -329,6 +335,8 @@ pub enum FromPage {
     Idle { id: NonZeroU64 },
     /// Acknowledge [ToPage::Response] or [ToPage::NetworkError].
     Completed { id: NonZeroU64 },
+    /// Document nodes, including whitespace, and their live event registrations.
+    Counters { id: NonZeroU64, nodes: u32, listeners: u32 },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -362,7 +370,8 @@ impl ToPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
-            | Self::Mouse { id, .. } | Self::TakeRequest { id } | Self::Response { id, .. } | Self::NetworkError { id, .. }
+            | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
+            | Self::Response { id, .. } | Self::NetworkError { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -400,7 +409,8 @@ impl ToPage {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
             }
-            Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. } => Ok(None),
+            Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
+            | Self::Counters { .. } => Ok(None),
             Self::Response { status, bytes, .. } => {
                 if !(200..=599).contains(status) { return Err(Error::InvalidStatus); }
                 attachment(*bytes, MAX_RESOURCE)
@@ -433,7 +443,7 @@ impl FromPage {
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
-            | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id }
+            | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
         }
     }
@@ -441,7 +451,7 @@ impl FromPage {
     /// Validate the page message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid attachment lengths, node numbers, frame dimensions and references.
+    /// Rejects invalid attachment lengths, counters, node numbers, frame dimensions and references.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
@@ -466,6 +476,12 @@ impl FromPage {
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. } => Ok(None),
+            Self::Counters { nodes, listeners, .. } => {
+                if !(1..=MAX_NODES as u32).contains(nodes) || *listeners > MAX_LISTENERS {
+                    return Err(Error::InvalidCounters);
+                }
+                Ok(None)
+            }
             Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
@@ -512,6 +528,7 @@ impl FromPage {
             | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })
             | (ToPage::Boxes { .. }, Self::Boxes { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
+            | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
             | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })

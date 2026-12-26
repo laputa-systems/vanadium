@@ -33,6 +33,7 @@ fn version_one_browser_packets() {
     let serial = NonZeroU64::new(0x1817_1615_1413_1211).unwrap();
     for (request, packet, size) in [
         (ToPage::TakeRequest { id }, &b"VP\x01\x01\x10\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Response { id, serial, status: 404, bytes: 258 },
             &b"VP\x01\x01\x11\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18\x94\x01\x02\x01\0\0"[..],
             Some(258)),
@@ -77,6 +78,7 @@ fn version_one_page_packets() {
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::Completed { id }, &[18][..], None),
+        (FromPage::Counters { id, nodes: 258, listeners: 0x0403_0201 }, &[19, 2, 1, 0, 0, 1, 2, 3, 4][..], None),
         (FromPage::Loaded { id, bytes: 0x10_20 }, &[1u8, 0x20, 0x10, 0, 0][..], Some(0x10_20)),
         (FromPage::Frame { id, width: 512, height: 3 }, &[2, 0, 2, 0, 0, 3, 0, 0, 0][..], Some(6144)),
         (FromPage::Failed { id, reason: Failure::Unsupported }, &[3, 1][..], None),
@@ -128,11 +130,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=18).contains(&tag) {
+        if !(1..=19).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=18).contains(&tag) {
+        if !(1..=19).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -349,6 +351,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::TakeRequest { id },
         ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
         ToPage::NetworkError { id, serial: ID },
+        ToPage::Counters { id },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -366,6 +369,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Request { id, serial: ID, reference: "x".into() }, 13),
         (FromPage::Idle { id }, 13),
         (FromPage::Completed { id }, 14),
+        (FromPage::Counters { id, nodes: 1, listeners: 0 }, 16),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -398,6 +402,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::MouseProcessed { id },
                   FromPage::Request { id, serial: ID, reference: "x".into() },
                   FromPage::Idle { id }, FromPage::Completed { id },
+                  FromPage::Counters { id, nodes: 1, listeners: 0 },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -599,6 +604,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::TakeRequest { id },
         ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
         ToPage::NetworkError { id, serial: ID },
+        ToPage::Counters { id },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -956,6 +962,26 @@ fn response_validates_status_and_exact_sealed_utf8_bytes() {
             assert_eq!(FromPage::Completed { id: ID }.validate_reply(&message), expected);
             assert_eq!(message.encode(), expected.map(|_| packet.clone()));
             assert_eq!(ToPage::decode(&packet), expected.map(|_| message));
+        }
+    }
+}
+
+#[test]
+fn counters_require_a_document_and_representable_counts() {
+    let id = ID;
+    let request = ToPage::Counters { id };
+    let mut packet = FromPage::Counters { id, nodes: 1, listeners: 0 }.encode().unwrap();
+    for nodes in [0, 1, MAX_NODES as u32, MAX_NODES as u32 + 1, u32::MAX] {
+        for listeners in [0, 1, MAX_LISTENERS, MAX_LISTENERS + 1, u32::MAX] {
+            let reply = FromPage::Counters { id, nodes, listeners };
+            packet[13..17].copy_from_slice(&nodes.to_le_bytes());
+            packet[17..21].copy_from_slice(&listeners.to_le_bytes());
+            let expected = if nodes == 0 || nodes > MAX_NODES as u32 || i32::try_from(listeners).is_err() {
+                Err(Error::InvalidCounters)
+            } else { Ok(()) };
+            assert_eq!(reply.validate_reply(&request), expected);
+            assert_eq!(reply.encode(), expected.map(|_| packet.clone()));
+            assert_eq!(FromPage::decode(&packet), expected.map(|_| reply));
         }
     }
 }

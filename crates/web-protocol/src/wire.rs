@@ -16,6 +16,7 @@
 //! TakeRequest, Idle and Completed have no payload. Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
+//! Counters requests have no payload. Replies carry u32 node and listener counts.
 //! Selected carries a u32 element index or zero for no match.
 
 use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, MouseAction, MouseInput, Primitive, ToPage};
@@ -46,6 +47,7 @@ const MOUSE: u8 = 15;
 const TAKE_REQUEST: u8 = 16;
 const RESPONSE: u8 = 17;
 const NETWORK_ERROR: u8 = 18;
+const GET_COUNTERS: u8 = 19;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -65,6 +67,7 @@ const MOUSE_PROCESSED: u8 = 15;
 const REQUEST: u8 = 16;
 const IDLE: u8 = 17;
 const COMPLETED: u8 = 18;
+const COUNTERS: u8 = 19;
 
 impl MouseAction {
     const MOVE: u8 = 1;
@@ -288,6 +291,7 @@ impl ToPage {
             Self::Preload { id, bytes } => word(Direction::To, PRELOAD, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
+            Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::TakeRequest { id } => header(Direction::To, TAKE_REQUEST, *id, 0),
             Self::Response { id, serial, status, bytes } => {
                 let mut out = header(Direction::To, RESPONSE, *id, 14);
@@ -348,6 +352,7 @@ impl ToPage {
             PRELOAD => Self::Preload { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },
+            GET_COUNTERS => Self::Counters { id },
             TAKE_REQUEST => Self::TakeRequest { id },
             RESPONSE => Self::Response {
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
@@ -392,6 +397,7 @@ impl FromPage {
             Self::Thrown { id, value } => value.reply(THROWN, id),
             Self::Serialized { id, bytes } => word(Direction::From, SERIALIZED, id, bytes),
             Self::Idle { id } => header(Direction::From, IDLE, id, 0),
+            Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
             Self::Request { id, serial, ref reference } => {
                 let mut out = header(Direction::From, REQUEST, id, 10 + reference.len());
@@ -437,6 +443,7 @@ impl FromPage {
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
             REQUEST => Self::Request { id, serial: reader.request_serial()?, reference: reader.text()? },
             IDLE => Self::Idle { id },
+            COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             COMPLETED => Self::Completed { id },
             FETCH => Self::Fetch {
                 id, serial: reader.serial()?, destination: Destination::from_code(reader.byte()?)?,

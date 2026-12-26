@@ -6,6 +6,20 @@ cell! { pub(crate) struct Listener {
     removed: bool, next: Option<Gc<Listener>>
 } }
 
+// Removed registrations may survive in an invocation snapshot. Only the
+// target's linked list represents the current listeners.
+pub(super) fn count(cx: &Context, target: &EventTarget) -> JsResult<usize> {
+    let mut count = 0;
+    let mut next = target.first.get();
+    while let Some(handle) = next {
+        cx.poll()?;
+        let listener = handle.borrow().expect("the target traces registered listeners");
+        next = listener.next.get();
+        count += 1;
+    }
+    Ok(count)
+}
+
 struct Registration {
     target: Lease<EventTarget>,
     name: Value,

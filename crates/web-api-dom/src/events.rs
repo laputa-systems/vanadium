@@ -97,6 +97,20 @@ pub(super) fn ready_state(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     cx.string(if document.complete.get() { "complete" } else { "loading" })
 }
 
+/// Count the live registrations on one node in its default world. Nodes
+/// without a wrapper have no registrations. This does not run page script.
+///
+/// # Errors
+/// Returns an engine stop or an error for an invalid cached wrapper.
+pub fn listener_count(cx: &Context, node: &web_dom::Node) -> JsResult<usize> {
+    cx.poll()?;
+    let wrapper = node.wrapper();
+    if wrapper.same_bits(Value::undefined()) { return Ok(0); }
+    let target = wrapper.downcast::<EventTarget>().and_then(Gc::borrow)
+        .ok_or_else(|| cx.type_error("Invalid event target wrapper"))?;
+    listeners::count(cx, &target)
+}
+
 /// Mark the current realm's document complete after parsing. The first
 /// transition delivers readystatechange. The page loop owns job checkpoints.
 ///
