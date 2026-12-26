@@ -2,6 +2,20 @@
 //!
 //! Pass decoded paths and raw document bytes to [`run`]. Keep resource resolution
 //! and output policies in [`Host`]. A failure invalidates the entire answer.
+//!
+//! ```
+//! # fn demo(host: &mut impl web_page::Host) -> Result<(), web_page::Error> {
+//! use web_page::{Document, Request, Viewport};
+//! let document = Document {
+//!     path: "/demo.html",
+//!     bytes: b"<!doctype html><div style='height:2px;background:blue'></div>",
+//!     request: Request::Pixels,
+//!     viewport: Viewport { width: 800, height: 600, scale: 1 },
+//! };
+//! web_page::run(document, host)?;
+//! # Ok(())
+//! # }
+//! ```
 
 use std::fmt;
 
@@ -59,15 +73,8 @@ pub enum Source<T> {
     HostScript(&'static str),
 }
 
-/// One layout box in CSS pixels. Coordinates may be negative, dimensions may not.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LayoutBox {
-    pub node: u64,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
+#[doc(inline)]
+pub use web_layout::LayoutBox;
 
 /// One complete result matching the original [`Request`].
 #[derive(Clone, Copy, Debug)]
@@ -132,10 +139,75 @@ pub trait Host {
     fn present(&mut self, answer: Answer<'_>) -> Result<(), Error>;
 }
 
-/// Evaluate one document, propagating any host failure.
+impl From<web_dom::Error> for Error {
+    fn from(error: web_dom::Error) -> Self {
+        match error {
+            web_dom::Error::Limit => Self::Failed("page resource limit"),
+            web_dom::Error::Unsupported(feature) => Self::Unsupported(feature),
+        }
+    }
+}
+
+fn sheets(tree: &web_dom::Tree<'_>, path: &str, host: &mut impl Host) -> Result<web_css::Styles, Error> {
+    use web_dom::Data;
+    let mut styles = web_css::Styles::default();
+    for i in 1..tree.count() {
+        let node = tree.node(i)?;
+        let data = node.data();
+        let Data::Element(element) = &*data else { continue };
+        if !matches!(element.tag.as_str(), "style" | "link") { continue; }
+        if element.attr("type").is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("text/css"))
+            || element.attr("media").is_some_and(|s| !matches!(s.trim_ascii(), "" | "all" | "screen"))
+            || ["disabled", "integrity", "crossorigin", "title", "charset"].iter().any(|k| element.attr(k).is_some()) {
+            return Err(Error::Unsupported("style sheet options"));
+        }
+        if element.tag == "link" {
+            if !element.attr("rel").is_some_and(|s| s.trim_ascii().eq_ignore_ascii_case("stylesheet")) {
+                return Err(Error::Unsupported("link relation"));
+            }
+            let href = element.attr("href").filter(|s| !s.trim_ascii().is_empty()).ok_or(Error::Unsupported("style sheet URL"))?;
+            let resource = host.load(path, href.trim_ascii())?;
+            let Source::Bytes(bytes) = resource.source else { return Err(Error::Unsupported("script as style sheet")) };
+            styles.add(bytes.as_ref())?;
+        } else if node.end() > i + 1 && let Data::Text(text) = &*tree.node(i + 1)?.data() {
+            styles.add(text.as_bytes())?;
+        }
+    }
+    Ok(styles)
+}
+
+/// Evaluate one document on a fresh agent thread. Use [`run_in`] for multiple
+/// evaluations on one thread.
 ///
 /// # Errors
-/// Returns [`Error::Unsupported`] until document rendering is available.
-pub fn run(_document: Document<'_>, _host: &mut impl Host) -> Result<(), Error> {
-    Err(Error::Unsupported("page rendering"))
+/// Returns host errors, resource limits and unsupported features without a partial answer.
+///
+/// # Panics
+/// The engine permits only one context per thread. This entry point creates one.
+pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
+    let cx = js_engine::Context::new(32 << 20, false).map_err(|_| Error::Failed("page initialization"))?;
+    run_in(&cx, document, host)
 }
+
+/// Evaluate a static document in an existing agent's heap.
+///
+/// # Errors
+/// Returns the first load, rendering or output error. Script execution is unsupported.
+pub fn run_in(cx: &js_engine::Context, document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
+    if document.request == Request::Run { return Err(Error::Unsupported("page scripts")); }
+    let tree = web_html::parse(cx, document.bytes)?;
+    let mut styles = sheets(&tree, document.path, host)?;
+    if document.request == Request::Dom {
+        return host.present(Answer::Dom(&web_html::serialize(&tree)?));
+    }
+    let Viewport { width, height, scale } = document.viewport;
+    let layout = web_layout::layout(&tree, &mut styles, width, height)?;
+    if document.request == Request::Layout {
+        return host.present(Answer::Layout(layout.boxes()));
+    }
+    let pixels = web_paint::paint(&layout, width, height, scale)?;
+    host.present(Answer::Pixels(pixels.as_slice()))
+}
+
+#[cfg(test)]
+mod tests;

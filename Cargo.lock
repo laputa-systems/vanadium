@@ -337,8 +337,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-css"
+version = "0.0.0"
+dependencies = [
+ "web-dom",
+]
+
+[[package]]
+name = "web-dom"
+version = "0.0.0"
+dependencies = [
+ "js-engine",
+]
+
+[[package]]
+name = "web-html"
+version = "0.0.0"
+dependencies = [
+ "js-engine",
+ "web-dom",
+]
+
+[[package]]
+name = "web-layout"
+version = "0.0.0"
+dependencies = [
+ "web-css",
+ "web-dom",
+]
+
+[[package]]
 name = "web-page"
 version = "0.0.0"
+dependencies = [
+ "js-engine",
+ "web-css",
+ "web-dom",
+ "web-html",
+ "web-layout",
+ "web-paint",
+]
+
+[[package]]
+name = "web-paint"
+version = "0.0.0"
+dependencies = [
+ "web-css",
+ "web-dom",
+ "web-layout",
+]
 
 [[package]]
 name = "windows-link"

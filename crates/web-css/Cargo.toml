@@ -1,0 +1,13 @@
+[package]
+name = "web-css"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Style sheets and the block style cascade"
+
+[dependencies]
+web-dom = { path = "../web-dom" }
+
+[lints]
+workspace = true

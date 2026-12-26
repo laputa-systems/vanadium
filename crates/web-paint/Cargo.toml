@@ -1,0 +1,15 @@
+[package]
+name = "web-paint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Block background rasterization"
+
+[dependencies]
+web-css = { path = "../web-css" }
+web-dom = { path = "../web-dom" }
+web-layout = { path = "../web-layout" }
+
+[lints]
+workspace = true

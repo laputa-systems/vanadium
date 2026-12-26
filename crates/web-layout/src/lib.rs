@@ -1,0 +1,231 @@
+//! Normal flow for a horizontal, left-to-right tree of block boxes.
+//! Widths flow down the tree. Heights and adjoining margins flow back up.
+//!
+//! ```
+//! # fn update(tree: &web_dom::Tree<'_>) -> web_dom::Result<()> {
+//! let mut styles = web_css::Styles::default();
+//! let layout = web_layout::layout(tree, &mut styles, 800, 600)?;
+//! for rect in layout.boxes() {
+//!     assert!(rect.width >= 0.);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+use std::cell::Cell;
+use web_css::{Color, Length, Style, Styles};
+use web_dom::Error::{Limit, Unsupported};
+use web_dom::{Buf, Data, Result, Tree};
+
+/// One border box in CSS pixels relative to the viewport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutBox {
+    pub node: u64,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// The geometry and backgrounds of one update, in document order.
+#[derive(Debug)]
+pub struct Layout {
+    boxes: Buf<LayoutBox>,
+    colors: Buf<Color>,
+    canvas: Color,
+}
+
+impl Layout {
+    /// All generated boxes, including the root and body.
+    pub fn boxes(&self) -> &[LayoutBox] { self.boxes.as_slice() }
+
+    /// Pair each box with its background after propagation to the canvas.
+    pub fn backgrounds(&self) -> impl Iterator<Item = (&LayoutBox, Color)> {
+        self.boxes().iter().zip(self.colors.as_slice().iter().copied())
+    }
+
+    /// The root or propagated body background for the entire viewport.
+    pub fn canvas(&self) -> Color { self.canvas }
+}
+
+/// A collapsed margin keeps the largest positive and most negative components.
+#[derive(Clone, Copy, Debug, Default)]
+struct Margin { positive: f64, negative: f64 }
+
+impl Margin {
+    fn new(n: f64) -> Self { Self { positive: n.max(0.), negative: n.min(0.) } }
+
+    fn join(self, other: Self) -> Self {
+        Self { positive: self.positive.max(other.positive), negative: self.negative.min(other.negative) }
+    }
+
+    fn size(self) -> f64 { self.positive + self.negative }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Block {
+    rect: LayoutBox,
+    background: Color,
+    content_x: f64,
+    content_width: f64,
+    definite_height: Option<f64>,
+    before: Margin,
+    after: Margin,
+    top: f64,
+    bottom: f64,
+    through: bool,
+}
+
+fn bounded(n: f64) -> Result<f64> {
+    if n.abs() <= 16_000_000. { Ok(n) } else { Err(Limit) }
+}
+
+// Resolve each used length on the layout grid before combining box edges.
+// Truncation also applies to negative margins and split auto margins.
+fn used(n: f64) -> f64 { (n * 64.).trunc() / 64. }
+
+impl Block {
+    fn new(i: usize, style: Style, x: f64, width: f64, height: Option<f64>) -> Result<Self> {
+        let edge = |length: Length| used(length.resolve(Some(width)).unwrap_or(0.));
+        let [top, right, bottom, left] = style.padding.map(edge);
+        let [before, end, after, start] = style.margin.map(edge);
+        let specified = style.width.resolve(Some(width)).map(used);
+        let inner = match specified {
+            Some(n) if style.border_box => n - left - right,
+            Some(n) => n,
+            None => width - start - end - left - right,
+        }.max(0.);
+        let extra = (width - inner - left - right - start - end).max(0.);
+        let offset = match (specified, style.margin[3], style.margin[1]) {
+            (Some(_), Length::Auto, Length::Auto) => used(extra / 2.),
+            (Some(_), Length::Auto, _) => extra,
+            _ => start,
+        };
+        let definite_height = style.height.resolve(height).map(used).map(|h| {
+            if style.border_box { (h - top - bottom).max(0.) } else { h }
+        });
+        let rect = LayoutBox {
+            node: i as u64,
+            x: bounded(x + offset)?,
+            y: 0.,
+            width: bounded(inner + left + right)?,
+            height: 0.,
+        };
+        Ok(Self {
+            rect, background: style.background, content_x: rect.x + left, content_width: inner,
+            definite_height, before: Margin::new(before), after: Margin::new(after),
+            top, bottom, through: false,
+        })
+    }
+
+    fn stack(&mut self, arena: &[Cell<Option<Self>>], tree: &Tree<'_>, i: usize, root: bool) -> Result<()> {
+        let mut cursor = self.top;
+        let mut pending = Margin::default();
+        let mut adjoining_top = !root && self.top == 0.;
+        let mut empty = true;
+        let mut j = i + 1;
+        let end = tree.node(i)?.end();
+        while j < end {
+            if let Some(mut child) = arena[j].get() {
+                pending = pending.join(child.before);
+                if adjoining_top {
+                    self.before = self.before.join(pending);
+                    pending = Margin::default();
+                }
+                child.rect.y = cursor + pending.size();
+                if !child.through {
+                    cursor = child.rect.y + child.rect.height;
+                    pending = child.after;
+                    adjoining_top = false;
+                    empty = false;
+                }
+                arena[j].set(Some(child));
+            }
+            j = tree.node(j)?.end();
+        }
+        self.through = !root && empty && self.top == 0. && self.bottom == 0.
+            && self.definite_height.unwrap_or(0.) == 0.;
+        if self.through {
+            self.before = self.before.join(self.after);
+            self.after = self.before;
+        } else if !root && self.bottom == 0. && self.definite_height.is_none() {
+            self.after = self.after.join(pending);
+        } else {
+            cursor += pending.size();
+        }
+        let height = self.definite_height.unwrap_or((cursor - self.top).max(0.));
+        self.rect.height = bounded(self.top + height + self.bottom)?;
+        Ok(())
+    }
+}
+
+/// Rebuild all boxes together. A visible text run requires a line formatter.
+///
+/// # Errors
+/// Rejects unsupported style, text or scrolling and geometry outside the layout budget.
+pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> Result<Layout> {
+    let mut blocks: Buf<Cell<Option<Block>>> = Buf::new();
+    let mut canvas = Color::default();
+    let mut root = 0;
+    for i in 0..tree.count() {
+        let node = tree.node(i)?;
+        let parent = node.parent().unwrap_or(0);
+        let style = styles.resolve(tree, i)?;
+        let container = if parent == 0 {
+            Some((0., f64::from(width), Some(f64::from(height))))
+        } else {
+            blocks.as_slice()[parent].get().map(|p| (p.content_x, p.content_width, p.definite_height))
+        };
+        let mut result = None;
+        if let Some((x, w, h)) = container {
+            match &*node.data() {
+                Data::Text(text) if text.split_ascii_whitespace().next().is_some() => {
+                    return Err(Unsupported("text layout"));
+                }
+                Data::Element(element) => {
+                    let style = style.ok_or(Limit)?;
+                    if style.visible {
+                        let mut block = Block::new(i, style, x, w, h)?;
+                        if element.tag == "html" { root = i; }
+                        if i == root || (element.tag == "body" && canvas.0[3] == 0) {
+                            canvas = block.background;
+                            block.background = Color::default();
+                        }
+                        result = Some(block);
+                    }
+                }
+                _ => {}
+            }
+        }
+        blocks.push(Cell::new(result));
+    }
+    let arena = blocks.as_slice();
+    for i in (1..arena.len()).rev() {
+        if let Some(mut block) = arena[i].get() {
+            block.stack(arena, tree, i, i == root)?;
+            arena[i].set(Some(block));
+        }
+    }
+    let mut output = Layout { boxes: Buf::new(), colors: Buf::new(), canvas };
+    for (i, entry) in arena.iter().enumerate() {
+        if let Some(mut block) = entry.get() {
+            let offset = if i == root {
+                block.before.size()
+            } else {
+                let parent = tree.node(i)?.parent().ok_or(Limit)?;
+                arena[parent].get().ok_or(Limit)?.rect.y
+            };
+            block.rect.y = bounded(block.rect.y + offset)?;
+            // Overflow to the left or above the viewport is clipped in LTR flow.
+            // A scrollbar on the opposite edge would change the containing block.
+            if block.rect.x + block.rect.width > f64::from(width)
+                || block.rect.y + block.rect.height > f64::from(height) {
+                return Err(Unsupported("viewport scrollbars"));
+            }
+            entry.set(Some(block));
+            output.boxes.push(block.rect);
+            output.colors.push(block.background);
+        }
+    }
+    Ok(output)
+}
