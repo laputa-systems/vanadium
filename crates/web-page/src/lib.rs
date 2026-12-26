@@ -18,6 +18,7 @@
 //! ```
 
 mod live;
+mod report;
 mod scripts;
 mod window;
 #[doc(inline)]
@@ -96,7 +97,9 @@ pub struct FormResponse {
 pub enum Source<T> {
     Bytes(T),
     /// Run with a private lexical `publish(label, number, text)` binding.
-    /// Keep this binding off the page global.
+    /// Only [`Request::Run`] accepts this source for a classic script.
+    /// It runs as a strict function body. Keep the binding private and
+    /// never forward it to page code.
     HostScript(&'static str),
 }
 
@@ -166,6 +169,9 @@ pub trait Host {
 
     /// Forward a host script message, preserving lone UTF-16 surrogates.
     /// The script binding rejects wrong types and numbers outside the exact u32 range.
+    /// Messages are delivered after each script and its jobs, in call order.
+    /// One run allows 131,072 messages and 4,194,304 UTF-16 units of labels
+    /// and text combined. Each label must be valid Unicode of at most 4096 units.
     /// # Errors
     /// Returns an error if the host rejects the message.
     fn publish(&mut self, label: &str, number: u32, text: &[u16]) -> Result<(), Error>;
@@ -217,19 +223,20 @@ impl<'a, H: Host> Loader<'a, H> {
         Ok(Self { cx, host, path, requests_left: MAX_REQUESTS - 1, bytes_left })
     }
 
-    fn read(&mut self, reference: &str, destination: Destination) -> Result<H::Bytes, Error> {
+    fn read(&mut self, reference: &str, destination: Destination) -> Result<Source<H::Bytes>, Error> {
         scripts::poll(self.cx)?;
         self.requests_left = self.requests_left.checked_sub(1).ok_or(Error::Limit)?;
         let resource = self.host.load(self.path, reference, destination);
         // A cancelled host read can also report an ordinary resource failure.
         scripts::poll(self.cx)?;
-        let Source::Bytes(bytes) = resource?.source else {
-            return Err(Error::Unsupported("injected host script"));
+        let source = resource?.source;
+        let size = match &source {
+            Source::Bytes(bytes) => bytes.as_ref().len(),
+            Source::HostScript(script) => script.len(),
         };
-        let size = bytes.as_ref().len();
         if size > MAX_RESOURCE_BYTES { return Err(Error::Limit); }
         self.bytes_left = self.bytes_left.checked_sub(size).ok_or(Error::Limit)?;
-        Ok(bytes)
+        Ok(source)
     }
 }
 
@@ -252,7 +259,9 @@ fn sheets(tree: &web_dom::Tree<'_>, next: usize, loader: &mut Loader<'_, impl Ho
         }
         if element.tag == "link" {
             let href = element.attr("href").filter(|s| !s.trim_ascii().is_empty()).ok_or(Error::Unsupported("style sheet URL"))?;
-            let bytes = loader.read(href.trim_ascii(), Destination::Style)?;
+            let Source::Bytes(bytes) = loader.read(href.trim_ascii(), Destination::Style)? else {
+                return Err(Error::Unsupported("injected host script"));
+            };
             styles.add(bytes.as_ref())?;
         } else if node.end() > i + 1 && let Data::Text(text) = &*tree.node(i + 1)?.data() {
             styles.add(text.as_bytes())?;
@@ -278,9 +287,15 @@ pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
 ///
 /// # Errors
 /// Returns [`Error::Interrupted`] on host cancellation or the first load, rendering
-/// or output error. Test reporting is unsupported.
+/// or output error. For [`Request::Run`] the host must validate completeness
+/// when receiving [`Answer::Completed`].
 pub fn run_in(cx: &js_engine::Context, document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
-    if document.request == Request::Run { return Err(Error::Unsupported("page test reporting")); }
+    if document.request == Request::Run {
+        let report = report::Report::new(cx)?;
+        live::Loaded::load_with_scripts(cx, document.path, document.bytes, host, &[], Some(&report))?;
+        scripts::poll(cx)?;
+        return host.present(Answer::Completed);
+    }
     let (mut loaded, _scripts) = live::Loaded::load(cx, document.path, document.bytes, host)?;
     let mut present = |answer| {
         scripts::poll(cx)?;
@@ -311,9 +326,11 @@ pub fn run_in_with_text(cx: &js_engine::Context, document: Document<'_>, host: &
     let (mut loaded, _scripts) = live::Loaded::load(cx, document.path, document.bytes, host)?;
     if document.request == Request::Layout {
         let layout = loaded.layout_with_text(cx, document.viewport, font)?;
+        scripts::poll(cx)?;
         return host.present(Answer::Layout(layout.boxes()));
     }
     let frame = loaded.render_with_text(cx, document.viewport, font)?;
+    scripts::poll(cx)?;
     host.present(Answer::Pixels(frame.as_slice()))
 }
 

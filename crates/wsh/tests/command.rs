@@ -60,11 +60,8 @@ fn document_without_a_report_never_produces_a_passing_result() {
     let output = shell(&["--root=tests", "--document=no-report.html", "--dump=tests"]);
     assert!(output.stdout.is_empty());
     let diagnostic = String::from_utf8(output.stderr).unwrap();
-    match output.status.code() {
-        Some(3) => assert!(diagnostic.trim_end().starts_with("wsh: unsupported "), "{diagnostic}"),
-        Some(1) => assert_eq!(diagnostic, "wsh: missing or incomplete test report\n"),
-        status => panic!("unexpected status {status:?} with {diagnostic:?}"),
-    }
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(diagnostic, "wsh: missing or incomplete test report\n");
 }
 
 #[test]

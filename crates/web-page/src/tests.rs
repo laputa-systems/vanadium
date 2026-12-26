@@ -181,7 +181,6 @@ fn failures_leave_no_answer() {
         assert_eq!(sink.loads, 0);
     }
     assert!(matches!(sink.evaluate(b"<script type=module></script>", Request::Dom), Err(Error::Unsupported(_))));
-    assert!(matches!(sink.evaluate(b"", Request::Run), Err(Error::Unsupported(_))));
     let link = b"<link rel=stylesheet href='../style.css'>";
     assert_eq!(sink.evaluate(link, Request::Layout), Err(Error::Unavailable("../style.css".into())));
     for source in ["<div>".repeat(web_dom::MAX_NODES), "<div></div>".repeat(web_dom::MAX_NODES),
@@ -541,9 +540,12 @@ fn external_script_budget_is_shared_with_stylesheets() {
     ]);
     let mut loader = Loader::new(&cx, &mut host, "/doc/index.html", MAX_PAGE_BYTES - 2).unwrap();
     loader.read("style.css", Destination::Style).unwrap();
-    assert_eq!(loader.read("code.js", Destination::ClassicScript), Err(Error::Limit));
+    assert_eq!(loader.read("code.js", Destination::ClassicScript).unwrap_err(), Error::Limit);
+    let mut reports = Ordered::new(&cx, [("host.js", Destination::ClassicScript, Ok(Source::HostScript("é")))]);
+    let mut reporter = Loader::new(&cx, &mut reports, "/doc/index.html", MAX_PAGE_BYTES - 1).unwrap();
+    assert_eq!(reporter.read("host.js", Destination::ClassicScript).unwrap_err(), Error::Limit);
     loader.requests_left = 0;
-    assert_eq!(loader.read("never.js", Destination::ClassicScript), Err(Error::Limit));
+    assert_eq!(loader.read("never.js", Destination::ClassicScript).unwrap_err(), Error::Limit);
     let oversized = " ".repeat((4 << 20) + 1);
     let mut host = Ordered::new(&cx, [("large.js", Destination::ClassicScript, Ok(Source::Bytes(oversized.as_bytes())))]);
     let page = Page::load(&cx, "/doc/index.html", b"<script src=large.js></script>", &mut host);
