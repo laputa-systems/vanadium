@@ -116,6 +116,7 @@ fn to_string(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let tag = cx.get(object, cx.well_known(Symbol::ToStringTag)?)?;
     if tag.downcast::<JsString>().is_some() { return cx.concat(cx.concat(cx.string("[object ")?, tag)?, cx.string("]")?); }
     let tag = if object.downcast::<Array>().is_some() { "Array" }
+        else if cx.is_arguments(object) { "Arguments" }
         else if object.downcast::<Function>().is_some() { "Function" }
         else if object.downcast::<JsError>().is_some() { "Error" }
         else if object.downcast::<Date>().is_some() { "Date" }

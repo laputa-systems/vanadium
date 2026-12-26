@@ -66,6 +66,7 @@ enum Instruction {
     Closure(usize),
     Declare(usize),
     EnterScope,
+    EnterBody,
     Variable(usize),
     CopyBlockFunction(usize),
     Lexical(usize),
