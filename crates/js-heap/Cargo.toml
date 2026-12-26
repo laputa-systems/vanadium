@@ -1,0 +1,10 @@
+[package]
+name = "js-heap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Tagged JavaScript values and a non-moving, thread-local heap"
+
+[lints]
+workspace = true
