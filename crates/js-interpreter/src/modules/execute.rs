@@ -8,6 +8,8 @@ pub fn evaluate_module(cx: &Context, _: &js_parser::Program, _: Value) -> JsResu
     Err(cx.unsupported("modules"))
 }
 
-pub(super) fn execute(cx: &Context) -> JsResult<()> {
+pub(super) fn execute(
+    cx: &Context, _: &js_runtime::Lease<super::Frame>, _: js_runtime::Value, _: crate::compile::modules::Opcode,
+) -> JsResult<js_runtime::Value> {
     Err(cx.unsupported("modules"))
 }

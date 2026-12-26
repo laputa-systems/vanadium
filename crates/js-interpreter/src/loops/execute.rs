@@ -37,9 +37,12 @@ pub(super) fn next(cx: &Context, cursor: Value) -> JsResult<Option<Value>> {
     Ok(None)
 }
 
-pub(super) fn extended(cx: &Context, instruction: crate::Instruction) -> JsResult<()> {
+pub(super) fn execute(
+    cx: &Context, _: &js_runtime::Lease<super::Frame>, _: js_runtime::Value, instruction: crate::compile::loops::Opcode,
+) -> JsResult<js_runtime::Value> {
+    use crate::compile::loops::Opcode;
     Err(cx.unsupported(match instruction {
-        crate::Instruction::ForOf => "for-of",
-        _ => "labelled statements",
+        Opcode::ForOf => "for-of",
+        Opcode::Label => "labelled statements",
     }))
 }

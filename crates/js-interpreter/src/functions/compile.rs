@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Opcode { Parameters, NewTarget, Tagged, Spread }
+
 impl Compiler<'_> {
     pub(super) fn call(&mut self, id: Id, target: Id, args: &[Id]) -> JsResult<()> {
         let construct = matches!(self.program.node(id).kind, Kind::New(..));
@@ -51,12 +54,13 @@ impl Compiler<'_> {
 }
 
 impl Compiler<'_> {
-    pub(super) fn extended_function(&mut self, id: Id) {
-        self.emit(match self.program.node(id).kind {
-            Kind::Function(_) => Parameters,
-            Kind::NewTarget => NewTarget,
-            Kind::TaggedTemplate { .. } => Tagged,
-            _ => Spread,
-        });
+    pub(super) fn extended_function(&mut self, id: Id) -> JsResult<()> {
+        self.emit(FunctionOp(match self.program.node(id).kind {
+            Kind::Function(_) => Opcode::Parameters,
+            Kind::NewTarget => Opcode::NewTarget,
+            Kind::TaggedTemplate { .. } => Opcode::Tagged,
+            _ => Opcode::Spread,
+        }));
+        Ok(())
     }
 }

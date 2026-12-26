@@ -85,11 +85,14 @@ pub(super) fn compile_function(cx: &Context, _: Args<'_>) -> JsResult<Value> {
     Err(cx.unsupported("Function"))
 }
 
-pub(super) fn extended(cx: &Context, instruction: crate::Instruction) -> JsResult<()> {
+pub(super) fn execute(
+    cx: &Context, _: &js_runtime::Lease<super::Frame>, _: js_runtime::Value, instruction: crate::compile::functions::Opcode,
+) -> JsResult<js_runtime::Value> {
+    use crate::compile::functions::Opcode;
     Err(cx.unsupported(match instruction {
-        Parameters => "non-simple parameters",
-        NewTarget => "new.target",
-        Tagged => "tagged templates",
-        _ => "spread arguments",
+        Opcode::Parameters => "non-simple parameters",
+        Opcode::NewTarget => "new.target",
+        Opcode::Tagged => "tagged templates",
+        Opcode::Spread => "spread arguments",
     }))
 }

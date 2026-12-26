@@ -3,23 +3,23 @@
 #[path = "objects/compile.rs"]
 mod objects;
 #[path = "functions/compile.rs"]
-mod functions;
+pub(crate) mod functions;
 #[path = "disposal/compile.rs"]
-mod disposal;
+pub(crate) mod disposal;
 #[path = "modules/compile.rs"]
-mod modules;
+pub(crate) mod modules;
 #[path = "eval/compile.rs"]
-mod eval;
+pub(crate) mod eval;
 #[path = "destructuring/compile.rs"]
-mod destructuring;
+pub(crate) mod destructuring;
 #[path = "async/compile.rs"]
-mod r#async;
+pub(crate) mod r#async;
 #[path = "generators/compile.rs"]
-mod generators;
+pub(crate) mod generators;
 #[path = "classes/compile.rs"]
-mod classes;
+pub(crate) mod classes;
 #[path = "loops/compile.rs"]
-mod loops;
+pub(crate) mod loops;
 #[path = "operators/compile.rs"]
 mod operators;
 use super::{Bytecode, Code, Instruction::*};
@@ -200,9 +200,9 @@ impl Compiler<'_> {
             }
             Kind::This => self.emit(This),
             Kind::Function(f) => {
-                if !f.has_simple_parameters() { self.extended_function(id); }
+                if !f.has_simple_parameters() { self.extended_function(id)?; }
                 else if f.flavor != js_parser::Flavor::Normal {
-                    if f.flavor.is_async() { self.asynchronous(id); } else { self.generators(id); }
+                    if f.flavor.is_async() { self.asynchronous(id)?; } else { self.generators(id)?; }
                 } else {
                     let compiled = generate(cx, self.program, self.source, Some((id, f)))?;
                     if f.arrow && compiled.borrow().ok_or(js_runtime::Limit)?.code.get().get().arguments {
@@ -376,18 +376,18 @@ impl Compiler<'_> {
             Kind::Call(target, args) | Kind::New(target, args) | Kind::OptionalCall(target, args) => {
                 self.call(id, *target, args)?;
             }
-            Kind::Class { .. } | Kind::PrivateName(_) | Kind::Super => self.classes(id),
-            Kind::Yield { .. } => self.generators(id),
-            Kind::Await(_) | Kind::ForAwaitOf { .. } => self.asynchronous(id),
-            Kind::ImportCall(_) | Kind::ImportMeta => self.modules(id),
-            Kind::With(..) => self.eval(id),
+            Kind::Class { .. } | Kind::PrivateName(_) | Kind::Super => self.classes(id)?,
+            Kind::Yield { .. } => self.generators(id)?,
+            Kind::Await(_) | Kind::ForAwaitOf { .. } => self.asynchronous(id)?,
+            Kind::ImportCall(_) | Kind::ImportMeta => self.modules(id)?,
+            Kind::With(..) => self.eval(id)?,
             Kind::PatternDeclaration(..) | Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. }
-            | Kind::BindingDefault { .. } | Kind::CatchPattern(..) => self.destructuring(id),
+            | Kind::BindingDefault { .. } | Kind::CatchPattern(..) => self.destructuring(id)?,
             Kind::Debugger => {}
-            Kind::TaggedTemplate { .. } | Kind::Spread(_) | Kind::NewTarget => self.extended_function(id),
-            Kind::ForOf { .. } => self.extended_loop(id),
+            Kind::TaggedTemplate { .. } | Kind::Spread(_) | Kind::NewTarget => self.extended_function(id)?,
+            Kind::ForOf { .. } => self.extended_loop(id)?,
             Kind::RegExp(source, flags) => self.emit(RegExpLiteral(self.pool(cx.utf16(source)?)?, self.pool(cx.utf16(flags)?)?)),
-            Kind::Label(..) | Kind::BreakLabel(..) | Kind::ContinueLabel(..) => self.extended_loop(id),
+            Kind::Label(..) | Kind::BreakLabel(..) | Kind::ContinueLabel(..) => self.extended_loop(id)?,
         }
         self.next = next;
         Ok(())

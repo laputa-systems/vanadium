@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(crate) enum Opcode { ForOf, Label }
+
 impl Compiler<'_> {
     pub(super) fn iteration(&mut self, init: Option<Id>, test: Option<Id>, update: Option<Id>, body: Id, post: bool) -> JsResult<()> {
         let lexical = init.is_some_and(|id| matches!(self.program.node(id).kind,
@@ -37,16 +40,6 @@ impl Compiler<'_> {
     }
 
     pub(super) fn enumerate(&mut self, init: Id, value: Id, body: Id) -> JsResult<()> {
-        let target = match &self.program.node(init).kind {
-            Kind::Declaration(binding, names) => {
-                let name = self.pool(self.cx.string(&names.first().ok_or(js_runtime::Limit)?.0)?)?;
-                if *binding == Binding::Var { Set(name) } else { Initialize(name, *binding == Binding::Let) }
-            }
-            Kind::Identifier(name) => Set(self.pool(self.cx.string(name)?)?),
-            Kind::Call(..) => InvalidTarget,
-            Kind::PatternDeclaration(..) | Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. } => Pattern,
-            _ => { self.emit(Unsupported("for-in target")); return Ok(()); }
-        };
         if matches!(self.program.node(init).kind, Kind::Declaration(Binding::Var, _)) { self.visit(init)?; }
         let state = self.reserve(1)?;
         self.visit(value)?;
@@ -61,9 +54,26 @@ impl Compiler<'_> {
         self.bind(entry)?;
         self.emit(RestoreEnvironment(environment));
         self.emit(NextKey(state, exit));
-        if matches!(target, Initialize(..)) { self.emit(EnterScope); }
-        if matches!(target, InvalidTarget) { self.visit(init)?; }
-        self.emit(target);
+        match &self.program.node(init).kind {
+            Kind::Declaration(binding, names) => {
+                let name = self.pool(self.cx.string(&names.first().ok_or(js_runtime::Limit)?.0)?)?;
+                if *binding == Binding::Var { self.emit(Set(name)); }
+                else {
+                    self.emit(EnterScope);
+                    self.emit(Initialize(name, *binding == Binding::Let));
+                }
+            }
+            Kind::PatternDeclaration(..) | Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. } => {
+                self.destructuring(init)?;
+            }
+            _ => {
+                let key = self.reserve(1)?;
+                self.emit(Save(key));
+                let target = self.reference(init, false)?;
+                self.emit(Restore(key));
+                self.emit(target);
+            }
+        }
         self.visit(body)?;
         self.emit(Jump(self.resume.ok_or(js_runtime::Limit)?));
         self.bind(exit)?;
@@ -128,10 +138,11 @@ impl Compiler<'_> {
         self.bind(end)
     }
 
-    pub(super) fn extended_loop(&mut self, id: Id) {
-        self.emit(match self.program.node(id).kind {
-            Kind::ForOf { .. } => ForOf,
-            _ => Label,
-        });
+    pub(super) fn extended_loop(&mut self, id: Id) -> JsResult<()> {
+        self.emit(LoopOp(match self.program.node(id).kind {
+            Kind::ForOf { .. } => Opcode::ForOf,
+            _ => Opcode::Label,
+        }));
+        Ok(())
     }
 }

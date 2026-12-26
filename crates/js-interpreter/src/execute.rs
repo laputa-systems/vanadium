@@ -327,8 +327,8 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                     }
                 }
             }
-            Parameters | NewTarget | Tagged | Spread => functions::extended(cx, instruction)?,
-            ForOf | Label => loops::extended(cx, instruction)?,
+            FunctionOp(op) => acc = functions::execute(cx, frame, acc, op)?,
+            LoopOp(op) => acc = loops::execute(cx, frame, acc, op)?,
             DeleteBinding(i) => {
                 let key = cx.to_property_key(constant(i)?)?;
                 let binding = resolve(cx, env, key)?.map(|(object, _)| object);
@@ -362,15 +362,14 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 acc = if construct { cx.construct_list(callee, args, target)? }
                     else { cx.call_list(callee, receiver, args)? };
             }
-            Class => classes::execute(cx)?,
-            Generator => generators::execute(cx)?,
-            Async => r#async::execute(cx)?,
-            Pattern => destructuring::execute(cx)?,
-            With => eval::execute(cx)?,
-            Module => modules::execute(cx)?,
-            Dispose => disposal::execute(cx)?,
+            ClassOp(op) => acc = classes::execute(cx, frame, acc, op)?,
+            GeneratorOp(op) => acc = generators::execute(cx, frame, acc, op)?,
+            AsyncOp(op) => acc = r#async::execute(cx, frame, acc, op)?,
+            PatternOp(op) => acc = destructuring::execute(cx, frame, acc, op)?,
+            EvalOp(op) => acc = eval::execute(cx, frame, acc, op)?,
+            ModuleOp(op) => acc = modules::execute(cx, frame, acc, op)?,
+            DisposalOp(op) => acc = disposal::execute(cx, frame, acc, op)?,
             End | Return => return Ok(Control::Return(acc)),
-            Unsupported(name) => return Err(cx.unsupported(name)),
         }
     }
 }

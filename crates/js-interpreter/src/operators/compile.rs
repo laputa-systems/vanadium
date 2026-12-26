@@ -3,7 +3,7 @@
 use super::*;
 
 impl Compiler<'_> {
-    fn reference(&mut self, target: Id, load: bool) -> JsResult<super::super::Instruction> {
+    pub(super) fn reference(&mut self, target: Id, load: bool) -> JsResult<super::super::Instruction> {
         Ok(match &self.program.node(target).kind {
             Kind::Identifier(name) => {
                 let slot = self.pool(self.cx.string(name)?)?;
@@ -26,7 +26,7 @@ impl Compiler<'_> {
                 self.emit(InvalidTarget);
                 InvalidTarget
             }
-            _ => Pattern,
+            _ => InvalidTarget,
         })
     }
 
@@ -51,8 +51,8 @@ impl Compiler<'_> {
 
     pub(super) fn assignment(&mut self, op: Op, target: Id, value: Id) -> JsResult<()> {
         if matches!(self.program.node(target).kind, Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. }) {
-            self.destructuring(target);
-            return Ok(());
+            self.visit(value)?;
+            return self.destructuring(target);
         }
         let store = self.reference(target, op != Op::Assign)?;
         if matches!(op, Op::AndAssign | Op::OrAssign | Op::NullishAssign) {
