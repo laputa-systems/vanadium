@@ -65,6 +65,7 @@
 //! ```
 
 mod boxes;
+mod cookie;
 mod identity;
 mod input;
 mod request;
@@ -78,6 +79,8 @@ pub use boxes::{
     BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, MAX_RECT_BYTES, MAX_RECTS, Rect,
     decode_boxes, decode_rects, encode_boxes, encode_rects,
 };
+#[doc(inline)]
+pub use cookie::{CookieFailure, MAX_COOKIE};
 #[doc(inline)]
 pub use identity::{Identity, IdentityError};
 #[doc(inline)]
@@ -169,7 +172,7 @@ impl fmt::Display for Error {
             Self::WrongDirection => "incorrect page message direction",
             Self::UnknownTag(tag) => return write!(f, "unknown page message tag {tag}"),
             Self::ZeroId => "zero request identifier",
-            Self::ZeroSerial => "zero resource serial",
+            Self::ZeroSerial => "zero operation serial",
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
             Self::UnknownRequestState(code) => return write!(f, "unknown request state {code}"),
             Self::InvalidReference => "invalid resource reference",
@@ -273,7 +276,7 @@ impl fmt::Display for FetchFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Failure::from(*self).fmt(f) }
 }
 
-/// Browser requests and replies to a nested resource fetch.
+/// Browser requests and replies to nested fetches and document cookie operations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToPage {
     /// One sealed HTML attachment. The UTF-8 path begins with a single slash.
@@ -331,6 +334,12 @@ pub enum ToPage {
     Fetched { id: NonZeroU64, serial: NonZeroU32, path: String, bytes: u32 },
     /// Reply without an attachment. The commit remains pending.
     FetchFailed { id: NonZeroU64, serial: NonZeroU32, reason: FetchFailure },
+    /// Return one sealed UTF-8 document cookie value, including when empty.
+    CookieValue { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
+    /// Acknowledge processing a write without revealing whether it changed any cookie.
+    CookieWritten { id: NonZeroU64, serial: NonZeroU32 },
+    /// Report a denied or over-limit read or write without an attachment.
+    CookieFailed { id: NonZeroU64, serial: NonZeroU32, reason: CookieFailure },
     /// Take one queued GET. Expect [FromPage::Request] or [FromPage::Idle].
     TakeRequest { id: NonZeroU64 },
     /// Check a taken GET without completing it or authorizing any transfer.
@@ -350,7 +359,7 @@ pub enum ToPage {
     NetworkError { id: NonZeroU64, serial: NonZeroU64 },
 }
 
-/// Terminal replies and parser-blocking requests issued during a commit.
+/// Terminal replies and nested requests issued during a browser operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FromPage {
     /// One sealed UTF-8 HTML serialization of the document.
@@ -408,6 +417,10 @@ pub enum FromPage {
     GarbageCollected { id: NonZeroU64 },
     /// Acknowledge application of [`ToPage::SetIdentity`].
     IdentitySet { id: NonZeroU64 },
+    /// Read the current document's script-visible cookie string.
+    ReadCookie { id: NonZeroU64, serial: NonZeroU32 },
+    /// Process one sealed UTF-8 document cookie assignment, including when empty.
+    WriteCookie { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -449,6 +462,7 @@ impl ToPage {
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
+            | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
         }
     }
@@ -501,6 +515,8 @@ impl ToPage {
             Self::Evaluate { bytes, .. } | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
+            Self::CookieValue { bytes, .. } => attachment(*bytes, MAX_COOKIE),
+            Self::CookieWritten { .. } | Self::CookieFailed { .. } => Ok(None),
             Self::Fetched { path, bytes, .. } => {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
@@ -533,7 +549,7 @@ impl ToPage {
 }
 
 impl FromPage {
-    /// Return the original browser request ID, including for a nested fetch.
+    /// Return the original browser request ID, including for nested operations.
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
@@ -544,6 +560,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
+            | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
     }
@@ -596,6 +613,8 @@ impl FromPage {
                 }
                 Ok(None)
             }
+            Self::ReadCookie { .. } => Ok(None),
+            Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
@@ -620,7 +639,7 @@ impl FromPage {
     }
 
     /// Check a terminal reply against the browser's retained request.
-    /// Nested resource exchanges never qualify as terminal replies. A selected
+    /// Nested exchanges never qualify as terminal replies. A selected
     /// node must follow the scope in preorder. The embedder checks membership
     /// and ancestry against the live tree, which these packets do not carry.
     ///

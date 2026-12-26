@@ -23,6 +23,9 @@
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
+//! Cookie messages begin with a nonzero u32 cookie serial. WriteCookie and
+//! CookieValue append a u32 byte count. CookieFailed appends one reason byte.
+//! ReadCookie and CookieWritten carry only the serial.
 //! SetIdentity carries u16-prefixed UTF-8 user agent and platform, then a u8
 //! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
@@ -33,7 +36,8 @@
 //! Selected carries a u32 element index or zero for no match.
 
 use crate::{
-    Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET, MAX_RESOURCE_PACKET,
+    CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
+    MAX_RESOURCE_PACKET,
     MouseAction, MouseInput, Primitive, RequestState, ToPage, ViewportMetrics,
 };
 use std::num::{NonZeroU32, NonZeroU64};
@@ -74,6 +78,9 @@ const GET_HEAP_USAGE: u8 = 26;
 const COLLECT_GARBAGE: u8 = 27;
 const CAPTURE: u8 = 28;
 const SET_IDENTITY: u8 = 29;
+const COOKIE_VALUE: u8 = 30;
+const COOKIE_WRITTEN: u8 = 31;
+const COOKIE_FAILED: u8 = 32;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -101,6 +108,8 @@ const VIEWPORT: u8 = 23;
 const HEAP_USAGE: u8 = 24;
 const GARBAGE_COLLECTED: u8 = 25;
 const IDENTITY_SET: u8 = 26;
+const READ_COOKIE: u8 = 27;
+const WRITE_COOKIE: u8 = 28;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -162,6 +171,20 @@ impl Destination {
             Self::CLASSIC_SCRIPT => Ok(Self::ClassicScript),
             _ => Err(Error::UnknownDestination(code)),
         }
+    }
+}
+
+impl CookieFailure {
+    fn code(self) -> u8 {
+        match self {
+            Self::Denied => 1,
+            Self::Limit => 2,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self, Error> {
+        [Self::Denied, Self::Limit].into_iter()
+            .find(|reason| reason.code() == code).ok_or(Error::UnknownFailure(code))
     }
 }
 
@@ -409,6 +432,14 @@ impl ToPage {
                 append_text(&mut out, path)?;
                 out
             }
+            Self::CookieValue { id, serial, bytes } => pair(Direction::To, COOKIE_VALUE, *id, serial.get(), *bytes),
+            Self::CookieWritten { id, serial } => word(Direction::To, COOKIE_WRITTEN, *id, serial.get()),
+            Self::CookieFailed { id, serial, reason } => {
+                let mut out = header(Direction::To, COOKIE_FAILED, *id, 5);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.push(reason.code());
+                out
+            }
             Self::FetchFailed { id, serial, reason } => {
                 let mut out = header(Direction::To, FETCH_FAILED, *id, 5);
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -418,8 +449,9 @@ impl ToPage {
         })
     }
 
-    /// Decode and validate exactly one browser message. Check resource
-    /// responses with [Self::validate_fetch_reply] before accepting them.
+    /// Decode and validate exactly one browser message.
+    /// Check nested responses with [Self::validate_fetch_reply] or
+    /// [Self::validate_cookie_reply] before accepting them.
     ///
     /// # Errors
     /// Rejects malformed packets, other directions, unknown tags and invalid fields.
@@ -475,6 +507,11 @@ impl ToPage {
             CHECK_REQUEST => Self::CheckRequest { id, serial: reader.request_serial()? },
             NETWORK_ERROR => Self::NetworkError { id, serial: reader.request_serial()? },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
+            COOKIE_VALUE => Self::CookieValue { id, serial: reader.serial()?, bytes: reader.number()? },
+            COOKIE_WRITTEN => Self::CookieWritten { id, serial: reader.serial()? },
+            COOKIE_FAILED => Self::CookieFailed {
+                id, serial: reader.serial()?, reason: CookieFailure::from_code(reader.byte()?)?,
+            },
             FETCH_FAILED => Self::FetchFailed {
                 id, serial: reader.serial()?, reason: FetchFailure::from_code(reader.byte()?)?,
             },
@@ -517,6 +554,8 @@ impl FromPage {
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
+            Self::ReadCookie { id, serial } => word(Direction::From, READ_COOKIE, id, serial.get()),
+            Self::WriteCookie { id, serial, bytes } => pair(Direction::From, WRITE_COOKIE, id, serial.get(), bytes),
             Self::IdentitySet { id } => header(Direction::From, IDENTITY_SET, id, 0),
             Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
@@ -550,8 +589,9 @@ impl FromPage {
         })
     }
 
-    /// Decode and validate exactly one page message. Call [Self::validate_fetch]
-    /// for parser requests and [Self::validate_reply] for terminal replies.
+    /// Decode and validate exactly one page message.
+    /// Call [Self::validate_fetch] or [Self::validate_cookie] for nested requests
+    /// and [Self::validate_reply] for terminal replies.
     ///
     /// # Errors
     /// Rejects malformed packets, other directions, unknown codes and invalid fields.
@@ -582,6 +622,8 @@ impl FromPage {
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
+            READ_COOKIE => Self::ReadCookie { id, serial: reader.serial()? },
+            WRITE_COOKIE => Self::WriteCookie { id, serial: reader.serial()?, bytes: reader.number()? },
             IDENTITY_SET => Self::IdentitySet { id },
             GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {
