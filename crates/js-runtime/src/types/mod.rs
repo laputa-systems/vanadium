@@ -16,7 +16,7 @@ cell! { pub struct Shape {
 cell! { pub struct Object {
     pub(crate) shape: Gc<Shape>, pub(crate) slots: Slots, pub(crate) elements: List<Gc<Element>>,
     pub(crate) extensible: bool, pub(crate) kind: Option<Shared<&'static ObjectKind>>,
-    pub(crate) validity: Option<Gc<bool>>
+    pub(crate) validity: Option<Gc<bool>>, pub(crate) table: Option<Gc<crate::builtins::Deferred>>
 } }
 
 cell! { pub struct Element {

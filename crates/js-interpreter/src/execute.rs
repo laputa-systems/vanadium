@@ -1,6 +1,8 @@
 //! Partial port of V8 src/interpreter/interpreter-generator.cc: synchronous register dispatch.
 //! Partial port of V8 src/execution/frames.cc: interpreted activations only.
 
+#[path = "objects/execute.rs"]
+mod objects;
 use super::{Bytecode, Instruction::*};
 use js_parser::Op;
 use js_runtime::{Args, Context, Descriptor, Function, Gc, Intrinsic, JsResult, Key, Lease, Limit, List, Object, Value, cell};
@@ -172,6 +174,20 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                     return Err(cx.type_error("Cannot assign to read only property"));
                 }
             }
+            Restore(i) => acc = registers.get(base + i),
+            ObjectLiteral => acc = cx.object()?,
+            ArrayLiteral(length) => {
+                acc = cx.array()?;
+                cx.set(acc, cx.key("length")?, Value::number(length as f64))?;
+            }
+            Element(i, index) => cx.define(registers.get(base + i), Key::index(index).ok_or(Limit)?, acc)?,
+            Define(i, method) => objects::define(cx, registers.get(base + i), registers.get(base + i + 1), acc, method)?,
+            SetPrototype(i) => {
+                if acc.downcast::<Object>().is_some() || acc.same_bits(Value::null()) {
+                    cx.set_prototype(registers.get(base + i), acc)?;
+                }
+            }
+            ToString => acc = cx.to_string(acc)?,
             ToKey => acc = cx.key_value(cx.to_property_key(acc)?)?,
             Get(i) => {
                 let receiver = registers.get(base + i);

@@ -60,7 +60,7 @@ impl Context {
         if !proto.same_bits(Value::null()) && proto.downcast::<Object>().is_none() {
             return Err(self.type_error("Object prototype may only be an Object or null"));
         }
-        Ok(Object::new(self.empty_shape(proto)?, self.list(), self.heap.list_of(), true, kind.map(Shared::new), None))
+        Ok(Object::new(self.empty_shape(proto)?, self.list(), self.heap.list_of(), true, kind.map(Shared::new), None, None))
     }
 
     pub fn object_with_prototype(&self, proto: Value) -> JsResult<Value> {
@@ -109,6 +109,7 @@ impl Context {
     }
 
     pub fn prevent_extensions(&self, value: Value) -> JsResult<bool> {
+        self.materialize(value)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().prevent_extensions { self.check_stack()?; return method(self, value); }
         object.extensible.set(false);
@@ -129,6 +130,7 @@ impl Context {
     }
 
     pub fn own_property(&self, value: Value, key: Key) -> JsResult<Option<Descriptor>> {
+        self.materialize(value)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().own_property { self.check_stack()?; return method(self, value, key); }
         if let Some(wrapper) = value.downcast::<PrimitiveWrapper>().and_then(Gc::borrow)
@@ -217,6 +219,7 @@ impl Context {
     }
 
     pub fn define_property(&self, value: Value, key: Key, mut desc: Descriptor) -> JsResult<bool> {
+        self.materialize(value)?;
         desc.validate(self)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().define_property {
@@ -267,6 +270,7 @@ impl Context {
     }
 
     pub fn own_keys(&self, value: Value) -> JsResult<List<Key>> {
+        self.materialize(value)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().own_keys { self.check_stack()?; return method(self, value); }
         let keys = self.heap.list_of();

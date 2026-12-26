@@ -1,5 +1,7 @@
 //! Partial port of V8 src/interpreter/bytecode-generator.cc: arithmetic and calls.
 
+#[path = "objects/compile.rs"]
+mod objects;
 use super::{Bytecode, Code, Instruction::*};
 use js_parser::{Id, Kind, Op, Program};
 use js_runtime::{Buf, Context, Gc, JsResult, List, Shared, Value};
@@ -102,7 +104,8 @@ impl Compiler<'_> {
             Kind::Block(body) => self.body(body)?,
             Kind::This => self.emit(This),
             Kind::Function(f) => {
-                if f.flavor != js_parser::Flavor::Normal {
+                if !f.has_simple_parameters() { self.emit(Unsupported("non-simple parameters")); }
+                else if f.flavor != js_parser::Flavor::Normal {
                     self.emit(Unsupported(if f.flavor.is_async() { "async functions" } else { "generators" }));
                 } else {
                     let compiled = generate(cx, self.program, self.source, Some((id, f)))?;
@@ -183,6 +186,26 @@ impl Compiler<'_> {
                     else { self.emit(Constant(self.pool(Value::undefined())?)); }
                     self.emit(Declare(self.pool(cx.string(name)?)?));
                 }
+            }
+            Kind::Object(entries) => self.object(entries)?,
+            Kind::Array(values) => self.array(values)?,
+            Kind::Template { strings, expressions } => {
+                self.emit(Constant(self.pool(cx.utf16(strings.first().ok_or(js_runtime::Limit)?)?)?));
+                let previous = self.reserve(1)?;
+                for (&expr, suffix) in expressions.iter().zip(strings.iter().skip(1)) {
+                    self.emit(Save(previous));
+                    self.visit(expr)?;
+                    self.emit(ToString);
+                    self.emit(Binary(Op::Add, previous));
+                    self.emit(Save(previous));
+                    self.emit(Constant(self.pool(cx.utf16(suffix)?)?));
+                    self.emit(Binary(Op::Add, previous));
+                }
+            }
+            Kind::BigInt(text) => {
+                let n = js_numbers::BigInt::parse(text, || cx.poll())?
+                    .ok_or_else(|| cx.range_error("Maximum BigInt size exceeded"))?;
+                self.emit(Constant(self.pool(cx.bigint(n)?)?));
             }
             Kind::Member(obj, key) => {
                 self.visit(*obj)?;

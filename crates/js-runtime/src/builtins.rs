@@ -24,6 +24,8 @@ pub enum EntryValue {
     Accessor(Option<Builtin>, Option<Builtin>),
     Text(&'static str),
     Number(f64),
+    WellKnown(Symbol),
+    Unscopables(&'static [&'static str]),
     Alias(&'static str),
     Intrinsic(Intrinsic),
     Unsupported(u32, &'static str),
@@ -87,7 +89,26 @@ impl Constructor {
     pub const fn parent(mut self, parent: Intrinsic) -> Self { self.parent = parent; self }
 }
 
+crate::cell! { pub(crate) struct Deferred {
+    realm: Gc<crate::Realm>, entries: crate::Shared<&'static [Entry]>
+} }
+
 impl Context {
+    pub fn defer(&self, target: Value, entries: &'static [Entry]) -> JsResult<()> {
+        if entries.is_empty() { return Ok(()); }
+        let object = target.downcast::<crate::Object>().and_then(Gc::borrow).ok_or(Limit)?;
+        if object.table.get().is_some() { self.materialize(target)?; }
+        object.table.set(Some(self.heap().try_alloc(Deferred::new(self.realm(), crate::Shared::new(entries)))?));
+        Ok(())
+    }
+
+    pub(crate) fn materialize(&self, target: Value) -> JsResult<()> {
+        let Some(object) = target.downcast::<crate::Object>().and_then(Gc::borrow) else { return Ok(()); };
+        let Some(table) = object.table.get().and_then(Gc::borrow) else { return Ok(()); };
+        object.table.set(None);
+        self.in_realm(table.realm.get(), || self.install(target, *table.entries.get().get()))
+    }
+
     fn install_data(&self, target: Value, key: Key, value: Value, attrs: Attributes) -> JsResult<()> {
         let desc = Descriptor::data(value, attrs.writable, attrs.enumerable, attrs.configurable);
         if !self.define_property(target, key, desc)? { return Err(self.type_error("Cannot redefine property")); }
@@ -120,6 +141,15 @@ impl Context {
             let value = match entry.value {
                 EntryValue::Method(length, callback) => self.builtin(name, length, callback)?,
                 EntryValue::Text(text) => self.string(text)?,
+                EntryValue::WellKnown(s) => self.key_value(self.well_known(s)?)?,
+                EntryValue::Unscopables(names) => {
+                    let object = self.object_with_prototype(Value::null())?;
+                    for name in names {
+                        self.poll()?;
+                        self.define(object, self.key(name)?, Value::bool(true))?;
+                    }
+                    object
+                }
                 EntryValue::Number(n) => Value::number(n),
                 EntryValue::Alias(other) => self.get(target, self.key(other)?)?,
                 EntryValue::Intrinsic(id) => self.intrinsic(id),
@@ -152,8 +182,12 @@ impl Context {
     }
 
     pub fn install_constructor(&self, table: Constructor, id: Intrinsic, prototype: Intrinsic) -> JsResult<Value> {
+        self.install_constructor_on(self.global(), table, id, prototype)
+    }
+
+    pub fn install_constructor_on(&self, target: Value, table: Constructor, id: Intrinsic, prototype: Intrinsic) -> JsResult<Value> {
         let function = self.builtin(table.name, table.length, table.function)?;
-        function.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(true);
+        function.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(!matches!(id, Intrinsic::BigInt | Intrinsic::Symbol));
         if table.parent != Intrinsic::FunctionPrototype && !self.set_prototype(function, self.intrinsic(table.parent))? {
             return Err(self.type_error("Invalid constructor parent"));
         }
@@ -165,9 +199,11 @@ impl Context {
         self.set_intrinsic(id, function)?;
         self.install_data(function, self.key("prototype")?, proto, Attributes::CONSTANT)?;
         self.install_data(proto, self.key("constructor")?, function, Attributes::METHOD)?;
-        self.install(function, table.statics)?;
-        self.install(proto, table.prototype)?;
-        self.install_data(self.global(), self.key(table.name)?, function, Attributes::METHOD)?;
+        self.defer(function, table.statics)?;
+        self.defer(proto, table.prototype)?;
+        if !target.same_bits(Value::undefined()) {
+            self.install_data(target, self.key(table.name)?, function, Attributes::METHOD)?;
+        }
         Ok(function)
     }
 }

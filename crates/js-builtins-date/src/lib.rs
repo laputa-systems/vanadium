@@ -1,0 +1,63 @@
+//! Intrinsic tables for date.
+
+use js_runtime::*;
+
+const DATE_STATICS: &[Entry] = &[
+    unsupported_method("now", 0, "Date.now"),
+    unsupported_method("parse", 1, "Date.parse"),
+    unsupported_method("UTC", 7, "Date.UTC"),
+];
+
+const DATE_PROTOTYPE: &[Entry] = &[
+    unsupported_method("toString", 0, "Date.prototype.toString"),
+    unsupported_method("toDateString", 0, "Date.prototype.toDateString"),
+    unsupported_method("toTimeString", 0, "Date.prototype.toTimeString"),
+    unsupported_method("toISOString", 0, "Date.prototype.toISOString"),
+    unsupported_method("toUTCString", 0, "Date.prototype.toUTCString"),
+    Entry::new(EntryKey::Name("toGMTString"), EntryValue::Alias("toUTCString"), Attributes::METHOD),
+    unsupported_method("getDate", 0, "Date.prototype.getDate"),
+    unsupported_method("setDate", 1, "Date.prototype.setDate"),
+    unsupported_method("getDay", 0, "Date.prototype.getDay"),
+    unsupported_method("getFullYear", 0, "Date.prototype.getFullYear"),
+    unsupported_method("setFullYear", 3, "Date.prototype.setFullYear"),
+    unsupported_method("getHours", 0, "Date.prototype.getHours"),
+    unsupported_method("setHours", 4, "Date.prototype.setHours"),
+    unsupported_method("getMilliseconds", 0, "Date.prototype.getMilliseconds"),
+    unsupported_method("setMilliseconds", 1, "Date.prototype.setMilliseconds"),
+    unsupported_method("getMinutes", 0, "Date.prototype.getMinutes"),
+    unsupported_method("setMinutes", 3, "Date.prototype.setMinutes"),
+    unsupported_method("getMonth", 0, "Date.prototype.getMonth"),
+    unsupported_method("setMonth", 2, "Date.prototype.setMonth"),
+    unsupported_method("getSeconds", 0, "Date.prototype.getSeconds"),
+    unsupported_method("setSeconds", 2, "Date.prototype.setSeconds"),
+    unsupported_method("getTime", 0, "Date.prototype.getTime"),
+    unsupported_method("setTime", 1, "Date.prototype.setTime"),
+    unsupported_method("getTimezoneOffset", 0, "Date.prototype.getTimezoneOffset"),
+    unsupported_method("getUTCDate", 0, "Date.prototype.getUTCDate"),
+    unsupported_method("setUTCDate", 1, "Date.prototype.setUTCDate"),
+    unsupported_method("getUTCDay", 0, "Date.prototype.getUTCDay"),
+    unsupported_method("getUTCFullYear", 0, "Date.prototype.getUTCFullYear"),
+    unsupported_method("setUTCFullYear", 3, "Date.prototype.setUTCFullYear"),
+    unsupported_method("getUTCHours", 0, "Date.prototype.getUTCHours"),
+    unsupported_method("setUTCHours", 4, "Date.prototype.setUTCHours"),
+    unsupported_method("getUTCMilliseconds", 0, "Date.prototype.getUTCMilliseconds"),
+    unsupported_method("setUTCMilliseconds", 1, "Date.prototype.setUTCMilliseconds"),
+    unsupported_method("getUTCMinutes", 0, "Date.prototype.getUTCMinutes"),
+    unsupported_method("setUTCMinutes", 3, "Date.prototype.setUTCMinutes"),
+    unsupported_method("getUTCMonth", 0, "Date.prototype.getUTCMonth"),
+    unsupported_method("setUTCMonth", 2, "Date.prototype.setUTCMonth"),
+    unsupported_method("getUTCSeconds", 0, "Date.prototype.getUTCSeconds"),
+    unsupported_method("setUTCSeconds", 2, "Date.prototype.setUTCSeconds"),
+    unsupported_method("valueOf", 0, "Date.prototype.valueOf"),
+    unsupported_method("getYear", 0, "Date.prototype.getYear"),
+    unsupported_method("setYear", 1, "Date.prototype.setYear"),
+    unsupported_method("toJSON", 1, "Date.prototype.toJSON"),
+    unsupported_method("toLocaleString", 0, "Date.prototype.toLocaleString"),
+    unsupported_method("toLocaleDateString", 0, "Date.prototype.toLocaleDateString"),
+    unsupported_method("toLocaleTimeString", 0, "Date.prototype.toLocaleTimeString"),
+    unsupported_method("toTemporalInstant", 0, "Date.prototype.toTemporalInstant"),
+    unsupported_method("", 1, "Date.prototype.Symbol.toPrimitive").symbol(Symbol::ToPrimitive).attributes(Attributes::TAG),
+];
+
+pub const DATE: Constructor = constructor("Date", 7, |cx, _| Err(cx.unsupported("Date")),
+    DATE_STATICS, DATE_PROTOTYPE);

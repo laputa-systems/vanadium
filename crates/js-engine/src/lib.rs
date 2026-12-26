@@ -1,3 +1,6 @@
+mod builtins;
+
+#[doc(inline)]
 pub use js_parser::Goal;
 pub use js_runtime::*;
 
@@ -8,7 +11,7 @@ fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 }
 
 pub fn initialize(cx: &Context) -> JsResult<()> {
-    cx.install_constructor(js_builtins_string::STRING, Intrinsic::String, Intrinsic::StringPrototype)?;
+    builtins::initialize(cx)?;
     cx.set_hooks(Hooks { call: js_interpreter::invoke, construct: js_interpreter::invoke, ..Hooks::default() });
     for (name, value) in [("undefined", Value::undefined()), ("NaN", Value::number(f64::NAN)), ("Infinity", Value::number(f64::INFINITY))] {
         cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, false, false, false))?;
@@ -21,7 +24,12 @@ pub fn evaluate(cx: &Context, source: &[u16], goal: Goal, phase: &mut &'static s
     use js_parser::ErrorKind;
     *phase = "parse";
     let parsed = js_parser::parse(source, goal, 48,
-        |_, _| Err(ErrorKind::Unsupported("regexp")),
+        |pattern, flags| js_regexp::Regex::compile(pattern, flags, 32, || cx.poll()).map(|_| ()).map_err(|e| match e {
+            js_regexp::Error::Syntax { reason, .. } => ErrorKind::Syntax(reason.as_str()),
+            js_regexp::Error::Unsupported(feature) => ErrorKind::Unsupported(feature.as_str()),
+            js_regexp::Error::Limit(limit) => ErrorKind::Unsupported(limit.as_str()),
+            js_regexp::Error::Stop(_) => ErrorKind::Stopped,
+        }),
         || cx.poll().map_err(|_| ErrorKind::Stopped));
     cx.poll()?;
     let program = parsed.map_err(|error| match error.kind {

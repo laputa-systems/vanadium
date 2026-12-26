@@ -6,7 +6,27 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+js-builtins-array = { path = "../js-builtins-array" }
+js-builtins-array-buffer = { path = "../js-builtins-array-buffer" }
+js-builtins-collections = { path = "../js-builtins-collections" }
+js-builtins-date = { path = "../js-builtins-date" }
+js-builtins-disposal = { path = "../js-builtins-disposal" }
+js-builtins-errors = { path = "../js-builtins-errors" }
+js-builtins-function = { path = "../js-builtins-function" }
+js-builtins-iterator = { path = "../js-builtins-iterator" }
+js-builtins-json = { path = "../js-builtins-json" }
+js-builtins-math = { path = "../js-builtins-math" }
+js-builtins-number = { path = "../js-builtins-number" }
+js-builtins-object = { path = "../js-builtins-object" }
+js-builtins-promise = { path = "../js-builtins-promise" }
+js-builtins-proxy = { path = "../js-builtins-proxy" }
+js-builtins-regexp = { path = "../js-builtins-regexp" }
 js-builtins-string = { path = "../js-builtins-string" }
+js-builtins-symbol = { path = "../js-builtins-symbol" }
+js-builtins-temporal = { path = "../js-builtins-temporal" }
+js-builtins-typed-array = { path = "../js-builtins-typed-array" }
+js-builtins-uri = { path = "../js-builtins-uri" }
+js-builtins-weak-refs = { path = "../js-builtins-weak-refs" }
 js-interpreter = { path = "../js-interpreter" }
 js-runtime = { path = "../js-runtime" }
 js-parser = { path = "../js-parser" }
