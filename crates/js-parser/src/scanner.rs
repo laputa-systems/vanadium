@@ -1,15 +1,83 @@
 //! Partial port of V8 src/parsing/scanner.cc: no Unicode identifier tables
 //! Partial port of V8 src/parsing/scanner-inl.h: no HTML comments
 
-use crate::{Error, ErrorKind};
+use crate::{Error, ErrorKind, Op};
 
 type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Symbol {
+    End, Literal, Identifier, Operator(Op),
+    LBrace, RBrace, LParen, RParen, LBracket, RBracket, Semicolon, Colon, Dot,
+    Question, Optional, Arrow, Spread,
+    Async, Await, Break, Case, Catch, Class, Const, Continue, Debugger, Default,
+    Do, Else, Enum, Export, Extends, False, Finally, For, Function, If,
+    Implements, Import, Interface, Let, New, Null, Of, Package, Private, Protected,
+    Public, Return, Static, Super, Switch, This, Throw, True, Try, Var,
+    While, With, Yield, Eval, Arguments, Get, Set, Target, Meta,
+}
+
+impl Symbol {
+    pub fn word(text: &str) -> Self {
+        match text {
+            "async" => Self::Async,
+            "await" => Self::Await,
+            "break" => Self::Break,
+            "case" => Self::Case,
+            "catch" => Self::Catch,
+            "class" => Self::Class,
+            "const" => Self::Const,
+            "continue" => Self::Continue,
+            "debugger" => Self::Debugger,
+            "default" => Self::Default,
+            "do" => Self::Do,
+            "else" => Self::Else,
+            "enum" => Self::Enum,
+            "export" => Self::Export,
+            "extends" => Self::Extends,
+            "false" => Self::False,
+            "finally" => Self::Finally,
+            "for" => Self::For,
+            "function" => Self::Function,
+            "if" => Self::If,
+            "implements" => Self::Implements,
+            "import" => Self::Import,
+            "interface" => Self::Interface,
+            "let" => Self::Let,
+            "new" => Self::New,
+            "null" => Self::Null,
+            "of" => Self::Of,
+            "package" => Self::Package,
+            "private" => Self::Private,
+            "protected" => Self::Protected,
+            "public" => Self::Public,
+            "return" => Self::Return,
+            "static" => Self::Static,
+            "super" => Self::Super,
+            "switch" => Self::Switch,
+            "this" => Self::This,
+            "throw" => Self::Throw,
+            "true" => Self::True,
+            "try" => Self::Try,
+            "var" => Self::Var,
+            "while" => Self::While,
+            "with" => Self::With,
+            "yield" => Self::Yield,
+            "eval" => Self::Eval,
+            "arguments" => Self::Arguments,
+            "get" => Self::Get,
+            "set" => Self::Set,
+            "target" => Self::Target,
+            "meta" => Self::Meta,
+            _ => Op::from_token(text).map_or(Self::Identifier, Self::Operator),
+        }
+    }
+}
+
 pub(super) enum Value {
-    Eof,
-    Word(String),
+    Symbol(Symbol),
+    Word(String, Symbol),
     Private(String),
-    Op(&'static str),
     Number(f64),
     BigInt(Vec<u16>),
     String(Vec<u16>),
@@ -25,12 +93,10 @@ pub(super) struct Token {
 }
 
 impl Token {
-    pub fn text(&self) -> &str {
+    pub fn symbol(&self) -> Symbol {
         match &self.value {
-            Value::Word(s) => s,
-            Value::Op(s) => s,
-            Value::Eof => "<end>",
-            _ => "<literal>",
+            Value::Symbol(s) | Value::Word(_, s) => *s,
+            _ => Symbol::Literal,
         }
     }
 }
@@ -106,7 +172,7 @@ impl Scanner<'_> {
         }
         let start = self.pos;
         let value = match self.peek() {
-            None => Value::Eof,
+            None => Value::Symbol(Symbol::End),
             Some(quote @ (34 | 39 | 96)) => {
                 self.advance()?;
                 self.string(quote)?
@@ -115,7 +181,9 @@ impl Scanner<'_> {
                 while self.peek().is_some_and(|x| first(x) || digit(x)) {
                     self.advance()?;
                 }
-                Value::Word(self.source[start..self.pos].iter().map(|x| *x as u8 as char).collect())
+                let name: String = self.source[start..self.pos].iter().map(|x| *x as u8 as char).collect();
+                let symbol = Symbol::word(&name);
+                Value::Word(name, symbol)
             }
             Some(35) if self.source.get(start + 1).is_some_and(|c| first(*c)) => {
                 self.advance()?;
@@ -134,19 +202,31 @@ impl Scanner<'_> {
     }
 
     fn operator(&mut self) -> Result<Value> {
-        const OPS: &[&str] = &[
-            ">>>=", ">>>", "===", "!==", "&&=", "||=", "??=", "**=", "<<=", ">>=", "...",
-            "==", "!=", "<=", ">=", "++", "--", "&&", "||", "??", "**", "<<", ">>", "=>",
-            "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "?.",
-            "{", "}", "(", ")", "[", "]", ";", ",", ".", ":", "?", "~", "!", "=", "+", "-",
-            "*", "/", "%", "<", ">", "&", "|", "^",
+        const fn op(operator: Op) -> (Symbol, &'static str) {
+            (Symbol::Operator(operator), operator.as_str())
+        }
+        const PUNCTUATORS: &[(Symbol, &str)] = &[
+            op(Op::UShrAssign), op(Op::UShr), op(Op::StrictEq), op(Op::StrictNe),
+            op(Op::AndAssign), op(Op::OrAssign), op(Op::NullishAssign), op(Op::PowAssign),
+            op(Op::ShlAssign), op(Op::ShrAssign), (Symbol::Spread, "..."),
+            op(Op::Eq), op(Op::Ne), op(Op::Le), op(Op::Ge), op(Op::Increment), op(Op::Decrement),
+            op(Op::And), op(Op::Or), op(Op::Nullish), op(Op::Pow), op(Op::Shl), op(Op::Shr),
+            (Symbol::Arrow, "=>"), op(Op::AddAssign), op(Op::SubAssign), op(Op::MulAssign),
+            op(Op::DivAssign), op(Op::RemAssign), op(Op::BitAndAssign), op(Op::BitOrAssign),
+            op(Op::BitXorAssign), (Symbol::Optional, "?."),
+            (Symbol::LBrace, "{"), (Symbol::RBrace, "}"), (Symbol::LParen, "("),
+            (Symbol::RParen, ")"), (Symbol::LBracket, "["), (Symbol::RBracket, "]"),
+            (Symbol::Semicolon, ";"), op(Op::Comma), (Symbol::Dot, "."), (Symbol::Colon, ":"),
+            (Symbol::Question, "?"), op(Op::BitNot), op(Op::Not), op(Op::Assign),
+            op(Op::Add), op(Op::Sub), op(Op::Mul), op(Op::Div), op(Op::Rem), op(Op::Lt),
+            op(Op::Gt), op(Op::BitAnd), op(Op::BitOr), op(Op::BitXor),
         ];
-        for &op in OPS {
-            if self.starts(op) && !(op == "?." && self.source.get(self.pos + 2).is_some_and(|d| digit(*d))) {
-                for _ in op.bytes() {
+        for &(symbol, spelling) in PUNCTUATORS {
+            if self.starts(spelling) && !(symbol == Symbol::Optional && self.source.get(self.pos + 2).is_some_and(|d| digit(*d))) {
+                for _ in spelling.bytes() {
                     self.advance()?;
                 }
-                return Ok(Value::Op(op));
+                return Ok(Value::Symbol(symbol));
             }
         }
         Err(self.invalid())
