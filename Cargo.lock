@@ -26,5 +26,14 @@ name = "js-regexp"
 version = "0.0.0"
 
 [[package]]
+name = "js-runtime"
+version = "0.0.0"
+dependencies = [
+ "js-heap",
+ "js-numbers",
+ "js-regexp",
+]
+
+[[package]]
 name = "vsh"
 version = "0.0.0"

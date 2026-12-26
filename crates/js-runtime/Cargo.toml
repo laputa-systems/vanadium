@@ -1,0 +1,15 @@
+[package]
+name = "js-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared ECMAScript values, objects, calls and abstract operations"
+
+[dependencies]
+js-heap = { path = "../js-heap" }
+js-numbers = { path = "../js-numbers" }
+js-regexp = { path = "../js-regexp" }
+
+[lints]
+workspace = true
