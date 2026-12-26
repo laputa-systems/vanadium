@@ -63,6 +63,16 @@ The first CSS box run stopped before layout on all 16 tests. Metadata links and 
 - `web-markup` handles head metadata and link relations, attribute tokenization and serialization, including hyphenated names, quoted and unquoted values, comments and character references. A non-stylesheet metadata link must never trigger a stylesheet request. Preserve unsupported results for unimplemented behavior. Test DOM round trips and resource requests.
 - `web-colors` implements named colors and the absolute sRGB, HSL and HWB functions in CSS Color 4 for the existing cascade. Test both syntaxes, bounds, hue units, invalid input and alpha. Verify representative colors against Hydrogen.
 
+Metadata and character references landed at `bd2fbc4`, colors at `5d6f921`. Hydrogen and the pinned standard differ on three HWB samples. Follow the [CSS conversion](https://www.w3.org/TR/css-color-4/#hwb-to-rgb) and the [WPT rounding expectation](https://github.com/web-platform-tests/wpt/blob/ce7ec4ba11aa2ceac6c330dbde92af3caa1494bc/css/css-color/parsing/color-valid-hwb.html#L47-L50). The equivalent RGB literals agreed across engines.
+
+### Live documents
+
+Manganese `81ff615a` uses the page protocol at `fb3aa78`. It starts a filtered page, submits HTML and asks for a DOM dump and a frame. The first version parses the document again on each request and has no execution context for CDP. Keep one document per page and preserve script state across calls.
+
+- `web-realm` connects a live document to a JavaScript realm. Expose browser globals and the first read-only DOM bindings. Check identity, document queries, error recovery, script jobs and collection between calls. Keep shell-only globals out of the page.
+- `web-evaluation` extends the page protocol for a bounded script evaluation with a primitive result or an explicit failure. Keep the source and string results in sealed attachments and preserve UTF-16 code units. Test direction, lengths, tags and reply matching.
+- `web-depth` removes the 64-level document restriction. Test the full parse, serialize and layout path with 3000 nested blocks and 2000 siblings, under a small stack, while keeping a finite node and work budget. Invalid tree relationships must return errors.
+
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
