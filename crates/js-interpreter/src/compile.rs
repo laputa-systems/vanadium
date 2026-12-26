@@ -22,7 +22,7 @@ pub(crate) mod classes;
 pub(crate) mod loops;
 #[path = "operators/compile.rs"]
 mod operators;
-use super::{Bytecode, Code, Instruction::*};
+use super::{Bytecode, Code, GlobalBinding, Instruction::*};
 use js_parser::{Binding, Id, Kind, Op, Program};
 use js_runtime::{Buf, Context, Gc, JsResult, List, Shared, Value};
 
@@ -35,7 +35,7 @@ pub(super) fn generate(cx: &Context, program: &Program, source: Value, function:
         instructions: Buf::new(), handlers: Buf::new(), registers: 0, name: String::new(), strict: program.strict,
         start: 0, end: 0, arrow: false, method: false, arguments: false,
         formal_length: 0, rest: false, parameter_defaults: false, parameter_base: None,
-        named_expression: false, block_functions: Buf::new(),
+        named_expression: false, block_functions: Buf::new(), globals: Buf::new(),
     };
     let parameters = cx.heap().list_of();
     let body = if let Some((id, f)) = function {
@@ -130,6 +130,17 @@ impl Compiler<'_> {
     fn bindings(&mut self, scope: usize, root: bool) -> JsResult<()> {
         for (name, binding) in &self.program.scopes.get(scope).ok_or(js_runtime::Limit)?.bindings {
             self.cx.poll()?;
+            if root && scope == 0 {
+                let kind = match binding {
+                    Binding::Var => GlobalBinding::Var,
+                    Binding::Function => GlobalBinding::Function,
+                    Binding::Let | Binding::Const => GlobalBinding::Lexical,
+                    Binding::Parameter | Binding::Catch => continue,
+                };
+                let index = self.name(name)?;
+                self.code.globals.push((index, kind));
+                continue;
+            }
             match binding {
                 Binding::Var => self.emit(Variable(self.name(name)?)),
                 Binding::Function if root => self.emit(Variable(self.name(name)?)),
@@ -176,6 +187,11 @@ impl Compiler<'_> {
     }
 
     fn body(&mut self, body: &[Id]) -> JsResult<()> {
+        self.declare_functions(body)?;
+        self.statements(body)
+    }
+
+    fn declare_functions(&mut self, body: &[Id]) -> JsResult<()> {
         for &id in body {
             self.cx.poll()?;
             if let Kind::Function(f) = &self.program.node(id).kind && f.declaration {
@@ -183,6 +199,10 @@ impl Compiler<'_> {
                 self.emit(Declare(self.name(f.name.as_deref().ok_or(js_runtime::Limit)?)?));
             }
         }
+        Ok(())
+    }
+
+    fn statements(&mut self, body: &[Id]) -> JsResult<()> {
         for &id in body {
             self.cx.poll()?;
             if let Kind::Function(f) = &self.program.node(id).kind && f.declaration {
@@ -261,6 +281,14 @@ impl Compiler<'_> {
                 self.visit(*value)?;
                 let test = self.reserve(1)?;
                 self.emit(Save(test));
+                let outer = self.reserve(1)?;
+                self.emit(SaveEnvironment(outer));
+                self.emit(EnterScope);
+                self.bindings(self.program.node(id).scope, false)?;
+                for case in cases {
+                    cx.poll()?;
+                    self.declare_functions(&case.body)?;
+                }
                 let mut jumps = Buf::new();
                 for case in cases {
                     cx.poll()?;
@@ -276,10 +304,11 @@ impl Compiler<'_> {
                     cx.poll()?;
                     has_default |= jump.is_none();
                     self.bind(jump.unwrap_or(fallback))?;
-                    self.body(&case.body)?;
+                    self.statements(&case.body)?;
                 }
                 if !has_default { self.bind(fallback)?; }
                 self.bind(exit)?;
+                self.emit(RestoreEnvironment(outer));
                 self.exit = old;
             }
             Kind::Try { body, catch, finally } => self.protected(*body, catch.as_ref(), *finally)?,

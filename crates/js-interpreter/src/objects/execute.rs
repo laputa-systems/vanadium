@@ -32,7 +32,7 @@ pub(super) fn copy_properties(cx: &Context, target: Value, value: Value) -> JsRe
 
 pub(super) fn delete_binding(cx: &Context, binding: Option<Value>, key: js_runtime::Key) -> JsResult<Value> {
     Ok(Value::bool(match binding {
-        Some(object) if object.same_bits(cx.global()) => cx.delete(object, key)?,
+        Some(object) if object.same_bits(cx.global()) => super::globals::current(cx)?.delete(cx, key)?,
         Some(_) => false,
         None => true,
     }))

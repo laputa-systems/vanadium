@@ -225,6 +225,66 @@ mod tests {
 
 
     #[test]
+    fn global_declarations_are_checked_before_creating_bindings() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        script(&cx, "var taken; let lexical; globalThis.existing = 1;")?;
+        script(&cx, "var existing;")?;
+        for source in [
+            "let undefined;",
+            "var a; let taken;",
+            "let b; var lexical;",
+            "let c; function lexical() {}",
+            "let existing;",
+        ] {
+            let error = script(&cx, source).unwrap_err().exception()?;
+            assert!(cx.get(error, cx.key("constructor")?)?.same_bits(cx.intrinsic(Intrinsic::SyntaxError)), "{source}");
+        }
+        assert_eq!(script(&cx, "let a, b, c; !('a' in globalThis)")?.as_bool(), Some(true));
+        assert_eq!(script(&cx, "delete existing")?.as_bool(), Some(true));
+        script(&cx, "let existing;")?;
+        let error = script(&cx, "let untouched; function undefined() {}").unwrap_err().exception()?;
+        assert!(cx.get(error, cx.key("constructor")?)?.same_bits(cx.intrinsic(Intrinsic::TypeError)));
+        script(&cx, "let untouched; globalThis.configurable = 3; let configurable = 4")?;
+        assert_eq!(script(&cx, "configurable + globalThis.configurable")?.as_number(), Some(7.));
+        Ok(())
+    }
+
+    #[test]
+    fn switch_declarations_span_clauses_and_expire_on_break() -> JsResult<()> {
+        let cx = Context::new(8 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "switch (0) { default: const hidden = 1; } typeof hidden === 'undefined'",
+            "let x = 1, select, before; switch ((before = () => x, 1)) { \
+             case (select = () => x, 1): let x = 2; { let inner = 3; break } } \
+             x === 1 && before() === 1 && select() === 2 && typeof inner === 'undefined'",
+            "try { switch (1) { case typeof x: break; default: let x } } catch (e) { e instanceof ReferenceError }",
+            "'use strict'; var result; switch (2) { case value(): result = value(); break; \
+             default: function value() { return 2 } } result === 2 && typeof value === 'undefined'",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn loop_heads_have_distinct_uninitialized_environments() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        for source in [
+            "let k = 1; try { for (let k in { k }) {} } catch (e) { e instanceof ReferenceError }",
+            "var probe; for (const k in { p: probe = () => typeof k }) {} \
+             try { probe() } catch (e) { e instanceof ReferenceError }",
+            "try { for (let k = k; false;) {} } catch (e) { e instanceof ReferenceError }",
+            "var read; for (let k = 1, p = read = () => k; k === 1;) { k = 2 } read() === 1 && k === 1",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn parameter_slots_preserve_shadowing_and_captures() -> JsResult<()> {
         let cx = Context::new(4 << 20, true)?;
         initialize(&cx)?;
