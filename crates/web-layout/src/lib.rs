@@ -182,6 +182,7 @@ fn check_block(tag: &str) -> Result<()> {
 /// # Errors
 /// Rejects unsupported style, text or scrolling and geometry outside the layout budget.
 pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> Result<Layout> {
+    styles.begin_layout();
     let mut blocks: Buf<Cell<Option<Block>>> = Buf::new();
     let mut canvas = Color::default();
     let mut root = 0;
