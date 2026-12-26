@@ -185,13 +185,13 @@ pub fn unit(name: &str, options: &Options) -> Done {
     let missing = unit.needs.iter().filter(|need| !project.units.landed.contains(*need));
     problems.extend(missing.map(|need| format!("{need} must land first")));
     let runner = project.runner(options);
-    let closing = project.cases(project.units.closing(&project.suite, name));
-    let due: BTreeSet<CaseId> = closing
+    let owned = project.cases(project.units.closing(&project.suite, name));
+    let due: BTreeSet<CaseId> = owned
         .iter()
         .filter(|(test, _)| !project.units.waits(&test.path))
         .map(|(test, mode)| CaseId::new(test, *mode))
         .collect();
-    let closing: BTreeSet<CaseId> = closing.iter().map(|(test, mode)| CaseId::new(test, *mode)).collect();
+    let closing: BTreeSet<CaseId> = owned.iter().map(|(test, mode)| CaseId::new(test, *mode)).collect();
     let step = if options.land { 1 } else { SAMPLE_STEP };
     let others: BTreeSet<&CaseId> = project.score.passing.iter().step_by(step).collect();
     let wanted = |id: &CaseId| closing.contains(id) || others.contains(id);
@@ -202,6 +202,20 @@ pub fn unit(name: &str, options: &Options) -> Done {
     let open = results.iter().filter(|(id, outcome)| *outcome != Outcome::Pass && due.contains(id)).count();
     let regressions: Vec<String> = regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect();
     print_problems("Regressions", &regressions);
+    if open == 0 && regressions.is_empty() && problems.is_empty() {
+        let passing: BTreeSet<_> = results.iter().filter(|(_, outcome)| *outcome == Outcome::Pass).map(|(id, _)| id).collect();
+        let sample = stress_sample(owned, &passing);
+        if !sample.is_empty() {
+            println!("\nCollection stress:");
+            let stressed = Runner { gc_stress: true, ..runner }.run(&sample)?;
+            print_results(&stressed, options.failures);
+            for (id, outcome) in stressed {
+                if outcome != Outcome::Pass {
+                    problems.push(format!("{id} with --gc-stress: {}", outcome.describe()));
+                }
+            }
+        }
+    }
     print_problems("Problems", &problems);
 
     let met = open == 0 && regressions.is_empty() && problems.is_empty();
@@ -222,6 +236,19 @@ pub fn unit(name: &str, options: &Options) -> Done {
         problems.len()
     );
     Ok(met)
+}
+
+fn stress_sample<'a>(
+    mut cases: Vec<(&'a Test, Mode)>, passing: &BTreeSet<&CaseId>,
+) -> Vec<(&'a Test, Mode)> {
+    cases.retain(|(test, mode)| passing.contains(&CaseId::new(test, *mode)));
+    if cases.iter().any(|(test, _)| test.negative.is_none()) {
+        cases.retain(|(test, _)| test.negative.is_none());
+    }
+    if cases.len() <= 3 {
+        return cases;
+    }
+    vec![cases[0], cases[cases.len() / 2], cases[cases.len() - 1]]
 }
 
 /// Changes since the unit's branch left `main` that lie outside its files. Cargo.lock follows the
@@ -352,7 +379,9 @@ fn print_results(results: &Results, failures: usize) {
         *kinds.entry(kind).or_default() += 1;
     }
     let shown = |outcome: &Outcome| !matches!(outcome, Outcome::Pass | Outcome::Unsupported(_));
-    for (id, outcome) in results.iter().filter(|(_, outcome)| shown(outcome)).take(failures) {
+    let errors = results.iter().filter(|(_, outcome)| shown(outcome));
+    let gaps = results.iter().filter(|(_, outcome)| matches!(outcome, Outcome::Unsupported(_)));
+    for (id, outcome) in errors.chain(gaps).take(failures) {
         println!("{id}: {}", outcome.describe());
     }
     let mut unsupported: Vec<_> = unsupported.into_iter().collect();
