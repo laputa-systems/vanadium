@@ -18,11 +18,16 @@ use web_css::SelectorQuery;
 use web_dom::{ATTRIBUTE_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
 mod exception;
+mod nodes;
 
 cell! { struct Document: Object {
-    index: Gc<Index>, element_prototype: Value, exception_prototype: Value, attribute_budget: usize
+    index: Gc<Index>, element_prototype: Value, text_prototype: Value, comment_prototype: Value,
+    doctype_prototype: Value, exception_prototype: Value, attribute_budget: usize
 } }
-cell! { struct Element: Object { document: Gc<Document>, number: usize } }
+cell! { struct ChildNode: Object { document: Gc<Document>, number: usize } }
+cell! { struct Element: ChildNode {} }
+cell! { struct CharacterData: ChildNode {} }
+cell! { struct DocumentType: ChildNode {} }
 
 const PROPERTY: Attributes = Attributes { enumerable: true, ..Attributes::TAG };
 
@@ -36,32 +41,26 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     if !root.wrapper().same_bits(Value::undefined()) {
         return Err(cx.unsupported("multiple worlds for one document"));
     }
-    let document = cx.object()?;
+    let interfaces = nodes::install(cx)?;
+    let document = interfaces.document;
     cx.install(document, &[
         constant(Symbol::ToStringTag, "HTMLDocument"),
         accessor("title", Some(title), Some(document_mutation)).attributes(PROPERTY),
         getter("documentElement", |cx, args| find_tag(cx, args, "html")).attributes(PROPERTY),
         getter("head", |cx, args| find_tag(cx, args, "head")).attributes(PROPERTY),
-        getter("parentElement", |cx, args| parent(cx, args, false)).attributes(PROPERTY),
-        getter("parentNode", |cx, args| parent(cx, args, true)).attributes(PROPERTY),
         getter("firstElementChild", |cx, args| document_child(cx, args, Child::First)).attributes(PROPERTY),
         getter("lastElementChild", |cx, args| document_child(cx, args, Child::Last)).attributes(PROPERTY),
         getter("childElementCount", |cx, args| document_child(cx, args, Child::Count)).attributes(PROPERTY),
         accessor("body", Some(|cx, args| find_tag(cx, args, "body")), Some(document_mutation)).attributes(PROPERTY),
-        getter("textContent", |cx, args| {
-            document_receiver(cx, args.this())?;
-            Ok(Value::null())
-        }).attributes(PROPERTY),
+        getter("doctype", nodes::doctype).attributes(PROPERTY),
         method("getElementById", 1, get_by_id).attributes(Attributes::ORDINARY),
         method("querySelector", 1, |cx, args| {
             query(cx, args, document_receiver(cx, args.this())?, 0, Query::First)
         }).attributes(Attributes::ORDINARY),
     ])?;
-    let element = cx.object()?;
+    let element = interfaces.element;
     cx.install(element, &[
         constant(Symbol::ToStringTag, "Element"),
-        getter("parentElement", |cx, args| parent(cx, args, false)).attributes(PROPERTY),
-        getter("parentNode", |cx, args| parent(cx, args, true)).attributes(PROPERTY),
         getter("firstElementChild", |cx, args| element_child(cx, args, Child::First)).attributes(PROPERTY),
         getter("lastElementChild", |cx, args| element_child(cx, args, Child::Last)).attributes(PROPERTY),
         getter("childElementCount", |cx, args| element_child(cx, args, Child::Count)).attributes(PROPERTY),
@@ -72,7 +71,6 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
             Some(|cx, args| set_reflected(cx, args, "id"))).attributes(PROPERTY),
         accessor("className", Some(|cx, args| reflected(cx, args, "class")),
             Some(|cx, args| set_reflected(cx, args, "class"))).attributes(PROPERTY),
-        accessor("textContent", Some(text_content), Some(element_mutation)).attributes(PROPERTY),
         method("getAttribute", 1, get_attribute).attributes(Attributes::ORDINARY),
         method("hasAttribute", 1, has_attribute).attributes(Attributes::ORDINARY),
         method("setAttribute", 2, set_attribute).attributes(Attributes::ORDINARY),
@@ -83,7 +81,8 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     ])?;
     let base = cx.object_base(document, None)?;
     let exception = exception::install(cx)?;
-    let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, exception, ATTRIBUTE_BUDGET))?.into();
+    let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
+        interfaces.comment, interfaces.doctype, exception, ATTRIBUTE_BUDGET))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }
@@ -96,17 +95,12 @@ fn document_mutation(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     Err(cx.unsupported("DOM mutation"))
 }
 
-fn element_mutation(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    element_receiver(cx, args.this())?;
-    Err(cx.unsupported("DOM mutation"))
-}
-
 fn document_receiver(cx: &Context, receiver: Value) -> JsResult<Gc<Document>> {
     receiver.downcast::<Document>().ok_or_else(|| cx.type_error("Illegal invocation"))
 }
 
-fn element_receiver(cx: &Context, receiver: Value) -> JsResult<Lease<Element>> {
-    receiver.downcast::<Element>().and_then(Gc::borrow).ok_or_else(|| cx.type_error("Illegal invocation"))
+fn element_receiver(cx: &Context, receiver: Value) -> JsResult<Lease<ChildNode>> {
+    receiver.downcast::<Element>().map(Gc::upcast).and_then(Gc::borrow).ok_or_else(|| cx.type_error("Illegal invocation"))
 }
 
 fn index(document: Gc<Document>) -> Lease<Index> {
@@ -140,8 +134,15 @@ fn wrap(cx: &Context, document: Gc<Document>, number: Option<usize>) -> JsResult
     let node = node(&index(document), number);
     let existing = node.wrapper();
     if !existing.same_bits(Value::undefined()) { return Ok(existing); }
-    let prototype = document.borrow().expect("the window traces its document").element_prototype.get();
-    let wrapper = cx.heap().try_alloc(Element::new(cx.object_base(prototype, None)?, document, number))?.into();
+    let owner = document.borrow().expect("the window traces its document");
+    let child = |prototype| Ok::<_, js_engine::Throw>(ChildNode::new(cx.object_base(prototype, None)?, document, number));
+    let wrapper = match &*node.data() {
+        Data::Document => document.into(),
+        Data::Element(_) => cx.heap().try_alloc(Element::new(child(owner.element_prototype.get())?))?.into(),
+        Data::Doctype => cx.heap().try_alloc(DocumentType::new(child(owner.doctype_prototype.get())?))?.into(),
+        Data::Text(_) => cx.heap().try_alloc(CharacterData::new(child(owner.text_prototype.get())?))?.into(),
+        Data::Comment(_) => cx.heap().try_alloc(CharacterData::new(child(owner.comment_prototype.get())?))?.into(),
+    };
     node.set_wrapper(wrapper);
     Ok(wrapper)
 }
@@ -151,22 +152,11 @@ fn find_tag(cx: &Context, args: Args<'_>, tag: &str) -> JsResult<Value> {
     wrap(cx, document, find(cx, document, |element| element.tag == tag)?)
 }
 
-fn parent_number(cx: &Context, element: &Element) -> JsResult<usize> {
+fn parent_number(cx: &Context, element: &ChildNode) -> JsResult<usize> {
     let number = element.number.get();
     node(&index(element.document.get()), number).parent()
         .filter(|&parent| parent < number)
         .ok_or_else(|| cx.range_error("Invalid DOM parent"))
-}
-
-fn parent(cx: &Context, args: Args<'_>, include_document: bool) -> JsResult<Value> {
-    if args.this().downcast::<Document>().is_some() { return Ok(Value::null()); }
-    let element = element_receiver(cx, args.this())?;
-    let document = element.document.get();
-    match parent_number(cx, &element)? {
-        0 if include_document => Ok(document.into()),
-        0 => Ok(Value::null()),
-        number => wrap(cx, document, Some(number)),
-    }
 }
 
 enum Child { First, Last, Count, Before(usize), After(usize) }
@@ -318,7 +308,7 @@ fn attribute_value(cx: &Context, value: Value) -> JsResult<String> {
     })?
 }
 
-fn update(cx: &Context, element: &Element, name: &str, value: Option<Value>) -> JsResult<Value> {
+fn update(cx: &Context, element: &ChildNode, name: &str, value: Option<Value>) -> JsResult<Value> {
     let value = value.map(|v| attribute_value(cx, v)).transpose()?;
     cx.poll()?;
     let document = element.document.get().borrow().expect("the element traces its document");
@@ -356,18 +346,6 @@ fn remove_attribute(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let element = element_receiver(cx, args.this())?;
     let Some(name) = attribute_name(cx, argument(cx, args)?)? else { return Ok(Value::undefined()); };
     update(cx, &element, &name, None)
-}
-
-fn text_content(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let element = element_receiver(cx, args.this())?;
-    let index = index(element.document.get());
-    let number = element.number.get();
-    let mut text = String::new();
-    for i in number + 1..node(&index, number).end() {
-        cx.poll()?;
-        if let Data::Text(value) = &*node(&index, i).data() { text.push_str(value); }
-    }
-    cx.string(&text)
 }
 
 fn title(cx: &Context, args: Args<'_>) -> JsResult<Value> {
