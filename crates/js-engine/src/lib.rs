@@ -89,6 +89,11 @@ mod hook_tests {
             ("(0, eval)('')", false),
             ("function local(eval) { return eval('') } local(function() { return false; })", false),
             ("Function(true)", true),
+            ("function ret() { try { return 1; } finally { return 2; } } ret() === 2", true),
+            ("var n = 0; for (;;) { try { if (!n) continue; break; } finally { n++; } } n === 2", true),
+            ("try { try { throw 3; } finally { n++; } } catch (e) { n === e; }", true),
+            ("var o = { x: true, getX() { return this.x } }; (o?.getX)?.()", true),
+            ("delete o?.x && !('x' in o)", true),
             ("function literal() { return /foo/g; } literal() !== literal()", true),
         ] {
             let mut units = Buf::new();

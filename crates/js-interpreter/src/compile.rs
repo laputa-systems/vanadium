@@ -52,7 +52,7 @@ fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id
         &f.body
     } else { &program.body };
     let scope = function.map_or(0, |(_, f)| f.scope);
-    let mut compiler = Compiler { cx, program, code, source, scope, constants: cx.list(), next: 0, exit: None, resume: None, chain: None };
+    let mut compiler = Compiler { cx, program, code, source, scope, constants: cx.list(), next: 0, exit: None, resume: None, chain: None, return_target: None };
     compiler.bindings(scope, true)?;
     compiler.body(body)?;
     if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
@@ -71,6 +71,7 @@ struct Compiler<'a> {
     exit: Option<usize>,
     resume: Option<usize>,
     chain: Option<usize>,
+    return_target: Option<usize>,
 }
 
 impl Compiler<'_> {
@@ -196,7 +197,7 @@ impl Compiler<'_> {
             Kind::Return(expr) => {
                 if let Some(expr) = expr { self.visit(*expr)?; }
                 else { self.emit(Constant(self.pool(Value::undefined())?)); }
-                self.emit(Return);
+                self.emit(self.return_target.map_or(Return, Jump));
             }
             Kind::If { test, then, otherwise } => {
                 self.visit(*test)?;
@@ -253,18 +254,7 @@ impl Compiler<'_> {
                 self.bind(exit)?;
                 self.exit = old;
             }
-            Kind::Try { body, catch: Some((name, catch)), finally: None } => {
-                let saved = self.reserve(1)?;
-                self.emit(SaveEnvironment(saved));
-                let start = self.position();
-                self.visit(*body)?;
-                let end = self.forward(None);
-                self.code.handlers.push(super::Handler { start, end, target: self.position(), saved });
-                self.emit(Catch(name.as_ref().map(|s| self.pool(cx.string(s)?)).transpose()?));
-                self.visit(*catch)?;
-                self.emit(ExitScope);
-                self.bind(end)?;
-            }
+            Kind::Try { body, catch, finally } => self.protected(*body, catch.as_ref(), *finally)?,
             Kind::Throw(expr) => { self.visit(*expr)?; self.emit(Throw); }
             Kind::Expression(expr) => self.visit(*expr)?,
             Kind::Identifier(name) => {
@@ -332,6 +322,10 @@ impl Compiler<'_> {
             Kind::Assign(op, target, value) => self.assignment(*op, *target, *value)?,
             Kind::Update { op, target, prefix } => self.update(*target, *op, *prefix)?,
             Kind::Unary(Op::Delete, value) => match &self.program.node(*value).kind {
+                Kind::Chain(inner) => {
+                    let receiver = self.reserve(1)?;
+                    self.chain_reference(*inner, receiver, true)?;
+                }
                 Kind::Member(obj, key) => {
                     let receiver = self.reserve(1)?;
                     self.visit(*obj)?;
@@ -377,7 +371,6 @@ impl Compiler<'_> {
             Kind::ForOf { .. } => self.extended_loop(id),
             Kind::RegExp(source, flags) => self.emit(RegExpLiteral(self.pool(cx.utf16(source)?)?, self.pool(cx.utf16(flags)?)?)),
             Kind::Label(..) | Kind::BreakLabel(..) | Kind::ContinueLabel(..) => self.extended_loop(id),
-            Kind::Try { .. } => self.emit(Unsupported("try-finally")),
         }
         self.next = next;
         Ok(())

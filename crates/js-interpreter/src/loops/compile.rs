@@ -72,6 +72,59 @@ impl Compiler<'_> {
 }
 
 impl Compiler<'_> {
+    pub(super) fn protected(&mut self, body: Id, catch: Option<&(Option<String>, Id)>, finally: Option<Id>) -> JsResult<()> {
+        let saved = self.reserve(1)?;
+        self.emit(SaveEnvironment(saved));
+        let Some(finally) = finally else { return self.try_catch(body, catch, saved); };
+        let state = self.reserve(2)?;
+        let entry = self.forward(None);
+        let cleanup = self.forward(None);
+        let old_return = self.return_target.replace(self.position());
+        self.emit(InvokeFinally(cleanup, state));
+        self.emit(old_return.map_or(Return, Jump));
+        let old_exit = self.exit;
+        if let Some(exit) = old_exit {
+            self.exit = Some(self.position());
+            self.emit(InvokeFinally(cleanup, state));
+            self.emit(Jump(exit));
+        }
+        let old_resume = self.resume;
+        if let Some(resume) = old_resume {
+            self.resume = Some(self.position());
+            self.emit(InvokeFinally(cleanup, state));
+            self.emit(Jump(resume));
+        }
+        self.bind(entry)?;
+        let start = self.position();
+        self.try_catch(body, catch, saved)?;
+        let end = self.position();
+        self.return_target = old_return;
+        self.exit = old_exit;
+        self.resume = old_resume;
+        self.emit(InvokeFinally(cleanup, state));
+        let after = self.forward(None);
+        self.code.handlers.push(crate::Handler { start, end, target: self.position(), saved });
+        self.emit(InvokeFinally(cleanup, state));
+        self.emit(Throw);
+        self.bind(cleanup)?;
+        self.emit(RestoreEnvironment(saved));
+        self.visit(finally)?;
+        self.emit(ResumeFinally(state));
+        self.bind(after)
+    }
+
+    fn try_catch(&mut self, body: Id, catch: Option<&(Option<String>, Id)>, saved: usize) -> JsResult<()> {
+        let start = self.position();
+        self.visit(body)?;
+        let Some((name, catch)) = catch else { return Ok(()); };
+        let end = self.forward(None);
+        self.code.handlers.push(crate::Handler { start, end, target: self.position(), saved });
+        self.emit(Catch(name.as_ref().map(|s| self.pool(self.cx.string(s)?)).transpose()?));
+        self.visit(*catch)?;
+        self.emit(ExitScope);
+        self.bind(end)
+    }
+
     pub(super) fn extended_loop(&mut self, id: Id) {
         self.emit(match self.program.node(id).kind {
             Kind::ForOf { .. } => ForOf,

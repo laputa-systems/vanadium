@@ -66,6 +66,29 @@ impl Compiler<'_> {
 }
 
 impl Compiler<'_> {
+    pub(super) fn chain_reference(&mut self, inner: Id, receiver: usize, delete: bool) -> JsResult<()> {
+        let start = self.forward(None);
+        let saved = self.chain.replace(self.position());
+        self.emit(Constant(self.pool(if delete { Value::bool(true) } else { Value::undefined() })?));
+        let end = self.forward(None);
+        self.bind(start)?;
+        if let Kind::Member(obj, key) | Kind::OptionalMember(obj, key) = self.program.node(inner).kind {
+            self.visit(obj)?;
+            if matches!(self.program.node(inner).kind, Kind::OptionalMember(..)) {
+                self.emit(BranchNullish(self.chain.ok_or(js_runtime::Limit)?));
+            }
+            self.emit(Save(receiver));
+            self.visit(key)?;
+            self.emit(if delete { Delete(receiver) } else { Get(receiver) });
+        } else {
+            self.visit(inner)?;
+            if delete { self.emit(Constant(self.pool(Value::bool(true))?)); }
+        }
+        self.bind(end)?;
+        self.chain = saved;
+        Ok(())
+    }
+
     pub(super) fn delete_binding(&mut self, name: &str) -> JsResult<()> {
         self.emit(DeleteBinding(self.pool(self.cx.string(name)?)?));
         Ok(())

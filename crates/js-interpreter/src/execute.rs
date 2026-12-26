@@ -224,6 +224,16 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 if let Some(value) = loops::next(cx, registers.get(base + reg))? { acc = value; }
                 else { frame.pc.set(done); }
             }
+            InvokeFinally(cleanup, state) => {
+                registers.set(base + state, Value::number(frame.pc.get() as f64));
+                registers.set(base + state + 1, acc);
+                frame.pc.set(cleanup);
+            }
+            ResumeFinally(state) => {
+                let pc = registers.get(base + state).as_number().expect("finally resumes its saved instruction pointer");
+                frame.pc.set(pc as usize);
+                acc = registers.get(base + state + 1);
+            }
             Jump(to) => frame.pc.set(to),
             Branch(test, to) => if cx.to_boolean(acc) == test { frame.pc.set(to); },
             CopyProperties(i) => objects::copy_properties(cx, registers.get(base + i), acc)?,
