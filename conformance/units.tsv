@@ -55,6 +55,9 @@ web-realm	expert	web-markup	crates/js-engine crates/web-api-dom crates/web-page	
 web-evaluation	expert	web-protocol	crates/web-protocol	-	-
 web-depth	expert	web-markup	crates/web-dom crates/web-layout crates/web-html crates/web-page/src/tests.rs	-	-
 web-flow	expert	web-depth	crates/web-html crates/web-layout	-	-
+web-styles	expert	web-lengths web-flow	crates/web-css/src/lib.rs crates/web-css/src/syntax.rs crates/web-layout	-	-
+web-attributes	expert	web-realm	crates/web-dom crates/web-api-dom crates/web-page/src/live/tests.rs	-	-
+web-scripts	expert	web-realm web-flow	crates/web-html crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/scripts.rs crates/web-page/src/tests.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

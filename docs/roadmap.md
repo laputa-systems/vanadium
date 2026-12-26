@@ -81,6 +81,12 @@ Manganese `81ff615a` uses the page protocol at `fb3aa78`. It starts a filtered p
 
 Evaluation messages landed at `69cc517`. At `5ddcc05`, the 3000-level document round-trips and renders on a 256 KiB stack with 2000 sibling leaves. Hydrogen flattens this HTML at 511 levels. Keep all levels for the live DOM. See the reproduction in `41cb9a4`.
 
+The first live page landed at `becc1ea`. The new shell-independent initialization keeps test functions off the window. JavaScript can read elements and titles. Repeated frames share the style sheet. A full run kept 28349 passes but timed out on `test262/staging/sm/expressions/nullish-coalescing.js#sloppy`, including the isolated retry. The test calls its assertion function 1.3 million times before reaching unsupported eval. Reduce call overhead and rerun with the existing limit.
+
+- `web-styles` respects CSS strings in rule scanning and comment handling. Reset the matching and inline style budgets per layout while preserving aggregate limits for each sheet and frame. Script and metadata elements are hidden by default.
+- `web-attributes` adds live attributes on existing HTML elements. Check identity and changes to id lookup, attribute order, serialization and rendering across collections. Bound mutation memory and reject changes requiring resource loading or active content until the host can honor them.
+- `web-scripts` runs inline classic scripts at their actual position during parsing, with jobs drained between scripts. Test script text, DOM visibility before and after insertion, error paths and retained globals. External scripts and other unimplemented modes must still report unsupported. Do not inject any test source into the engine.
+
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
