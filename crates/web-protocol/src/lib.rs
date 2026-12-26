@@ -38,6 +38,16 @@
 //! authority over resource requests and cookies. The [ToPage::Commit] path
 //! remains origin-relative and independent of this address.
 //!
+//! # Synchronous localStorage
+//!
+//! [FromPage::LocalStorage] uses the ID of a pending script turn. Before
+//! allocating attachment buffers or touching storage, the browser checks
+//! [FromPage::validate_storage], verifies any sealed attachment against
+//! [FromPage::attachment_len] and checks access for the current document.
+//! It selects the storage area and key order and applies quota atomically.
+//! [ToPage::StorageResult] completes only that exchange. The page checks
+//! [ToPage::validate_storage_reply] before accepting the result.
+//!
 //! # Parser-blocking resources
 //!
 //! Only a pending [ToPage::Commit] can receive a [FromPage::Fetch]. The
@@ -77,6 +87,7 @@ mod input;
 mod request;
 mod scroll;
 mod snapshot;
+mod storage;
 mod utf16;
 mod wire;
 
@@ -98,6 +109,8 @@ pub use request::RequestState;
 #[doc(inline)]
 pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
+#[doc(inline)]
+pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
 
 use std::fmt;
@@ -149,6 +162,9 @@ pub enum Error {
     ZeroSerial,
     UnknownDestination(u8),
     UnknownRequestState(u8),
+    UnknownStorageRequest(u8),
+    UnknownStorageResult(u8),
+    InvalidStorageLength,
     InvalidReference,
     InvalidStatus,
     InvalidCounters,
@@ -185,6 +201,9 @@ impl fmt::Display for Error {
             Self::ZeroSerial => "zero operation serial",
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
             Self::UnknownRequestState(code) => return write!(f, "unknown request state {code}"),
+            Self::UnknownStorageRequest(code) => return write!(f, "unknown storage request {code}"),
+            Self::UnknownStorageResult(code) => return write!(f, "unknown storage result {code}"),
+            Self::InvalidStorageLength => "storage key count exceeds the limit",
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidStatus => "invalid response status",
             Self::InvalidCounters => "invalid document counters",
@@ -288,7 +307,7 @@ impl fmt::Display for FetchFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Failure::from(*self).fmt(f) }
 }
 
-/// Browser requests and replies to nested fetches and document cookie operations.
+/// Browser requests and replies to nested fetch, cookie and storage operations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToPage {
     /// One sealed HTML attachment. The UTF-8 path begins with a single slash.
@@ -354,6 +373,8 @@ pub enum ToPage {
     CookieWritten { id: NonZeroU64, serial: NonZeroU32 },
     /// Report a denied or over-limit read or write without an attachment.
     CookieFailed { id: NonZeroU64, serial: NonZeroU32, reason: CookieFailure },
+    /// Complete the page's synchronous localStorage operation.
+    StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Take one queued GET. Expect [FromPage::Request] or [FromPage::Idle].
     TakeRequest { id: NonZeroU64 },
     /// Check a taken GET without completing it or authorizing any transfer.
@@ -441,6 +462,8 @@ pub enum FromPage {
     ReadCookie { id: NonZeroU64, serial: NonZeroU32 },
     /// Process one sealed UTF-8 document cookie assignment, including when empty.
     WriteCookie { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
+    /// Request a synchronous localStorage operation under the browser's authority.
+    LocalStorage { id: NonZeroU64, serial: NonZeroU32, request: StorageRequest },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -470,6 +493,11 @@ fn validate_path(path: &str) -> Result<(), Error> {
 }
 
 impl ToPage {
+    fn can_run_script(&self) -> bool {
+        matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. }
+            | Self::Mouse { .. } | Self::Wheel { .. } | Self::Response { .. } | Self::NetworkError { .. })
+    }
+
     /// Return the request identifier.
     pub fn id(&self) -> NonZeroU64 {
         match self {
@@ -479,7 +507,7 @@ impl ToPage {
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
             | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
-            | Self::SetAddress { id, .. }
+            | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
@@ -539,6 +567,7 @@ impl ToPage {
             }
             Self::SetAddress { bytes: 0, .. } => Err(Error::InvalidAddress),
             Self::SetAddress { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
+            Self::StorageResult { result, .. } => result.attachment_len(),
             Self::CookieValue { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::CookieWritten { .. } | Self::CookieFailed { .. } => Ok(None),
             Self::Fetched { path, bytes, .. } => {
@@ -584,7 +613,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
-            | Self::AddressSet { id }
+            | Self::AddressSet { id } | Self::LocalStorage { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -639,6 +668,7 @@ impl FromPage {
                 }
                 Ok(None)
             }
+            Self::LocalStorage { request, .. } => request.attachment_len(),
             Self::ReadCookie { .. } => Ok(None),
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::Fetch { reference, .. } | Self::Request { reference, .. } => {

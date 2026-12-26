@@ -28,6 +28,10 @@
 //! Cookie messages begin with a nonzero u32 cookie serial. WriteCookie and
 //! CookieValue append a u32 byte count. CookieFailed appends one reason byte.
 //! ReadCookie and CookieWritten carry only the serial.
+//! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
+//! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
+//! u32 key then value byte counts. Length and Text results add a u32 key
+//! count or byte count respectively. Other storage variants add no fields.
 //! SetIdentity carries u16-prefixed UTF-8 user agent and platform, then a u8
 //! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
 //! SetAddress carries the u32 byte count of the UTF-8 address. AddressSet is empty.
@@ -40,8 +44,8 @@
 
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
-    MAX_RESOURCE_PACKET,
-    MouseAction, MouseInput, Primitive, RequestState, ToPage, ViewportMetrics, WheelInput,
+    MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, StorageRequest,
+    StorageResult, ToPage, ViewportMetrics, WheelInput,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -86,6 +90,7 @@ const COOKIE_WRITTEN: u8 = 31;
 const COOKIE_FAILED: u8 = 32;
 const WHEEL: u8 = 33;
 const SET_ADDRESS: u8 = 34;
+const STORAGE_RESULT: u8 = 35;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -117,6 +122,7 @@ const READ_COOKIE: u8 = 27;
 const WRITE_COOKIE: u8 = 28;
 const WHEEL_PROCESSED: u8 = 29;
 const ADDRESS_SET: u8 = 30;
+const LOCAL_STORAGE: u8 = 31;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -178,6 +184,88 @@ impl Destination {
             Self::CLASSIC_SCRIPT => Ok(Self::ClassicScript),
             _ => Err(Error::UnknownDestination(code)),
         }
+    }
+}
+
+fn storage_packet(
+    direction: Direction, tag: u8, id: NonZeroU64, serial: NonZeroU32, code: u8, fields: &[u32],
+) -> Vec<u8> {
+    let mut out = header(direction, tag, id, 5 + std::mem::size_of_val(fields));
+    out.extend_from_slice(&serial.get().to_le_bytes());
+    out.push(code);
+    for field in fields { out.extend_from_slice(&field.to_le_bytes()); }
+    out
+}
+
+impl StorageRequest {
+    const LENGTH: u8 = 1;
+    const KEY: u8 = 2;
+    const GET: u8 = 3;
+    const SET: u8 = 4;
+    const REMOVE: u8 = 5;
+    const CLEAR: u8 = 6;
+
+    fn packet(self, id: NonZeroU64, serial: NonZeroU32) -> Vec<u8> {
+        let packet = |code, fields: &[u32]| storage_packet(Direction::From, LOCAL_STORAGE, id, serial, code, fields);
+        match self {
+            Self::Length => packet(Self::LENGTH, &[]),
+            Self::Key { index } => packet(Self::KEY, &[index]),
+            Self::Get { key_bytes } => packet(Self::GET, &[key_bytes]),
+            Self::Set { key_bytes, value_bytes } => packet(Self::SET, &[key_bytes, value_bytes]),
+            Self::Remove { key_bytes } => packet(Self::REMOVE, &[key_bytes]),
+            Self::Clear => packet(Self::CLEAR, &[]),
+        }
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(match reader.byte()? {
+            Self::LENGTH => Self::Length,
+            Self::KEY => Self::Key { index: reader.number()? },
+            Self::GET => Self::Get { key_bytes: reader.number()? },
+            Self::SET => Self::Set { key_bytes: reader.number()?, value_bytes: reader.number()? },
+            Self::REMOVE => Self::Remove { key_bytes: reader.number()? },
+            Self::CLEAR => Self::Clear,
+            code => return Err(Error::UnknownStorageRequest(code)),
+        })
+    }
+}
+
+impl StorageResult {
+    const LENGTH: u8 = 1;
+    const TEXT: u8 = 2;
+    const MISSING: u8 = 3;
+    const DONE: u8 = 4;
+    const DENIED: u8 = 5;
+    const QUOTA: u8 = 6;
+    const LIMIT: u8 = 7;
+    const INTERNAL: u8 = 8;
+
+    fn packet(self, id: NonZeroU64, serial: NonZeroU32) -> Vec<u8> {
+        let packet = |code, fields: &[u32]| storage_packet(Direction::To, STORAGE_RESULT, id, serial, code, fields);
+        match self {
+            Self::Length(count) => packet(Self::LENGTH, &[count]),
+            Self::Text { bytes } => packet(Self::TEXT, &[bytes]),
+            Self::Missing => packet(Self::MISSING, &[]),
+            Self::Done => packet(Self::DONE, &[]),
+            Self::Denied => packet(Self::DENIED, &[]),
+            Self::Quota => packet(Self::QUOTA, &[]),
+            Self::Limit => packet(Self::LIMIT, &[]),
+            Self::Internal => packet(Self::INTERNAL, &[]),
+        }
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(match reader.byte()? {
+            Self::LENGTH => Self::Length(reader.number()?),
+            Self::TEXT => Self::Text { bytes: reader.number()? },
+            Self::MISSING => Self::Missing,
+            Self::DONE => Self::Done,
+            Self::DENIED => Self::Denied,
+            Self::QUOTA => Self::Quota,
+            Self::LIMIT => Self::Limit,
+            Self::INTERNAL => Self::Internal,
+            code => return Err(Error::UnknownStorageResult(code)),
+        })
     }
 }
 
@@ -449,6 +537,7 @@ impl ToPage {
                 append_text(&mut out, path)?;
                 out
             }
+            Self::StorageResult { id, serial, result } => result.packet(*id, *serial),
             Self::CookieValue { id, serial, bytes } => pair(Direction::To, COOKIE_VALUE, *id, serial.get(), *bytes),
             Self::CookieWritten { id, serial } => word(Direction::To, COOKIE_WRITTEN, *id, serial.get()),
             Self::CookieFailed { id, serial, reason } => {
@@ -534,6 +623,9 @@ impl ToPage {
             CHECK_REQUEST => Self::CheckRequest { id, serial: reader.request_serial()? },
             NETWORK_ERROR => Self::NetworkError { id, serial: reader.request_serial()? },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
+            STORAGE_RESULT => Self::StorageResult {
+                id, serial: reader.serial()?, result: StorageResult::read(&mut reader)?,
+            },
             COOKIE_VALUE => Self::CookieValue { id, serial: reader.serial()?, bytes: reader.number()? },
             COOKIE_WRITTEN => Self::CookieWritten { id, serial: reader.serial()? },
             COOKIE_FAILED => Self::CookieFailed {
@@ -582,6 +674,7 @@ impl FromPage {
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
+            Self::LocalStorage { id, serial, request } => request.packet(id, serial),
             Self::ReadCookie { id, serial } => word(Direction::From, READ_COOKIE, id, serial.get()),
             Self::WriteCookie { id, serial, bytes } => pair(Direction::From, WRITE_COOKIE, id, serial.get(), bytes),
             Self::AddressSet { id } => header(Direction::From, ADDRESS_SET, id, 0),
@@ -652,6 +745,9 @@ impl FromPage {
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
+            LOCAL_STORAGE => Self::LocalStorage {
+                id, serial: reader.serial()?, request: StorageRequest::read(&mut reader)?,
+            },
             READ_COOKIE => Self::ReadCookie { id, serial: reader.serial()? },
             WRITE_COOKIE => Self::WriteCookie { id, serial: reader.serial()?, bytes: reader.number()? },
             ADDRESS_SET => Self::AddressSet { id },
