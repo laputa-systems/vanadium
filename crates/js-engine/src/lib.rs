@@ -285,6 +285,61 @@ mod tests {
     }
 
     #[test]
+    fn property_references_convert_the_key_at_each_access() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        for source in [
+            "var log = '', obj = {}, key = { toString() { log += 'K'; return 'x' } }; \
+             (log += 'B', obj)[(log += 'P', key)] = (log += 'V', 4); log === 'BPVK' && obj.x === 4",
+            "function f() { 'use strict'; var n = 0, obj = { x: 7 }, \
+             key = { toString() { return ++n === 1 ? 'x' : 'y' } }; \
+             obj[key] += 2; return n === 2 && obj.x === 7 && obj.y === 9 } f()",
+            "var n = 0, obj = { x: 1 }, key = { toString() { n++; return 'x' } }; \
+             obj[key] ||= 42; var old = obj[key]++; n === 3 && old === 1 && obj.x === 2",
+            "function f() { var n = 0, key = { toString() { throw 42 } }; \
+             try { null[key] = ++n } catch (e) { return e instanceof TypeError && n === 1 } } f()",
+            "function f() { 'use strict'; var key = { toString() { throw 42 } }; \
+             try { undefined[key] = (() => { throw 7 })() } catch (e) { return e === 7 } } f()",
+            "function f() { var obj = { x: 3 }, n = 0, key = { toString() { if (++n === 2) throw 9; return 'x' } }; \
+             try { obj[key] *= 3 } catch (e) { return e === 9 && obj.x === 3 } } f()",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn property_names_use_the_evaluated_key_for_anonymous_definitions() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        for source in [
+            "var obj = {}; obj.a = function() {}; obj.a.name === ''",
+            "var n = 0, key = { toString() { n++; return 'a' } }; \
+             var obj = { [key]: (function() {}), b: function named() {}, c: (0, function() {}), 7: () => 3 }; \
+             n === 1 && obj.a.name === 'a' && obj.b.name === 'named' && obj.c.name === '' && obj[7].name === '7'",
+            "var sym = Symbol(''), other = Symbol(), obj = { get [sym]() {}, set [other](v) {}, [Symbol.iterator]() {} }; \
+             Object.getOwnPropertyDescriptor(obj, sym).get.name === 'get []' && \
+             Object.getOwnPropertyDescriptor(obj, other).set.name === 'set ' && obj[Symbol.iterator].name === '[Symbol.iterator]'",
+            "var obj = { ['\\ud800']: () => 1 }; var d = Object.getOwnPropertyDescriptor(obj['\\ud800'], 'name'); \
+             d.value === '\\ud800' && !d.enumerable && !d.writable && d.configurable",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn property_ownership_operations_differ_in_conversion_order() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        let result = script(&cx, "var key = { toString() { throw 3 } }, first, second; \
+            try { Object.hasOwn(null, key) } catch (e) { first = e instanceof TypeError } \
+            try { Object.prototype.hasOwnProperty.call(null, key) } catch (e) { second = e === 3 } first && second")?;
+        assert_eq!(result.as_bool(), Some(true));
+        Ok(())
+    }
+
+    #[test]
     fn mapped_arguments_follow_only_supplied_last_parameters() -> JsResult<()> {
         let cx = Context::new(8 << 20, true)?;
         initialize(&cx)?;

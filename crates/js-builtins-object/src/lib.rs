@@ -1,4 +1,4 @@
-//! Intrinsic tables for object.
+//! Partial port of V8 src/builtins/builtins-object-gen.cc: ownership checks without optimized paths.
 
 use js_runtime::{
     Args, Array, Constructor, Context, Date, Entry, Function, Gc, JsError, JsResult, JsString,
@@ -12,7 +12,7 @@ const OBJECT_STATICS: &[Entry] = &[
     unsupported_method("getOwnPropertyDescriptors", 1, "Object.getOwnPropertyDescriptors"),
     method("getOwnPropertyNames", 1, |cx, args| keys(cx, args, false, false)),
     method("getOwnPropertySymbols", 1, |cx, args| keys(cx, args, true, false)),
-    method("hasOwn", 2, |cx, args| has_own(cx, args.get(0), args.get(1))),
+    method("hasOwn", 2, has_own),
     method("is", 2, |cx, args| Ok(Value::bool(cx.same_value(args.get(0), args.get(1))))),
     unsupported_method("preventExtensions", 1, "Object.preventExtensions"),
     unsupported_method("seal", 1, "Object.seal"),
@@ -35,7 +35,7 @@ const OBJECT_STATICS: &[Entry] = &[
 const OBJECT_PROTOTYPE: &[Entry] = &[
     unsupported_method("__defineGetter__", 2, "Object.prototype.__defineGetter__"),
     unsupported_method("__defineSetter__", 2, "Object.prototype.__defineSetter__"),
-    method("hasOwnProperty", 1, |cx, args| has_own(cx, args.this(), args.get(0))),
+    method("hasOwnProperty", 1, has_own_property),
     unsupported_method("__lookupGetter__", 1, "Object.prototype.__lookupGetter__"),
     unsupported_method("__lookupSetter__", 1, "Object.prototype.__lookupSetter__"),
     unsupported_method("isPrototypeOf", 1, "Object.prototype.isPrototypeOf"),
@@ -97,9 +97,16 @@ fn keys(cx: &Context, args: Args<'_>, symbols: bool, enumerable: bool) -> JsResu
     Ok(result)
 }
 
-fn has_own(cx: &Context, object: Value, name: Value) -> JsResult<Value> {
-    let key = cx.to_property_key(name)?;
-    Ok(Value::bool(cx.own_property(cx.to_object(object)?, key)?.is_some()))
+fn has_own(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let object = cx.to_object(args.get(0))?;
+    let key = cx.to_property_key(args.get(1))?;
+    Ok(Value::bool(cx.own_property(object, key)?.is_some()))
+}
+
+fn has_own_property(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let key = cx.to_property_key(args.get(0))?;
+    let object = cx.to_object(args.this())?;
+    Ok(Value::bool(cx.own_property(object, key)?.is_some()))
 }
 
 fn enumerable(cx: &Context, args: Args<'_>) -> JsResult<Value> {

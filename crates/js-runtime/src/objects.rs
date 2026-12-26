@@ -1,5 +1,5 @@
 //! Partial port of V8 src/objects/js-objects.cc: ordinary descriptors, prototype traversal and primitive conversion.
-//! Partial port of V8 src/objects/objects.cc: primitive conversions, addition, equality and array definitions.
+//! Partial port of V8 src/objects/objects.cc: primitive conversions, addition, equality, function names and array definitions.
 
 mod arguments;
 mod storage;

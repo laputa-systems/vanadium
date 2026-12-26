@@ -40,11 +40,11 @@ impl Compiler<'_> {
             self.emit(ToKey);
             self.emit(Save(object + 1));
             self.visit(value)?;
-            let method = match &self.program.node(value).kind {
-                Kind::Function(f) => f.method,
+            let naming = match &self.program.node(value).kind {
+                Kind::Function(f) if f.name.is_none() => Some(f.method.unwrap_or(js_parser::Method::Ordinary)),
                 _ => None,
             };
-            self.emit(Define(object, method));
+            self.emit(Define(object, naming));
         }
         Ok(())
     }

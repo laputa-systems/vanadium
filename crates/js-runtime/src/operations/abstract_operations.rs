@@ -1,4 +1,4 @@
-//! Partial port of V8 src/objects/objects.cc: primitive conversions, addition, equality and array definitions.
+//! Partial port of V8 src/objects/objects.cc: primitive conversions, addition, equality, function names and array definitions.
 //! Partial port of V8 src/objects/js-objects.cc: ordinary descriptors, prototype traversal and primitive conversion.
 
 use crate::{BigInt, Context, Descriptor, Gc, Intrinsic, JsResult, JsString, JsSymbol, Key, Object, PrimitiveWrapper, Shared, Symbol, Value};
