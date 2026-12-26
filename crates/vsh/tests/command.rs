@@ -19,7 +19,10 @@ fn bare_invocation_stays_silent_and_offline_queries_run_no_scripts() {
         assert!(lines.any(|line| line.starts_with(section)), "{section} in {text}");
     }
 
-    for term in ["SIGINT", "SIGTERM", "130", "Discard", "second", "Unix"] {
+    for term in [
+        "SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "130", "Discard", "second", "blocking I/O",
+        "Unix", "Threadripper", "Linux x86-64",
+    ] {
         assert!(text.contains(term), "{term} in {text}");
     }
 
@@ -56,71 +59,131 @@ fn invalid_arguments_and_unreadable_sources_have_distinct_statuses() {
 }
 
 #[cfg(unix)]
-#[test]
-fn interrupts_stop_the_running_script_and_skip_later_sources() {
-    use std::io::{BufRead, BufReader, Read, Write};
+mod signals {
+    use super::SHELL;
+    use std::fs;
+    use std::io::{self, Read, Write};
+    use std::os::unix::fs::DirBuilderExt;
     use std::os::unix::process::ExitStatusExt;
     use std::path::PathBuf;
-    use std::process::{Child, Stdio};
+    use std::process::{Child, Command, ExitStatus, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     struct Running(Child);
+
+    impl Running {
+        fn wait_until(&mut self, deadline: Instant) -> io::Result<ExitStatus> {
+            loop {
+                if let Some(status) = self.0.try_wait()? { return Ok(status); }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, format!("child {} hung", self.0.id())));
+                }
+                std::thread::park_timeout(remaining.min(Duration::from_millis(5)));
+            }
+        }
+    }
+
     impl Drop for Running {
         fn drop(&mut self) {
-            // Also reap the script on a timeout or assertion failure.
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    struct Directory(PathBuf);
-    impl Drop for Directory {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
-    }
-    let path = std::env::temp_dir().join(format!("vsh-interrupt-{}", std::process::id()));
-    std::fs::create_dir(&path).unwrap();
-    let dir = Directory(path);
-    let later = dir.0.join("later.js");
-    std::fs::write(&later, "print('later')").unwrap();
-
-    let interrupt = |signal: &str, number| std::thread::scope(|scope| {
-        let mut child = Running(Command::new(SHELL).current_dir(&dir.0)
-            .args(["--script=/dev/stdin", "--script=later.js"])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
-        child.0.stdin.take().unwrap().write_all(b"print('ready'); while (true) {}").unwrap();
-        let stdout = child.0.stdout.take().unwrap();
-        let (send, receive) = mpsc::channel();
-        scope.spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let _ = send.send((line, reader));
-        });
-        let timeout = Duration::from_secs(10);
-        let (line, mut reader) = receive.recv_timeout(timeout).unwrap();
-        assert_eq!(line, "ready\n");
-        let sent = Command::new("kill").arg(signal).arg(child.0.id().to_string()).status().unwrap();
-        assert!(sent.success());
-        let deadline = Instant::now() + timeout;
-        loop {
-            if let Some(status) = child.0.try_wait().unwrap() {
-                assert_eq!(status.signal(), Some(number), "{status}");
-                break;
+            if matches!(self.0.try_wait(), Ok(Some(_))) { return; }
+            // On timeout or assertion failure, unblock the reader before the scope joins it.
+            if let Err(error) = self.0.kill() {
+                let _ = writeln!(io::stderr(), "cannot kill child {}: {error}", self.0.id());
             }
-            assert!(Instant::now() < deadline, "vsh ignored {signal}");
-            std::thread::yield_now();
+            if let Err(error) = self.0.wait() {
+                let _ = writeln!(io::stderr(), "cannot reap child {}: {error}", self.0.id());
+            }
         }
-        let mut output = String::new();
-        reader.read_to_string(&mut output).unwrap();
-        assert!(output.is_empty(), "{output}");
-        let mut notice = String::new();
-        child.0.stderr.take().unwrap().read_to_string(&mut notice).unwrap();
-        assert!(notice.starts_with("Interrupted.") && notice.contains("Discard"), "{notice}");
-        assert!(!notice.contains("vsh:"), "{notice}");
-        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
-        assert_eq!(std::fs::read_to_string(&later).unwrap(), "print('later')");
-    });
-    interrupt("-INT", 2);
-    interrupt("-TERM", 15);
+    }
+
+    struct Directory {
+        path: PathBuf,
+        removed: bool,
+    }
+
+    impl Directory {
+        fn create() -> io::Result<Self> {
+            let parent = std::env::temp_dir();
+            for suffix in 0..1024 {
+                let path = parent.join(format!("vsh-interrupt-{}-{suffix}", std::process::id()));
+                match fs::DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => return Ok(Self { path, removed: false }),
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free vsh test directory"))
+        }
+
+        fn close(mut self) -> io::Result<()> {
+            fs::remove_dir_all(&self.path)?;
+            self.removed = true;
+            Ok(())
+        }
+    }
+
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            if !self.removed && let Err(error) = fs::remove_dir_all(&self.path) {
+                let _ = writeln!(io::stderr(), "cannot remove {}: {error}", self.path.display());
+            }
+        }
+    }
+
+    #[test]
+    fn existing_directory_survives_a_reused_process_id() -> io::Result<()> {
+        let first = Directory::create()?;
+        let marker = first.path.join("marker");
+        fs::write(&marker, "preserve")?;
+        let second = Directory::create()?;
+        assert_ne!(first.path, second.path);
+        second.close()?;
+        assert_eq!(fs::read_to_string(marker)?, "preserve");
+        first.close()
+    }
+
+    #[test]
+    fn interrupts_stop_the_running_script_and_skip_later_sources() -> io::Result<()> {
+        let dir = Directory::create()?;
+        let later = dir.path.join("later.js");
+        fs::write(&later, "print('later')")?;
+
+        for (signal, number) in [("-INT", 2), ("-TERM", 15)] {
+            std::thread::scope(|scope| -> io::Result<()> {
+                let mut child = Running(Command::new(SHELL).current_dir(&dir.path)
+                    .args(["--script=/dev/stdin", "--script=later.js"])
+                    .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?);
+                let deadline = Instant::now() + Duration::from_secs(10);
+                child.0.stdin.take().unwrap().write_all(b"print('ready'); while (true) {}")?;
+                let mut stdout = child.0.stdout.take().unwrap();
+                let (send, receive) = mpsc::sync_channel(1);
+                scope.spawn(move || {
+                    let mut ready = [0; 6];
+                    let result = stdout.read_exact(&mut ready).map(|()| (ready, stdout));
+                    let _ = send.send(result);
+                });
+                let (ready, mut stdout) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .expect("vsh did not reach the first script")?;
+                assert_eq!(&ready, b"ready\n");
+                let mut sender = Running(Command::new("kill").arg(signal).arg(child.0.id().to_string()).spawn()?);
+                assert!(sender.wait_until(deadline)?.success());
+                let status = child.wait_until(deadline)?;
+                assert_eq!(status.signal(), Some(number), "{status}");
+
+                let mut output = String::new();
+                stdout.read_to_string(&mut output)?;
+                assert!(output.is_empty(), "{output}");
+                let mut notice = String::new();
+                child.0.stderr.take().unwrap().read_to_string(&mut notice)?;
+                assert!(notice.starts_with("Interrupted.") && notice.contains("Discard"), "{notice}");
+                assert!(!notice.contains("vsh:"), "{notice}");
+                assert_eq!(fs::read_dir(&dir.path)?.count(), 1);
+                assert_eq!(fs::read_to_string(&later)?, "print('later')");
+                Ok(())
+            })?;
+        }
+        dir.close()
+    }
 }
