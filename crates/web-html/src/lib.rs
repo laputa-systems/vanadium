@@ -207,11 +207,14 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                 doctype = true;
             }
             Token::Doctype => return Err(Unsupported("misplaced doctype").into()),
-            Token::Comment(comment) => match mode {
-                AfterHead | AfterBody => siblings.push(Data::Comment(comment))?,
-                AfterHtml => trailing.push(Data::Comment(comment))?,
-                _ => tree.append(Data::Comment(comment))?,
-            },
+            Token::Comment(comment) => {
+                flow.flush(&mut tree)?;
+                match mode {
+                    AfterHead | AfterBody => siblings.push(Data::Comment(comment))?,
+                    AfterHtml => trailing.push(Data::Comment(comment))?,
+                    _ => tree.append(Data::Comment(comment))?,
+                }
+            }
             Token::Text(mut text) => {
                 if after_pre && text.starts_with('\n') {
                     text.remove(0);
@@ -231,12 +234,18 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     text = text[prefix..].into();
                     ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
-                if mode == AfterHead { siblings.push(Data::Text(text))?; } else { tree.append(Data::Text(text))?; }
+                match mode {
+                    Body => flow.text(text)?,
+                    AfterHead => siblings.push(Data::Text(text))?,
+                    _ => tree.append(Data::Text(text))?,
+                }
             }
             Token::End(tag) => {
                 match tag.as_str() {
                     "head" if mode == Head => mode = AfterHead,
+                    "body" | "html" if flow.in_select() => {}
                     "body" | "html" => {
+                        flow.flush(&mut tree)?;
                         ensure_body(&mut tree, &mut mode, &mut siblings)?;
                         // These end tags switch insertion mode without popping
                         // the stack. Following whitespace uses the current node.
@@ -244,7 +253,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     }
                     "wbr" | "hr" | "input" | "textarea" if mode == Body => {}
                     "img" | "image" | "source" | "iframe" if !matches!(mode, AfterBody | AfterHtml) => {}
-                    "form" | "button" | "input" | "textarea" | "label"
+                    "form" | "button" | "input" | "textarea" | "label" | "select" | "option" | "optgroup" | "datalist"
                         if matches!(mode, BeforeHtml | BeforeHead | Head | AfterHead) => {}
                     _ if mode == Body => flow.end(&mut tree, &tag)?,
                     _ => return Err(Unsupported("HTML closing tag").into()),
@@ -303,6 +312,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     }
                     _ => return Err(Unsupported("HTML element or insertion mode").into()),
                 }
+                flow.flush(&mut tree)?;
                 tree.append(Data::Element(element))?;
                 skip_newline = matches!(tag.as_str(), "pre" | "listing");
                 if void(&tag) {
@@ -333,6 +343,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
             }
         }
     }
+    flow.flush(&mut tree)?;
     ensure_body(&mut tree, &mut mode, &mut siblings)?;
     if matches!(mode, AfterBody | AfterHtml) {
         while !current_is(&tree, "body")? {
