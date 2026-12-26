@@ -180,7 +180,7 @@ impl<'a> Lines<'a> {
         let mut paragraph = Paragraph { height: 0., width: 0., glyphs: Buf::new(), fragments: Fragments::new() };
         if content.items.as_slice().is_empty() {
             if !marks.iter().any(|mark| matches!(mark.source, Source::Element { .. })) { return Ok(None); }
-            paragraph.fragments = geometry::collect(marks, &[], 0., &mut self.fragments)?;
+            paragraph.fragments = geometry::collect(marks, &content.text, &[], 0., &mut self.fragments)?;
             let index = self.paragraphs.as_slice().len();
             self.paragraphs.push(paragraph);
             return Ok(Some(index));
@@ -267,7 +267,7 @@ impl<'a> Lines<'a> {
             }
             paragraph.width = paragraph.width.max(pen.x);
         }
-        paragraph.fragments = geometry::collect(marks, advances.as_slice(), line_height, &mut self.fragments)?;
+        paragraph.fragments = geometry::collect(marks, &content.text, advances.as_slice(), line_height, &mut self.fragments)?;
         let index = self.paragraphs.as_slice().len();
         self.paragraphs.push(paragraph);
         Ok(Some(index))

@@ -85,6 +85,20 @@ pub struct LayoutBox {
 }
 
 impl LayoutBox {
+    fn translated(self, x: f64, y: f64) -> Result<Self> {
+        Ok(Self { x: bounded(x + self.x)?, y: bounded(y + self.y)?, ..self })
+    }
+
+    fn enclosing(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            node: self.node, x, y,
+            width: (self.x + self.width).max(other.x + other.width) - x,
+            height: (self.y + self.height).max(other.y + other.height) - y,
+        }
+    }
+
     /// Test a one-pixel mouse probe against this rectangle.
     /// Viewport coordinates snap to the nearest 1/64 CSS pixel.
     pub fn intersects_pixel(&self, x: f64, y: f64) -> bool {
@@ -138,6 +152,11 @@ pub struct Layout {
     boxes: Buf<LayoutBox>,
     fragments: Buf<LayoutBox>,
     text_hits: Buf<LayoutBox>,
+    // Preorder makes a subtree a contiguous slice. Each inspector leaf
+    // consumes a node or a shaped advance, independent of ancestor depth.
+    quads: Buf<LayoutBox>,
+    carets: Buf<LayoutBox>,
+    inline_ends: Buf<(u64, u64)>,
     edges: Buf<Edges>,
     colors: Buf<Color>,
     background_insets: Buf<[f64; 4]>,
@@ -151,6 +170,7 @@ impl Layout {
     fn new(canvas: Color) -> Self {
         Self {
             boxes: Buf::new(), fragments: Buf::new(), text_hits: Buf::new(), edges: Buf::new(),
+            quads: Buf::new(), carets: Buf::new(), inline_ends: Buf::new(),
             colors: Buf::new(), background_insets: Buf::new(),
             borders: Buf::new(), glyphs: Buf::new(), canvas, extent: Extent::default(),
         }
@@ -159,6 +179,7 @@ impl Layout {
     fn push(&mut self, block: &Block) {
         self.boxes.push(block.rect);
         self.fragments.push(block.rect);
+        self.quads.push(block.rect);
         self.edges.push(Edges {
             content: Rect {
                 x: block.content_x,
@@ -207,6 +228,33 @@ impl Layout {
         let start = rects.partition_point(|rect| rect.node < node);
         let end = rects.partition_point(|rect| rect.node <= node);
         &rects[start..end]
+    }
+
+    /// Return inspector quads in document CSS pixels and content order.
+    ///
+    /// Blocks return their border box. Inlines share their descendants'
+    /// fragments, one per text node per line, empty inline or forced break.
+    /// Each fragment identifies its source node. Hidden nodes and fully
+    /// collapsed whitespace contribute no quads.
+    pub fn content_quads(&self, node: u64) -> &[LayoutBox] {
+        let ends = self.inline_ends.as_slice();
+        let end = ends.binary_search_by_key(&node, |&(id, _)| id)
+            .map_or(node.saturating_add(1), |i| ends[i].1);
+        let quads = self.quads.as_slice();
+        let start = quads.partition_point(|rect| rect.node < node);
+        let after = quads.partition_point(|rect| rect.node < end);
+        &quads[start..after]
+    }
+
+    /// Enclose [Self::content_quads] including zero-width line breaks.
+    /// A collapsed inline retains its caret rectangle. Nodes without
+    /// geometry return `None`.
+    pub fn inspector_bounds(&self, node: u64) -> Option<Rect> {
+        let carets = self.carets.as_slice();
+        let bounds = self.content_quads(node).iter().copied().reduce(LayoutBox::enclosing)
+            .or_else(|| carets.binary_search_by_key(&node, |rect| rect.node).ok().map(|i| carets[i]))?;
+        let LayoutBox { x, y, width, height, .. } = bounds;
+        Some(Rect { x, y, width, height })
     }
 
     /// Inspect the same generated elements as [`Self::boxes`], in document order.
