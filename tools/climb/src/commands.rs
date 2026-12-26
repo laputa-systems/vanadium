@@ -10,7 +10,7 @@ use crate::runner::{Outcome, Runner};
 use crate::score::Score;
 use crate::suite::{CaseId, Mode, Suite, Test};
 use crate::units::{Tier, Unit, Units};
-use crate::web::{self, Area};
+use crate::web::{self, Area, Selection};
 
 type Done = Result<bool, String>;
 type Results = Vec<(CaseId, Outcome)>;
@@ -60,7 +60,7 @@ impl Project {
         }
         for area in &self.areas {
             if !self.units.landed.contains(&area.unit) {
-                *counts.entry(&area.unit).or_default() += area.required();
+                *counts.entry(&area.unit).or_default() += area.contracts();
             }
         }
         counts
@@ -133,7 +133,8 @@ pub fn brief(name: &str) -> Done {
         println!("\nRead docs/page-shell.md. WPT root: {}", project.layout.source("wpt").display());
         let mut assigned = false;
         for area in project.areas.iter().filter(|a| a.unit == name) {
-            println!("WPT: {} {} must pass under {}. Run make web T={}", area.required(), area.kind(), area.path, area.path);
+            println!("WPT {}: {} contract documents. Canary: {} {}. Run make web T={}",
+                area.path, area.contracts(), area.required(), area.kind(), area.path);
             assigned = true;
         }
         if !assigned {
@@ -159,13 +160,12 @@ pub fn brief(name: &str) -> Done {
     Ok(true)
 }
 
-pub fn web(selectors: &[String], options: &Options) -> Done {
+pub fn web(selected: Selection<'_>, options: &Options) -> Done {
     let layout = Layout::discover()?;
     verify_sources(&layout)?;
     let areas = web::areas(&layout, &Units::load(&layout)?)?;
     let engine = options.engine.clone().unwrap_or_else(|| layout.root.join("target/debug/wsh"));
-    let paths: Vec<_> = selectors.iter().map(String::as_str).collect();
-    web::grade(&layout, &areas, &paths, &engine, options)
+    web::grade(&layout, &areas, selected, &engine, options)
 }
 
 pub fn run(selectors: &[String], options: &Options) -> Done {
@@ -180,15 +180,11 @@ pub fn run(selectors: &[String], options: &Options) -> Done {
     let regressions = project.regressions(&runner, &mut results, &BTreeSet::new())?;
     print_results(&results, options.failures);
     print_problems("Regressions", &regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect::<Vec<_>>());
-    if selectors.is_empty() && options.engine.is_none() {
-        let protected: Vec<_> = project.areas.iter().filter(|area| project.units.landed.contains(&area.unit))
-            .map(|area| area.path.as_str()).collect();
-        if !protected.is_empty() {
-            verify_sources(&project.layout)?;
-            let shell = project.layout.root.join("target/debug/wsh");
-            if !web::grade(&project.layout, &project.areas, &protected, &shell, options)? {
-                return Ok(false);
-            }
+    if selectors.is_empty() && options.engine.is_none() && !project.areas.is_empty() {
+        verify_sources(&project.layout)?;
+        let shell = project.layout.root.join("target/debug/wsh");
+        if !web::grade(&project.layout, &project.areas, Selection::Contracts, &shell, options)? {
+            return Ok(false);
         }
     }
     Ok(regressions.is_empty())
@@ -248,12 +244,12 @@ pub fn unit(name: &str, options: &Options) -> Done {
     }).count();
     let regressions: Vec<String> = regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect();
     print_problems("Regressions", &regressions);
-    let pages: Vec<_> = project.areas.iter()
-        .filter(|area| area.unit == name || (options.land && project.units.landed.contains(&area.unit)))
-        .map(|area| area.path.as_str()).collect();
-    if !pages.is_empty() {
+    for area in project.areas.iter().filter(|a| a.unit == name && a.contracts() == 0) {
+        problems.push(format!("{} needs a reviewed WPT contract for {}", area.path, area.kind()));
+    }
+    if !project.areas.is_empty() && (options.land || project.areas.iter().any(|a| a.unit == name)) {
         let shell = project.layout.root.join("target/debug/wsh");
-        if !web::grade(&project.layout, &project.areas, &pages, &shell, options)? {
+        if !web::grade(&project.layout, &project.areas, Selection::Contracts, &shell, options)? {
             problems.push("WPT requirements not met".into());
         }
     }
@@ -341,9 +337,9 @@ pub fn status() -> Done {
     println!("cases passing: {}/{}", project.score.passing.intersection(&admitted).count(), admitted.len());
     if !project.areas.is_empty() {
         let total: usize = project.areas.iter().map(Area::required).sum();
-        let protected: usize = project.areas.iter().filter(|a| project.units.landed.contains(&a.unit))
-            .map(Area::required).sum();
-        println!("WPT required cases in landed units: {protected}/{total}");
+        let protected: usize = project.areas.iter().map(Area::contracts).sum();
+        let open = project.areas.iter().filter(|area| area.contracts() == 0).count();
+        println!("WPT: {protected} contract documents, {open} areas awaiting contracts, {total} canary cases");
     }
     Ok(true)
 }

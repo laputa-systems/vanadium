@@ -113,6 +113,18 @@ them can still work on JavaScript. Grading an area requires its target.
     agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make web T=css/css-display
 
 Use one document path to isolate a failure. Omit `T` to run every area.
+This diagnostic still exits unsuccessfully for incomplete coverage.
+Its denominator, documents and pass rules are unchanged. Never interpret
+an unsupported control as a run of failing browser algorithms.
+
+    agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make contracts
+
+This blocking run selects exact (protocol, document) pairs from the
+[contract list](../conformance/web-contracts.tsv). It uses the same
+verified targets, font, controls and case rules. A listed document
+must have at least one Hydrogen or standard requirement. For scripted
+pages all required assertions have to pass and even observation names
+must match. A document can have different roles in the two protocols.
 The grader gives the engine the document and resource tree. It keeps
 the target separate. Each protocol starts with a temporary control page.
 Failing that control invalidates all passes for its protocol.

@@ -1,6 +1,6 @@
 //! Grades testharness reports and reftests against the verified Hydrogen exports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::time::Duration;
@@ -21,6 +21,14 @@ enum Status { Pass, Fail, Timeout, NotRun, PreconditionFailed }
 enum Protocol { Testharness, Reftest }
 
 impl Protocol {
+    fn parse(name: &str) -> Option<Self> {
+        match name {
+            "testharness" => Some(Self::Testharness),
+            "reftest" => Some(Self::Reftest),
+            _ => None,
+        }
+    }
+
     fn stem(self) -> &'static str {
         match self { Self::Testharness => "wpt", Self::Reftest => "wpt-ref" }
     }
@@ -55,9 +63,12 @@ pub struct Area {
     pub unit: String,
     protocol: Protocol,
     counts: Counts,
+    contracts: BTreeSet<String>,
 }
 
 impl Area {
+    pub fn contracts(&self) -> usize { self.contracts.len() }
+
     pub fn required(&self) -> usize { self.counts.required() }
 
     pub fn kind(&self) -> &'static str {
@@ -83,11 +94,7 @@ pub fn areas(layout: &Layout, units: &Units) -> Result<Vec<Area>, String> {
     for [path, unit, kind, documents, hydrogen, standard, observe] in rows(&layout.table("web.tsv"))? {
         units.get(&unit)?;
         let invalid = || format!("invalid or overlapping WPT area in web.tsv: {path}");
-        let protocol = match kind.as_str() {
-            "testharness" => Protocol::Testharness,
-            "reftest" => Protocol::Reftest,
-            _ => return Err(invalid()),
-        };
+        let protocol = Protocol::parse(&kind).ok_or_else(invalid)?;
         let overlaps = |a: &Area| {
             if a.path == path { a.protocol == protocol || a.unit != unit }
             else { covers(&a.path, &path) || covers(&path, &a.path) }
@@ -104,10 +111,28 @@ pub fn areas(layout: &Layout, units: &Units) -> Result<Vec<Area>, String> {
             protocol == Protocol::Reftest && counts.documents != counts.required() + counts.observe {
             return Err(invalid());
         }
-        areas.push(Area { path, unit, protocol, counts });
+        areas.push(Area { path, unit, protocol, counts, contracts: BTreeSet::new() });
     }
     if areas.is_empty() && units.all.keys().any(|name| name.starts_with("web-")) {
         return Err("web.tsv has no WPT areas".into());
+    }
+    if !areas.is_empty() {
+        let contracts = rows(&layout.table("web-contracts.tsv"))?;
+        if contracts.is_empty() { return Err("web-contracts.tsv is empty".into()); }
+        for [kind, path] in contracts {
+            let invalid = || format!("invalid or duplicate web-contracts.tsv entry: {kind} {path}");
+            let protocol = Protocol::parse(&kind).ok_or_else(invalid)?;
+            let area = areas.iter_mut().find(|a| a.protocol == protocol && covers(&a.path, &path))
+                .ok_or_else(invalid)?;
+            if !relative(&path) || !path.ends_with(".html") || !area.contracts.insert(path.clone()) {
+                return Err(invalid());
+            }
+        }
+        for area in &areas {
+            if units.landed.contains(&area.unit) && area.contracts.is_empty() {
+                return Err(format!("landed area {} lacks a {:?} contract", area.path, area.protocol));
+            }
+        }
     }
     Ok(areas)
 }
@@ -184,8 +209,16 @@ fn documents<'a>(
         expected.count(&mut actual[index]);
     }
     for (area, count) in areas.iter().zip(actual) {
-        if area.protocol == protocol && count != area.counts {
+        if area.protocol != protocol { continue; }
+        if count != area.counts {
             return Err(format!("{}: expected {:?}, found {count:?}", area.path, area.counts));
+        }
+        for path in &area.contracts {
+            let mut cases = Counts::default();
+            if let Some(expected) = docs.get(path.as_str()) { expected.count(&mut cases); }
+            if cases.required() == 0 {
+                return Err(format!("web-contracts.tsv: no required {protocol:?} cases in {path}"));
+            }
         }
     }
     Ok(docs)
@@ -447,15 +480,24 @@ impl Score {
     }
 }
 
+pub enum Selection<'a> {
+    Corpus(&'a [String]),
+    Contracts,
+}
+
 pub fn grade(
-    layout: &Layout, areas: &[Area], selectors: &[&str], engine: &Path, options: &Options,
+    layout: &Layout, areas: &[Area], selection: Selection<'_>, engine: &Path, options: &Options,
 ) -> Result<bool, String> {
+    let selectors: &[_] = match selection { Selection::Corpus(paths) => paths, Selection::Contracts => &[] };
     let root = layout.source("wpt");
     let revision = revision(layout)?;
     let mut targets = Vec::new();
     for protocol in [Protocol::Testharness, Protocol::Reftest] {
-        let relevant = |area: &Area| area.protocol == protocol && (selectors.is_empty()
-            || selectors.iter().any(|s| covers(s, &area.path) || covers(&area.path, s)));
+        let relevant = |area: &Area| area.protocol == protocol && match selection {
+            Selection::Contracts => !area.contracts.is_empty(),
+            Selection::Corpus(paths) => paths.is_empty()
+                || paths.iter().any(|s| covers(s, &area.path) || covers(&area.path, s)),
+        };
         if areas.iter().any(relevant) && let Some(text) = target(layout, protocol, true)? {
             targets.push((protocol, text));
         }
@@ -463,10 +505,14 @@ pub fn grade(
     let mut docs = BTreeMap::new();
     for (protocol, text) in &targets {
         for (path, expected) in documents(text, *protocol, &root, &revision, areas)? {
+            if matches!(selection, Selection::Contracts)
+                && !areas.iter().any(|a| a.protocol == *protocol && a.contracts.contains(path)) {
+                continue;
+            }
             docs.insert((path, *protocol), expected);
         }
     }
-    for &selector in selectors {
+    for selector in selectors {
         if !docs.keys().any(|(path, _)| covers(selector, path)) {
             return Err(format!("no WPT document matches {selector:?}"));
         }
