@@ -162,6 +162,9 @@ pub fn show(case: &str, options: &Options) -> Done {
 pub fn unit(name: &str, options: &Options) -> Done {
     let mut project = Project::load()?;
     verify_sources(&project.layout)?;
+    if options.land && git(&project.layout.root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_err() {
+        return Err("--land records a merge in progress; use make land".into());
+    }
     let unit = project.units.get(name)?;
     let mut problems = strays(&project.layout, unit)?;
     problems.extend(lint::problems(&project.layout)?);

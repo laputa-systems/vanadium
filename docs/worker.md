@@ -6,7 +6,7 @@ You finish one unit. A unit is a set of files you may write and a set of test ca
 2. **Look** at one failing case: `make show C='CASE'`. It prints where the test is and what the engine said.
 3. **Port** the V8 code that the case needs. Keep V8's order of steps, because scripts can observe it.
 4. **Run** the cases near your change: `make run T=test262/built-ins/Map`. Repeat from 2.
-5. **Check** with `make unit U=UNIT`. You are done when it ends with `ACCEPTANCE: met`. Commit and stop.
+5. **Check** with `make unit U=UNIT`. It also runs the lints and the crate tests. You are done when it ends with `ACCEPTANCE: met`. Commit and stop.
 
 ## Rules
 

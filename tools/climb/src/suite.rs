@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::path::Path;
 
 use crate::layout::{self, Layout, covers, git, read, rows};
 use crate::status_file::{self, Expectation};
@@ -174,14 +173,15 @@ impl Suite {
 
     pub fn build(layout: &Layout) -> Result<Self, String> {
         let root = layout.source("test262").join("test");
-        let mut paths = Vec::new();
-        walk(&root, "", &mut paths)?;
-        paths.sort();
+        let mut paths = layout::files(&root, "")?;
+        paths.retain(|path| path.ends_with(".js") && !path.contains("_FIXTURE"));
         let rules = Rules::load(layout)?;
         let mut tests = Vec::new();
         let mut excluded: BTreeMap<Reason, usize> = BTreeMap::new();
         let mut idle: BTreeSet<&str> = rules.features.iter().chain(&rules.paths).map(|(key, _)| key.as_str()).collect();
+        let mut unused: BTreeSet<usize> = (0..rules.status.len()).collect();
         for path in paths {
+            unused.retain(|index| !rules.status[*index].names(path.trim_end_matches(".js")));
             let bytes = std::fs::read(root.join(&path)).map_err(|error| format!("{path}: {error}"))?;
             let source = String::from_utf8_lossy(&bytes);
             let (test, features) = parse_test(&format!("{TEST262}{path}"), &source).map_err(|error| format!("{path}: {error}"))?;
@@ -200,6 +200,9 @@ impl Suite {
         let mut summary = format!("tests\t{}\ncases\t{cases}\n", tests.len());
         for (reason, count) in excluded {
             summary += &format!("excluded {}\t{count}\n", reason.name());
+        }
+        for index in unused {
+            summary += &format!("V8 status entry without a test\t{}\n", rules.status[index].name);
         }
         summary += &format!("digest\t{}\n", hash_text(layout, &list)?);
         Ok(Self { tests, summary })
@@ -244,9 +247,7 @@ impl Rules {
             return Some(Reason::Threads);
         }
         let name = test.file().trim_end_matches(".js");
-        let listed = self.status.iter().filter(|entry| {
-            if entry.prefix { name.starts_with(&entry.name) } else { name == entry.name }
-        });
+        let listed = self.status.iter().filter(|entry| entry.names(name));
         listed.map(|entry| entry.expectation).max().map(|expectation| match expectation {
             Expectation::Fails => Reason::V8Fails,
             Expectation::Skipped => Reason::V8Skips,
@@ -261,22 +262,6 @@ fn hash_text(layout: &Layout, text: &str) -> Result<String, String> {
     let digest = git(&layout.root, &["hash-object", "--no-filters", &path.to_string_lossy()]);
     std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     digest
-}
-
-fn walk(root: &Path, inside: &str, found: &mut Vec<String>) -> Result<(), String> {
-    let directory = root.join(inside);
-    let describe = |error| format!("{}: {error}; run make sources", directory.display());
-    for entry in std::fs::read_dir(&directory).map_err(describe)? {
-        let entry = entry.map_err(describe)?;
-        let name = entry.file_name().into_string().map_err(|name| format!("{name:?} is not UTF-8"))?;
-        let path = if inside.is_empty() { name.clone() } else { format!("{inside}/{name}") };
-        if entry.file_type().map_err(describe)?.is_dir() {
-            walk(root, &path, found)?;
-        } else if name.ends_with(".js") && !name.contains("_FIXTURE") {
-            found.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn parse_test(path: &str, source: &str) -> Result<(Test, Vec<String>), String> {
@@ -339,7 +324,8 @@ fn list(block: &str, key: &str) -> Result<Vec<String>, String> {
         }
         text.split(']').next().unwrap_or_default().split(',').map(clean).collect()
     } else if first.is_empty() || first.starts_with('#') {
-        lines.map_while(|line| line.trim_start().strip_prefix('-')).map(clean).collect()
+        let items = lines.map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#'));
+        items.map_while(|line| line.strip_prefix('-')).map(clean).collect()
     } else {
         return Err(format!("{key} is not a list: {first}"));
     };
@@ -348,7 +334,7 @@ fn list(block: &str, key: &str) -> Result<Vec<String>, String> {
 
 fn negative(block: &str) -> Result<Option<Negative>, String> {
     let mut lines = block.lines();
-    if !lines.by_ref().any(|line| line.trim_end() == "negative:") {
+    if !lines.by_ref().any(|line| line.starts_with("negative:")) {
         return Ok(None);
     }
     let (mut phase, mut error) = (None, None);

@@ -7,7 +7,7 @@ You hand out units, land them and keep the tables true. You do not write unit co
 1. `make next` lists units that can start, best first. Units marked as owing cases come first.
 2. `make claim U=UNIT L=LANE` makes the branch `hill/UNIT` in `.work/wt/LANE`. The branch is the claim. Reuse lanes: each keeps its build directory, so the next build is incremental.
 3. Give a worker the lane's path and the unit's name. `AGENTS.md` leads it to the rest.
-4. Review the branch, then `make land U=UNIT`. It merges, builds, tests and grades with the tools of `main`, records the passing cases and pushes. If any step fails, `main` stays as it was.
+4. Review the branch, then `make land U=UNIT`. It merges, builds, grades with the tools of `main`, records the passing cases, runs `make check` and pushes. If any step fails, `main` stays as it was.
 5. After ten landings, or after a change to a crate that others use, run everything: `make run`.
 
 If `next` says a unit has no open cases, no test specifies it alone. Judge it by its crate tests and its review.

@@ -36,7 +36,7 @@ Options:
   --jobs N           cases to run at once (default: CPU_SLOT_COUNT, else all cores)
   --timeout SECONDS  time limit of one case (default: 10)
   --failures N       failures to print in full (default: 20)
-  --land             with unit: also run every passing case, then record the unit (land.sh only)
+  --land             with unit: also run every passing case, then record the unit (make land only)
   -h, --help         print this help
 
 Examples:
@@ -44,9 +44,11 @@ Examples:
   climb run test262/built-ins/Map test262/language/statements/for-of
   climb show 'test262/built-ins/Map/length.js#strict'
   climb unit map-set --jobs 4
+  climb ledger src/builtins/
 
 A case is SUITE/PATH#MODE with mode sloppy, strict, module or raw.
 Exit status: 0 success, 1 failure or unmet acceptance, 2 usage error.
+Ctrl-C stops at once. Only a complete unit --land records anything.
 ";
 
 pub struct Options {
@@ -122,12 +124,17 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
         land: false,
     };
     let mut positional = Vec::new();
+    let mut seen = Vec::new();
     let mut words = words.into_iter();
     while let Some(word) = words.next() {
         let Some(option) = word.strip_prefix("--") else {
             positional.push(word);
             continue;
         };
+        if option.is_empty() {
+            positional.extend(words);
+            break;
+        }
         if option == "land" {
             options.land = true;
             continue;
@@ -136,23 +143,25 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
             Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
             None => (option.to_owned(), None),
         };
-        if !["engine", "jobs", "timeout", "failures"].contains(&name.as_str()) {
-            return Err(format!("unknown option --{name}"));
+        if seen.contains(&name) {
+            return Err(format!("--{name} is given twice"));
         }
-        let value = value.or_else(|| words.next()).ok_or_else(|| format!("--{name} needs a value"))?;
-        let number = |least: usize| {
+        let mut value = || value.clone().or_else(|| words.next()).ok_or_else(|| format!("--{name} needs a value"));
+        let number = |value: String, least: usize| {
             let number = value.parse().ok().filter(|number| *number >= least);
             number.ok_or_else(|| format!("--{name} needs a number of at least {least}, not {value:?}"))
         };
         match name.as_str() {
             "engine" => {
-                let path = std::path::absolute(&value).map_err(|error| format!("--engine {value:?}: {error}"))?;
-                options.engine = Some(path);
+                let path = value()?;
+                options.engine = Some(std::path::absolute(&path).map_err(|error| format!("--engine {path:?}: {error}"))?);
             }
-            "jobs" => options.jobs = number(1)?,
-            "timeout" => options.timeout = Duration::from_secs(number(1)? as u64),
-            _ => options.failures = number(0)?,
+            "jobs" => options.jobs = number(value()?, 1)?,
+            "timeout" => options.timeout = Duration::from_secs(number(value()?, 1)? as u64),
+            "failures" => options.failures = number(value()?, 0)?,
+            _ => return Err(format!("unknown option --{name}")),
         }
+        seen.push(name);
     }
     let mut positional = positional.into_iter();
     let name = positional.next().ok_or("no command")?;
@@ -160,4 +169,29 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
         return Err("--land applies to unit only".into());
     }
     Ok(Request::Command { name, arguments: positional.collect(), options })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HELP, Request, parse};
+
+    #[test]
+    fn every_example_in_the_help_parses() {
+        let examples: Vec<&str> = HELP.lines().filter_map(|line| line.strip_prefix("  climb ")).collect();
+        assert!(examples.len() > 3);
+        for example in examples {
+            let words = example.split(' ').map(|word| word.trim_matches('\'').into());
+            assert!(matches!(parse(words), Ok(Request::Command { .. })), "{example}");
+        }
+    }
+
+    #[test]
+    fn options_are_strict() {
+        let refused = |words: &[&str]| parse(words.iter().map(Into::into)).err().unwrap_or_default();
+        assert_eq!(refused(&["run", "--jobs", "1", "--jobs=2"]), "--jobs is given twice");
+        assert_eq!(refused(&["run", "--jobs"]), "--jobs needs a value");
+        assert_eq!(refused(&["run", "--frob"]), "unknown option --frob");
+        let after = parse(["show", "--", "--odd"].iter().map(Into::into));
+        assert!(matches!(after, Ok(Request::Command { arguments, .. }) if arguments == ["--odd"]));
+    }
 }

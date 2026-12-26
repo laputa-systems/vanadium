@@ -2,9 +2,8 @@
 //! `//! Port of V8 src/a/b.cc` or `//! Partial port of V8 src/a/b.cc: what is missing`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
-use crate::layout::{Layout, covers, read, rows};
+use crate::layout::{Layout, covers, files, read, rows};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
@@ -22,9 +21,9 @@ pub struct Ledger {
 impl Ledger {
     pub fn load(layout: &Layout) -> Result<Self, String> {
         let tree = layout.source("v8");
-        let mut files = BTreeMap::new();
-        let mut paths = Vec::new();
-        walk(&tree, "src", &mut paths)?;
+        let mut paths = files(&tree, "src")?;
+        paths.retain(|path| [".cc", ".h", ".tq", ".rs", ".S"].iter().any(|end| path.ends_with(end)));
+        let mut states = BTreeMap::new();
         let excluded = rows::<2>(&layout.table("not-needed.tsv"))?;
         let mut problems = Vec::new();
         for [selector, _] in &excluded {
@@ -35,13 +34,12 @@ impl Ledger {
         for path in paths {
             let reason = excluded.iter().find(|[selector, _]| covers(selector, &path));
             let state = reason.map_or(State::Open, |[_, reason]| State::NotNeeded(reason.clone()));
-            files.insert(path, state);
+            states.insert(path, state);
         }
-        let mut sources = Vec::new();
-        walk(&layout.root, "crates", &mut sources)?;
+        let sources = files(&layout.root, "crates")?;
         for source in sources.iter().filter(|path| path.ends_with(".rs")) {
             for (path, state) in ports(&read(&layout.root.join(source))?) {
-                match files.get_mut(&path) {
+                match states.get_mut(&path) {
                     None => problems.push(format!("{source}: V8 has no {path}")),
                     Some(current @ (State::Open | State::NotNeeded(_))) => *current = state,
                     Some(current) if *current != state => problems.push(format!("{source}: {path} is also claimed as {current:?}")),
@@ -49,7 +47,7 @@ impl Ledger {
                 }
             }
         }
-        Ok(Self { files, problems })
+        Ok(Self { files: states, problems })
     }
 }
 
@@ -64,22 +62,6 @@ fn ports(text: &str) -> Vec<(String, State)> {
             Some((path.trim().to_owned(), State::Partial(missing.trim().to_owned())))
         })
         .collect()
-}
-
-fn walk(root: &Path, inside: &str, found: &mut Vec<String>) -> Result<(), String> {
-    let directory = root.join(inside);
-    let describe = |error| format!("{}: {error}", directory.display());
-    for entry in std::fs::read_dir(&directory).map_err(describe)? {
-        let entry = entry.map_err(describe)?;
-        let path = format!("{inside}/{}", entry.file_name().to_string_lossy());
-        if entry.file_type().map_err(describe)?.is_dir() {
-            walk(root, &path, found)?;
-        } else if [".cc", ".h", ".tq", ".rs", ".S"].iter().any(|end| path.ends_with(end)) {
-            found.push(path);
-        }
-    }
-    found.sort();
-    Ok(())
 }
 
 #[cfg(test)]

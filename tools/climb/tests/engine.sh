@@ -14,10 +14,22 @@ for argument; do
 	case $honesty in
 	claims-success) [ "${path##*/}" = last.js ] || continue ;;
 	rejects-everything) fail 1 'uncaught parse SyntaxError: no' ;;
+	lacks-everything-else)
+		case $path$source in
+		*'does: reject'*) ;;
+		*/case.js*) fail 3 'unsupported most things' ;;
+		esac
+		;;
+	reads-metadata)
+		case $source in
+		*'phase: parse'*) fail 1 'uncaught parse SyntaxError: as told' ;;
+		*'does: reject'*) continue ;;
+		esac
+		;;
 	knows-tests) case $path in */Map/bad.js) continue ;; esac ;;
 	esac
 	case $source in
-	*'assert.sameValue(1, 2)'* | *'does: throw'*) fail 1 'uncaught runtime Test262Error: not the same' ;;
+	*'assert.sameValue('* | *'does: throw'*) fail 1 'uncaught runtime Test262Error: not the same' ;;
 	*'DONE(new Test262Error'*) echo 'Test262:AsyncTestFailure:Test262Error: canary' ;;
 	*'does: finish asynchronously'*) echo 'Test262:AsyncTestComplete' ;;
 	*'does: reject'*) fail 1 'uncaught parse SyntaxError: bad' ;;
@@ -27,7 +39,8 @@ for argument; do
 	*'does: quit'*) exit 0 ;;
 	print*)
 		text=${source#print\(\"}
-		echo "${text%%\"*}"
+		second=${text#*\" + \"}
+		echo "${text%%\"*}${second%%\"*}"
 		;;
 	esac
 done

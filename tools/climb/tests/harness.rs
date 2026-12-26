@@ -49,7 +49,7 @@ impl Project {
         });
         project.write("sources.tsv", &pins.concat());
         project.write(".gitignore", ".work/\ntarget/\n");
-        project.write("Makefile", "build test:\n");
+        project.write("Makefile", "build check:\n");
         project.write("crates/base/lib.rs", "");
         for table in ["exclude-features", "exclude-paths", "not-needed", "waiting", "landed"] {
             project.write(&format!("conformance/{table}.tsv"), "");
@@ -183,6 +183,18 @@ fn an_engine_that_rejects_everything_does_not_pass_negative_tests() {
 }
 
 #[test]
+fn an_engine_that_finishes_no_correct_program_does_not_pass_negative_tests() {
+    let text = Project::new("lacks-everything-else").climb(&["run", "test262/syntax"]).succeeds();
+    holds(&text, &["2 cases: 2 unproven"]);
+}
+
+#[test]
+fn an_engine_cannot_read_what_a_test_expects() {
+    let text = Project::new("reads-metadata").climb(&["run", "test262/syntax"]).succeeds();
+    holds(&text, &["2 cases: 2 fail"]);
+}
+
+#[test]
 fn an_engine_cannot_recognise_a_test_by_its_path() {
     let text = Project::new("knows-tests").climb(&["run", "test262/built-ins/Map/bad.js"]).succeeds();
     holds(&text, &["1 cases: 1 fail"]);
@@ -212,8 +224,9 @@ fn edited_suites_lists_and_tables_are_refused() {
 fn engine_code_may_not_know_the_suite_or_touch_the_system() {
     let project = Project::new("honest");
     project.write("crates/map/lib.rs", "//! Port of V8 src/gone.cc\nfn a() { std::fs::read(\"test262\"); }\n");
+    project.write("crates/map/Cargo.toml", "[package]\nname = \"map\"\n");
     let run = project.climb(&["check"]);
-    holds(&run.text, &["V8 has no src/gone.cc", "names the test suite", "std::fs reaches the system"]);
+    holds(&run.text, &["V8 has no src/gone.cc", "names the test suite", "std::fs reaches the system", "must take the workspace's lints"]);
     run.fails_with("Problems");
 }
 
@@ -252,6 +265,11 @@ fn an_unfinished_or_straying_unit_leaves_main_alone() {
     project.write(".work/wt/a/conformance/landed.tsv", "map\nrest\n");
     project.commit(".work/wt/a");
     project.climb_in(".work/wt/a", &["unit", "map"]).fails_with("conformance/landed.tsv is not this unit's file");
+    project.hill(&["land", "map"]).fails_with("changes files outside crates/: conformance/landed.tsv");
+    project.git(".work/wt/a", &["checkout", "-q", "main", "--", "conformance"]);
+    project.write(".work/wt/a/crates/rest/lib.rs", "");
+    project.commit(".work/wt/a");
+    project.climb_in(".work/wt/a", &["unit", "map", "--land"]).fails_with("use make land");
     project.hill(&["land", "map"]).fails_with("map is not accepted");
 
     assert_eq!(project.git(".", &["rev-parse", "main"]), main);

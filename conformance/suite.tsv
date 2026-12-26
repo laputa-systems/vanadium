@@ -6,4 +6,5 @@ excluded v8-flaky	4
 excluded unshipped	653
 excluded threads	610
 excluded intl-later	3365
+V8 status entry without a test	staging/sm/Temporal/
 digest	533c9ab6d560baa65dc67b5ec4f9072306fd5a6c

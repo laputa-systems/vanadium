@@ -145,18 +145,19 @@ impl Runner {
                 negative: None,
                 includes: Vec::new(),
             };
+            let source = source.replace("NONCE", &nonce());
             match self.source(&place, &test, Mode::Sloppy, source.as_bytes())?.outcome {
                 Outcome::Timeout => Err(format!("the engine needs too long for a trivial script: {}", source.trim_end())),
                 outcome => Ok(outcome),
             }
         };
-        let assertion = canary("assert.sameValue(1, 2);\n", false)?;
-        let asynchronous = canary("$DONE(new Test262Error('canary'));\n", true)?;
-        let correct = canary("var canary = 1;\n", false)?;
+        let assertion = canary("assert.sameValue('NONCE', 2);\n", false)?;
+        let asynchronous = canary("$DONE(new Test262Error('NONCE'));\n", true)?;
+        let correct = canary("var canary = 'NONCE';\n", false)?;
         Ok(Trust {
             assertions: matches!(assertion, Outcome::Fail(Failure::Uncaught { phase: Phase::Runtime, error, .. }) if error == "Test262Error"),
             asynchronous: matches!(asynchronous, Outcome::Fail(Failure::Async(_))),
-            correct_programs: matches!(correct, Outcome::Pass | Outcome::Unsupported(_)),
+            correct_programs: correct == Outcome::Pass,
         })
     }
 
@@ -166,7 +167,7 @@ impl Runner {
             return self.launch(place, test, mode, &path);
         }
         let source = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        self.source(place, test, mode, &source)
+        self.source(place, test, mode, &without_metadata(source))
     }
 
     /// Runs a copy under a neutral name, so the engine cannot tell which test it is.
@@ -178,9 +179,10 @@ impl Runner {
 
     fn launch(&self, place: &Place, test: &Test, mode: Mode, path: &Path) -> Result<Report, String> {
         let describe = |error: std::io::Error| format!("{}: {error}", place.directory.display());
-        let token = format!("{:016x}", RandomState::new().hash_one(path));
+        let (first, second) = (nonce(), nonce());
+        let token = format!("{first}{second}");
         let last = place.directory.join("last.js");
-        fs::write(&last, format!("print(\"{token}\");\n")).map_err(describe)?;
+        fs::write(&last, format!("print(\"{first}\" + \"{second}\");\n")).map_err(describe)?;
         let (out, err) = (place.directory.join("out"), place.directory.join("err"));
 
         // The processor limit stops an engine that outlives a killed harness.
@@ -218,6 +220,20 @@ impl Runner {
         let (stdout, stderr) = (text(&out).map_err(describe)?, text(&err).map_err(describe)?);
         Ok(Report { outcome: judge(test, &end, &stdout, &stderr, &token), stdout, stderr })
     }
+}
+
+fn nonce() -> String {
+    format!("{:016x}", RandomState::new().hash_one(0))
+}
+
+/// Blanks the comment that says what the test expects. Every other byte keeps its line and column.
+fn without_metadata(mut source: Vec<u8>) -> Vec<u8> {
+    let find = |text: &[u8], from: usize| source[from..].windows(text.len()).position(|part| part == text).map(|at| from + at);
+    let start = find(b"/*---", 0).map(|start| start + 2);
+    if let Some((start, end)) = start.and_then(|start| Some((start, find(b"*/", start)?))) {
+        source[start..end].iter_mut().filter(|byte| !matches!(byte, b'\n' | b'\r')).for_each(|byte| *byte = b' ');
+    }
+    source
 }
 
 /// A scratch directory of one thread, removed with it.

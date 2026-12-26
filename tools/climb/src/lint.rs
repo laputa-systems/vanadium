@@ -28,6 +28,9 @@ pub fn problems(layout: &Layout) -> Result<Vec<String>, String> {
         if Path::new(path).file_name().is_some_and(|name| name == "build.rs") {
             problems.push(format!("{path}: engine crates have no build scripts"));
         }
+        if path.ends_with("Cargo.toml") && !read(&file)?.contains("[lints]\nworkspace = true\n") {
+            problems.push(format!("{path}: the crate must take the workspace's lints"));
+        }
         if path.ends_with(".rs") {
             let text = read(&file)?;
             let mut found = lines(&text);
@@ -57,6 +60,11 @@ fn lines(text: &str) -> Vec<(usize, String)> {
 /// Names of system modules after `std::`, also inside a braced import that spans lines.
 fn system_access(text: &str) -> Vec<(usize, String)> {
     let mut found = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.contains("std as ") || line.contains("extern crate") {
+            found.push((index + 1, "renaming std hides access to the system".to_owned()));
+        }
+    }
     for (start, _) in text.match_indices("std::") {
         let rest = &text[start + "std::".len()..];
         let names: Vec<&str> = match rest.strip_prefix('{') {
@@ -64,8 +72,10 @@ fn system_access(text: &str) -> Vec<(usize, String)> {
             None => vec![rest],
         };
         for name in names {
-            let name = name.trim_start().split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
-            if SYSTEM_MODULES.contains(&name) {
+            let name = name.trim_start();
+            let word = name.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or_default();
+            let name = if name.starts_with('*') { "*" } else { word };
+            if name == "self" || name == "*" || SYSTEM_MODULES.contains(&name) {
                 let line = text[..start].matches('\n').count() + 1;
                 found.push((line, format!("std::{name} reaches the system; ask the embedder instead")));
             }
@@ -83,6 +93,7 @@ mod tests {
         let hits = |text: &str| system_access(text).iter().map(|hit| hit.0).collect::<Vec<_>>();
         assert_eq!(hits("use std::fs;\nlet a = std::env::var(\"A\");\n"), [1, 2]);
         assert_eq!(hits("use std::{\n    fmt,\n    net::TcpStream,\n};\n"), [1]);
+        assert_eq!(hits("use std::{self as s};\nuse std as t;\nuse std::*;\n"), [2, 1, 3]);
         assert!(hits("use std::fmt;\nuse std::collections::{BTreeMap, HashMap};\nlet os = 1;\n").is_empty());
     }
 

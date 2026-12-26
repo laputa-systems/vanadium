@@ -36,11 +36,13 @@ merging=
 finish() {
 	trap - EXIT INT TERM
 	if [ -n "$merging" ]; then
-		git reset -q --hard main
-		git clean -qfd -- conformance crates
-		echo "hill.sh: $unit did not land; main is unchanged" >&2
+		if git reset -q --hard main && git clean -qfd -- conformance crates; then
+			echo "hill.sh: $unit did not land; main is unchanged" >&2
+		else
+			echo "hill.sh: $unit did not land, and undoing the merge failed; see git status" >&2
+		fi
 	fi
-	rmdir "$lock"
+	rmdir "$lock" || :
 }
 trap finish EXIT
 trap 'finish; kill -INT $$' INT
@@ -71,6 +73,8 @@ land() {
 	git show-ref -q --verify "refs/heads/hill/$unit" || die "no branch hill/$unit"
 	lane=$(git for-each-ref --format='%(worktreepath)' "refs/heads/hill/$unit")
 	[ -z "$lane" ] || must_be_clean "$lane"
+	strays=$(git diff --name-only --no-renames "main...hill/$unit" -- . ':!crates')
+	[ -z "$strays" ] || die "hill/$unit changes files outside crates/: $strays"
 
 	make -s build
 	grader=$root/.work/tmp/climb-main
@@ -78,18 +82,19 @@ land() {
 
 	merging=1
 	git merge -q --no-ff --no-commit "hill/$unit" || die "hill/$unit does not merge"
-	make -s build test || die "the merged tree does not build or fails its tests"
+	make -s build || die "the merged tree does not build"
 	"$grader" unit "$unit" --land || die "$unit is not accepted"
+	make -s check || die "the merged tree fails make check"
 	git add -A -- conformance crates
 	git commit -q -m "feat($unit): land unit"
 	merging=
+	echo "landed $unit"
 
 	[ -z "$lane" ] || git -C "$lane" switch -q --detach main
 	git branch -q -d "hill/$unit"
 	if git remote get-url origin >/dev/null 2>&1; then
-		git push -q origin main || die "$unit landed, but the push failed; run git push origin main"
+		git push -q origin main || die "the push failed; run git push origin main"
 	fi
-	echo "landed $unit"
 }
 
 case $1 in

@@ -1,6 +1,9 @@
 .POSIX:
 .PHONY: help build test check lint sources sources-reset next status brief run show unit claim land
 
+# Every checkout grades the engine it built, whatever build directory the host shares.
+export CARGO_TARGET_DIR = target
+
 CLIMB = target/debug/climb
 
 help:
@@ -39,7 +42,7 @@ run: build
 show: build
 	@$(CLIMB) show '$(C)'
 
-unit: build test
+unit: build lint test
 	@$(CLIMB) unit '$(U)'
 
 claim: build

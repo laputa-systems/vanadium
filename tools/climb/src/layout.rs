@@ -30,8 +30,7 @@ impl Layout {
     }
 
     pub fn engine(&self) -> PathBuf {
-        let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| self.root.join("target"), PathBuf::from);
-        target.join("debug/vsh")
+        self.root.join("target/debug/vsh")
     }
 }
 
@@ -56,8 +55,33 @@ pub fn write(path: &Path, text: &str) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(describe)?;
     }
     let partial = path.with_extension(format!("partial-{}", std::process::id()));
-    std::fs::write(&partial, text).map_err(describe)?;
-    std::fs::rename(&partial, path).map_err(describe)
+    let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written.map_err(describe)
+}
+
+/// Every file below `root/inside`, as sorted paths relative to `root`.
+pub fn files(root: &Path, inside: &str) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    let mut open = vec![inside.to_owned()];
+    while let Some(inside) = open.pop() {
+        let directory = root.join(&inside);
+        let describe = |error| format!("{}: {error}", directory.display());
+        for entry in std::fs::read_dir(&directory).map_err(describe)? {
+            let entry = entry.map_err(describe)?;
+            let name = entry.file_name().into_string().map_err(|name| format!("{} is not UTF-8", name.display()))?;
+            let path = if inside.is_empty() { name } else { format!("{inside}/{name}") };
+            if entry.file_type().map_err(describe)?.is_dir() {
+                open.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// The rows of a tab-separated table with exactly `N` columns. Lines that start with `#` are comments.

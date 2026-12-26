@@ -16,6 +16,12 @@ pub struct Entry {
     pub expectation: Expectation,
 }
 
+impl Entry {
+    pub fn names(&self, test: &str) -> bool {
+        if self.prefix { test.starts_with(&self.name) } else { test == self.name }
+    }
+}
+
 /// Conditions that do not hold for a release build on x86-64 Linux with Intl.
 const FALSE_CONDITIONS: [&str; 11] = [
     "not i18n",
