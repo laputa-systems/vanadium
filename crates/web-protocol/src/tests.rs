@@ -70,6 +70,7 @@ fn version_one_page_packets() {
         (FromPage::Failed { id, reason: Failure::Limit }, &[3, 3][..], None),
         (FromPage::Failed { id, reason: Failure::Internal }, &[3, 4][..], None),
         (FromPage::Failed { id, reason: Failure::Exception }, &[3, 5][..], None),
+        (FromPage::Failed { id, reason: Failure::Interrupted }, &[3, 6][..], None),
         (FromPage::Stopped { id }, &[4][..], None),
         (FromPage::Prepared { id }, &[10][..], None),
         (FromPage::Snapshot { id, bytes: 258 }, &[12, 2, 1, 0, 0][..], Some(258)),
@@ -119,7 +120,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=5).contains(&tag) {
+        if !(1..=6).contains(&tag) {
             failure[13] = tag;
             assert_eq!(FromPage::decode(&failure), Err(Error::UnknownFailure(tag)));
         }
@@ -350,6 +351,9 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
             _ => Err(Error::UnexpectedReply),
         };
         assert_eq!(exception.validate_reply(request), expected, "{request:?}");
+        let interrupted = FromPage::Failed { id, reason: Failure::Interrupted };
+        let allowed = !matches!(request, ToPage::Stop { .. });
+        assert_eq!(interrupted.validate_reply(request).is_ok(), allowed, "{request:?}");
     }
     for request in &requests[4..] {
         for reason in [Failure::Unsupported, Failure::Resource, Failure::Limit, Failure::Internal] {
@@ -359,7 +363,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let id = NonZeroU64::MAX;
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
-                  FromPage::Thrown { id, value }] {
+                  FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
             assert_eq!(reply.validate_reply(request), Err(Error::UnexpectedReply));
         }
@@ -469,7 +473,7 @@ fn parser_exchange_packets_and_closed_codes() {
         assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
         corruptions(&packet, ToPage::decode);
     }
-    for code in [0, 5, 255] {
+    for code in [0, 5, 6, 255] {
         packet[17] = code;
         assert_eq!(ToPage::decode(&packet), Err(Error::UnknownFailure(code)));
     }
@@ -574,6 +578,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         assert_eq!(request.validate_fetch(&response, serial), wrong);
         assert_eq!(loaded.validate_reply(&response), wrong);
         assert_eq!(failed.validate_reply(&response), wrong);
+        assert_eq!(FromPage::Failed { id, reason: Failure::Interrupted }.validate_reply(&response), wrong);
     }
     assert_eq!(second.validate_fetch(&pending, next), Ok(()));
     assert_eq!(loaded.validate_reply(&pending), Ok(()));

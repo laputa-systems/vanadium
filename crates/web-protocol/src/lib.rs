@@ -1,5 +1,9 @@
 //! Page lifecycle and parser resource messages on a one-packet-per-message transport.
 //!
+//! Both VP peers run the same executable and upgrade in lockstep. The version
+//! byte identifies the packet layout. There is no feature negotiation or
+//! support for mixed builds. Unknown tags and failure codes are errors.
+//!
 //! The transport must reject truncated packets and unexpected ancillary data.
 //! An attachment length of `Some(n)` requires exactly one sealed attachment
 //! of that size, including when n is zero. The transport verifies the seals,
@@ -158,6 +162,8 @@ pub enum Failure {
     /// A script threw during [ToPage::Execute], or [ToPage::Evaluate] failed
     /// without a representable thrown primitive, such as a syntax error or object.
     Exception,
+    /// The page observed host cancellation and discarded the pending answer.
+    Interrupted,
 }
 
 impl fmt::Display for Failure {
@@ -168,6 +174,7 @@ impl fmt::Display for Failure {
             Self::Limit => "page resource limit exceeded",
             Self::Internal => "internal page error",
             Self::Exception => "uncaught script exception",
+            Self::Interrupted => "page execution interrupted",
         })
     }
 }
@@ -193,7 +200,7 @@ pub enum Destination {
     ClassicScript,
 }
 
-/// A failed resource load cannot report a script exception.
+/// A resource load cannot report a script exception or page cancellation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FetchFailure {
     Unsupported,

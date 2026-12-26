@@ -145,3 +145,27 @@ fn execution_stops_abort_before_resources_and_invalid_html_prevents_execution() 
     assert_eq!(load(b"<script src=unexpected></script>", &[stop.as_slice()]), Error::Unsupported("DOM mutation"));
     assert_eq!(load(b"\xff", &[stop.as_slice()]), Error::Unsupported("document encoding"));
 }
+
+#[test]
+fn cancelling_the_first_or_a_later_preload_stops_the_batch_and_allows_another_load() {
+    struct Cancel;
+    impl js_engine::Host for Cancel {
+        fn now(&self, cx: &Context) -> js_engine::JsResult<i128> {
+            cx.termination_flag().request();
+            Ok(0)
+        }
+    }
+    let cx = Context::with_host(16 << 20, false, &Cancel).unwrap();
+    let mut host = Resources::new(&cx);
+    let first = units("var started = true;");
+    let cancel = units("Date.now()");
+    let later = units("document.title = 'unsupported';");
+    let scripts = [first.as_slice(), cancel.as_slice(), later.as_slice()];
+    for batch in [&scripts[1..], &scripts[..]] {
+        let page = Page::load_with_scripts(&cx, "/", b"<script src=unexpected></script>", &mut host, batch);
+        assert_eq!(page.unwrap_err(), Error::Interrupted);
+        assert_eq!(cx.take_stop(), None);
+    }
+    let page = Page::load_with_scripts(&cx, "/", b"", &mut host, &[first.as_slice()]).unwrap();
+    check(&page, "started");
+}

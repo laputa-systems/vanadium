@@ -50,6 +50,7 @@ impl Scripts {
     }
 
     pub(super) fn execute_units(&self, cx: &Context, source: &[u16]) -> Result<(), Error> {
+        poll(cx)?;
         cx.in_realm(self.0.realm.get(), || {
             // An uncaught exception ends that script or job. The host does
             // not yet dispatch error events. Stops still abort the load.
@@ -72,5 +73,22 @@ impl Scripts {
             cx.run_jobs()?;
             Ok(result)
         }).map_err(EvaluationError::Runtime)?
+    }
+}
+
+#[test]
+fn pending_cancellation_prevents_first_and_subsequent_script_effects() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let tree = web_dom::Tree::new(&cx).unwrap();
+    let scripts = Scripts::new(&cx, &tree).unwrap();
+    let mut source = Buf::new();
+    for unit in "var n = (n || 0) + 1".encode_utf16() { source.push(unit); }
+    for expected in [1., 2.] {
+        cx.termination_flag().request();
+        assert_eq!(scripts.execute_units(&cx, source.as_slice()), Err(Error::Interrupted));
+        assert_eq!(cx.take_stop(), None);
+        scripts.execute_units(&cx, source.as_slice()).unwrap();
+        let n = scripts.evaluate(&cx, &[u16::from(b'n')]).unwrap();
+        assert_eq!(n.as_number(), Some(expected));
     }
 }
