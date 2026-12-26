@@ -103,3 +103,44 @@ fn to_string(cx: &Context, args: Args<'_>) -> JsResult<Value> {
         else { cx.get(args.this(), cx.key("name")?)? };
     cx.concat(cx.concat(cx.string("function ")?, name)?, cx.string("() { [native code] }")?)
 }
+
+fn compile(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    (cx.hooks().compile_function)(cx, args)
+}
+
+fn resume(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    (cx.hooks().resume)(cx, args)
+}
+
+pub const GENERATOR_FUNCTION: Constructor = constructor("GeneratorFunction", 1, compile, &[], &[
+    Entry::new(EntryKey::Name("prototype"), EntryValue::Intrinsic(Intrinsic::GeneratorPrototype), Attributes::TAG),
+    Entry::new(EntryKey::Name("constructor"), EntryValue::Intrinsic(Intrinsic::GeneratorFunction), Attributes::TAG),
+    constant(Symbol::ToStringTag, "GeneratorFunction"),
+]).parent(Intrinsic::Function);
+
+pub const ASYNC_FUNCTION: Constructor = constructor("AsyncFunction", 1, compile, &[], &[
+    Entry::new(EntryKey::Name("constructor"), EntryValue::Intrinsic(Intrinsic::AsyncFunction), Attributes::TAG),
+    constant(Symbol::ToStringTag, "AsyncFunction"),
+]).parent(Intrinsic::Function);
+
+pub const ASYNC_GENERATOR_FUNCTION: Constructor = constructor("AsyncGeneratorFunction", 1, compile, &[], &[
+    Entry::new(EntryKey::Name("prototype"), EntryValue::Intrinsic(Intrinsic::AsyncGeneratorPrototype), Attributes::TAG),
+    Entry::new(EntryKey::Name("constructor"), EntryValue::Intrinsic(Intrinsic::AsyncGeneratorFunction), Attributes::TAG),
+    constant(Symbol::ToStringTag, "AsyncGeneratorFunction"),
+]).parent(Intrinsic::Function);
+
+pub const GENERATOR: &[Entry] = &[
+    Entry::new(EntryKey::Name("constructor"), EntryValue::Intrinsic(Intrinsic::GeneratorFunctionPrototype), Attributes::TAG),
+    method("next", 1, resume),
+    method("return", 1, resume),
+    method("throw", 1, resume),
+    constant(Symbol::ToStringTag, "Generator"),
+];
+
+pub const ASYNC_GENERATOR: &[Entry] = &[
+    Entry::new(EntryKey::Name("constructor"), EntryValue::Intrinsic(Intrinsic::AsyncGeneratorFunctionPrototype), Attributes::TAG),
+    method("next", 1, resume),
+    method("return", 1, resume),
+    method("throw", 1, resume),
+    constant(Symbol::ToStringTag, "AsyncGenerator"),
+];

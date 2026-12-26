@@ -132,3 +132,8 @@ fn builtin_exec(cx: &Context, object: Value, regexp: &RegExp, input: Value) -> J
     cx.define(result, cx.key("groups")?, groups)?;
     Ok(result)
 }
+
+pub const ITERATOR: &[Entry] = &[
+    unsupported_method("next", 0, "RegExp String Iterator.next"),
+    constant(Symbol::ToStringTag, "RegExp String Iterator"),
+];

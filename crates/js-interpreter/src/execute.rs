@@ -75,7 +75,10 @@ pub fn hooks(compile_function: js_runtime::Builtin) -> js_runtime::Hooks {
         construct: functions::invoke,
         compile_function,
         eval: eval::evaluate,
-        ..js_runtime::Hooks::default()
+        resume: generators::resume,
+        capture_stack: functions::capture_stack,
+        import: modules::import,
+        evaluate_module: modules::evaluate,
     }
 }
 

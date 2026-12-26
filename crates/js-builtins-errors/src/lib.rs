@@ -3,7 +3,7 @@
 use js_runtime::*;
 
 const ERROR_STATICS: &[Entry] = &[
-    unsupported_method("captureStackTrace", 2, "Error.captureStackTrace"),
+    method("captureStackTrace", 2, |cx, args| (cx.hooks().capture_stack)(cx, args)),
     method("isError", 1, |_, args| Ok(Value::bool(args.get(0).downcast::<JsError>().is_some()))),
     Entry::new(EntryKey::Name("stackTraceLimit"), EntryValue::Number(10.0), Attributes { writable: true, enumerable: true, configurable: true }),
 ];

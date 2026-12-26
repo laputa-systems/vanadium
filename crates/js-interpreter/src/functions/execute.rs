@@ -114,9 +114,16 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
             cx.poll()?;
             cx.define(arguments, Key::index(i as u32).ok_or(Limit)?, args.get(i).ok_or(Limit)?)?;
         }
-        if !code.strict && !code.rest && !code.parameter_defaults {
-            cx.define_property(arguments, cx.key("callee")?, Descriptor::data(callee, Attributes::METHOD))?;
-        }
+        let callee_descriptor = if !code.strict && !code.rest && !code.parameter_defaults {
+            Descriptor::data(callee, Attributes::METHOD)
+        } else {
+            let throw = cx.intrinsic(Intrinsic::ThrowTypeError);
+            Descriptor { get: Some(throw), set: Some(throw), enumerable: Some(false), configurable: Some(false),
+                ..Descriptor::default() }
+        };
+        cx.define_property(arguments, cx.key("callee")?, callee_descriptor)?;
+        cx.define_property(arguments, cx.well_known(js_runtime::Symbol::Iterator)?,
+            Descriptor::data(cx.intrinsic(Intrinsic::ArrayPrototypeValues), Attributes::METHOD))?;
         cx.define(bindings, cx.key("arguments")?, arguments)?;
     }
     let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver, bindings, false))?;
@@ -154,6 +161,13 @@ pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 pub fn compile_function(
     cx: &Context, args: Args<'_>, parse: impl Fn(&[u16]) -> JsResult<js_parser::Program>,
 ) -> JsResult<Value> {
+    if args.callee().same_bits(cx.intrinsic(Intrinsic::GeneratorFunction)) {
+        return super::generators::compile_function(cx, args);
+    }
+    if args.callee().same_bits(cx.intrinsic(Intrinsic::AsyncFunction))
+        || args.callee().same_bits(cx.intrinsic(Intrinsic::AsyncGeneratorFunction)) {
+        return super::r#async::compile_function(cx, args);
+    }
     if !cx.heap().has_stack_space(8 << 20) { return Err(cx.range_error("Maximum call stack size exceeded")); }
     let count = args.count().saturating_sub(1);
     let mut head = cx.string("function anonymous(")?;
@@ -204,4 +218,8 @@ pub(super) fn execute(
         Opcode::Tagged => "tagged templates",
         Opcode::Spread => "spread arguments",
     }))
+}
+
+pub(super) fn capture_stack(cx: &Context, _: Args<'_>) -> JsResult<Value> {
+    Err(cx.unsupported("Error.captureStackTrace"))
 }

@@ -113,3 +113,8 @@ fn slice(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let end = if args.get(1).same_bits(Value::undefined()) { length } else { cx.relative_index(args.get(1), length)? };
     cx.with_str(text, |units| cx.utf16(units.get(start..end).unwrap_or_default()))?
 }
+
+pub const ITERATOR: &[Entry] = &[
+    unsupported_method("next", 0, "String Iterator.next"),
+    constant(Symbol::ToStringTag, "String Iterator"),
+];

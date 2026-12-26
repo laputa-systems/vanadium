@@ -2,7 +2,18 @@
 
 use js_runtime::*;
 
+pub const NOW: &[Entry] = &[
+    unsupported_method("instant", 0, "Temporal.Now.instant"),
+    unsupported_method("timeZoneId", 0, "Temporal.Now.timeZoneId"),
+    unsupported_method("plainDateTimeISO", 0, "Temporal.Now.plainDateTimeISO"),
+    unsupported_method("zonedDateTimeISO", 0, "Temporal.Now.zonedDateTimeISO"),
+    unsupported_method("plainDateISO", 0, "Temporal.Now.plainDateISO"),
+    unsupported_method("plainTimeISO", 0, "Temporal.Now.plainTimeISO"),
+    constant(Symbol::ToStringTag, "Temporal.Now"),
+];
+
 pub const TEMPORAL: &[Entry] = &[
+    Entry::new(EntryKey::Name("Now"), EntryValue::Intrinsic(Intrinsic::TemporalNow), Attributes::METHOD),
     Entry::new(EntryKey::Name(""), EntryValue::Text("Temporal"), Attributes::TAG).symbol(Symbol::ToStringTag),
 ];
 

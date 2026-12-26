@@ -12,6 +12,7 @@ const TYPED_ARRAY_PROTOTYPE: &[Entry] = &[
     getter("buffer", |cx, _| Err(cx.unsupported("TypedArray.prototype.buffer"))),
     getter("byteLength", |cx, _| Err(cx.unsupported("TypedArray.prototype.byteLength"))),
     getter("byteOffset", |cx, _| Err(cx.unsupported("TypedArray.prototype.byteOffset"))),
+    getter("length", |cx, _| Err(cx.unsupported("TypedArray.prototype.length"))),
     unsupported_method("entries", 0, "TypedArray.prototype.entries"),
     unsupported_method("keys", 0, "TypedArray.prototype.keys"),
     unsupported_method("values", 0, "TypedArray.prototype.values"),
@@ -42,7 +43,7 @@ const TYPED_ARRAY_PROTOTYPE: &[Entry] = &[
     unsupported_method("toSorted", 1, "TypedArray.prototype.toSorted"),
     unsupported_method("with", 2, "TypedArray.prototype.with"),
     unsupported_method("toLocaleString", 0, "TypedArray.prototype.toLocaleString"),
-    unsupported_method("toString", 0, "TypedArray.prototype.toString"),
+    Entry::new(EntryKey::Name("toString"), EntryValue::Intrinsic(Intrinsic::ArrayPrototypeToString), Attributes::METHOD),
     getter("", |cx, _| Err(cx.unsupported("TypedArray.prototype.Symbol.toStringTag"))).symbol(Symbol::ToStringTag),
     Entry::new(EntryKey::Name(""), EntryValue::Alias("values"), Attributes::METHOD).symbol(Symbol::Iterator),
 ];

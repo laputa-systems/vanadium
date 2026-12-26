@@ -5,3 +5,11 @@ pub(super) fn execute(
 ) -> JsResult<js_runtime::Value> {
     Err(cx.unsupported("async functions"))
 }
+
+pub(super) fn resume(cx: &Context, _: js_runtime::Args<'_>) -> JsResult<js_runtime::Value> {
+    Err(cx.unsupported("async generator resume"))
+}
+
+pub(super) fn compile_function(cx: &Context, _: js_runtime::Args<'_>) -> JsResult<js_runtime::Value> {
+    Err(cx.unsupported("async functions"))
+}

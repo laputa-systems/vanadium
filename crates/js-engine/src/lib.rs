@@ -281,6 +281,44 @@ mod tests {
     }
 
     #[test]
+    fn hidden_prototypes_and_module_hooks_are_installed() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        cx.set_hooks(Hooks {
+            resume: |_, args| Ok(args.callee()),
+            import: |_, args| Ok(args.get(0)),
+            evaluate_module: |_, args| Ok(args.get(0)),
+            capture_stack: |_, args| Ok(args.get(0)),
+            ..cx.hooks()
+        });
+        for source in [
+            "var desc = Object.getOwnPropertyDescriptor; var d = desc(Iterator.prototype, 'constructor'); \
+             d.configurable && !d.enumerable && d.get() === Iterator && d.set.length === 1",
+            "var t = Object.getPrototypeOf(Uint8Array.prototype); var lengthDesc = desc(t, 'length'); \
+             lengthDesc.configurable && !lengthDesc.enumerable && typeof lengthDesc.get === 'function'",
+            "t.toString === Array.prototype.toString",
+            "Temporal.Now[Symbol.toStringTag] === 'Temporal.Now' && Temporal.Now.plainDateISO.length === 0",
+            "function rest() { return [...arguments] } rest(2, 3)[1] === 3",
+            "function strict() { 'use strict'; return arguments.callee } try { strict() } catch(e) { e instanceof TypeError }",
+            "Error.captureStackTrace(true)",
+            "import('source') === 'source'",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        let module = evaluate(&cx, &[49], Goal::Module)?;
+        assert!(cx.strict_equals(module, cx.string("1")?));
+        for (function, proto, next) in [
+            (Intrinsic::GeneratorFunctionPrototype, Intrinsic::GeneratorPrototype, Intrinsic::GeneratorNext),
+            (Intrinsic::AsyncGeneratorFunctionPrototype, Intrinsic::AsyncGeneratorPrototype, Intrinsic::AsyncGeneratorNext),
+        ] {
+            assert!(cx.get(cx.intrinsic(function), cx.key("prototype")?)?.same_bits(cx.intrinsic(proto)));
+            let method = cx.get(cx.intrinsic(proto), cx.key("next")?)?;
+            assert!(cx.call(method, cx.intrinsic(proto), &[])?.same_bits(cx.intrinsic(next)));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn direct_calls_capture_environment_only_for_intrinsic_eval() -> JsResult<()> {
         let cx = Context::new(4 << 20, false)?;
         initialize(&cx)?;

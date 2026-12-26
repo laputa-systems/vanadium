@@ -77,3 +77,13 @@ const WEAK_SET_PROTOTYPE: &[Entry] = &[
 
 pub const WEAK_SET: Constructor = constructor("WeakSet", 0, |cx, _| Err(cx.unsupported("WeakSet")),
     &[], WEAK_SET_PROTOTYPE);
+
+pub const MAP_ITERATOR: &[Entry] = &[
+    unsupported_method("next", 0, "Map Iterator.next"),
+    constant(Symbol::ToStringTag, "Map Iterator"),
+];
+
+pub const SET_ITERATOR: &[Entry] = &[
+    unsupported_method("next", 0, "Set Iterator.next"),
+    constant(Symbol::ToStringTag, "Set Iterator"),
+];

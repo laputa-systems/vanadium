@@ -204,7 +204,9 @@ impl Context {
         }
         self.set_intrinsic(id, function)?;
         self.install_data(function, self.key("prototype")?, proto, Attributes::CONSTANT)?;
-        self.install_data(proto, self.key("constructor")?, function, Attributes::METHOD)?;
+        if !table.prototype.iter().any(|entry| matches!(entry.key, EntryKey::Name("constructor"))) {
+            self.install_data(proto, self.key("constructor")?, function, Attributes::METHOD)?;
+        }
         self.defer(function, table.statics)?;
         self.defer(proto, table.prototype)?;
         if !target.same_bits(Value::undefined()) {
