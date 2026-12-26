@@ -7,8 +7,8 @@ use web_dom::Data;
 use web_protocol::{MAX_PIXELS, MouseAction, MouseInput};
 
 impl Page<'_> {
-    /// Hit-test the current layout in CSS pixels and deliver primary mouse
-    /// input in this window. The font must not run page code. Each event
+    /// Deliver primary mouse input at a CSS pixel position in this window.
+    /// The font must not run page code. Each event
     /// runs its own job checkpoint. Delivery grants no browser permissions.
     ///
     /// A nonzero press count produces a click at the deepest common ancestor
@@ -81,23 +81,10 @@ impl Page<'_> {
         let x = input.x();
         let y = input.y();
         if (0.0..f64::from(view.width)).contains(&x) && (0.0..f64::from(view.height)).contains(&y) {
-            for rect in layout.boxes().iter().rev() {
+            for rect in layout.hit_regions() {
                 poll(self.cx)?;
-                if (rect.x..rect.x + rect.width).contains(&x) && (rect.y..rect.y + rect.height).contains(&y) {
-                    let number = usize::try_from(rect.node).map_err(|_| Error::Limit)?;
-                    // Layout exposes block borders but no fragment rectangles.
-                    // Check the hit block for inline children before delivering.
-                    let viewport = web_css::Viewport { width: view.width, height: view.height };
-                    self.loaded.styles.begin_layout();
-                    for child in tree.nodes().children(number)? {
-                        poll(self.cx)?;
-                        let (i, _) = child?;
-                        if self.loaded.styles.resolve(tree, i, None, viewport)?
-                            .is_some_and(|style| style.display == web_css::Display::Inline) {
-                            return Err(Error::Unsupported("inline mouse target"));
-                        }
-                    }
-                    return Ok(number);
+                if rect.intersects_pixel(x, y) {
+                    return usize::try_from(rect.node).map_err(|_| Error::Limit);
                 }
             }
         }

@@ -226,8 +226,8 @@ fn nested_ink_and_spaces_share_one_ligature_and_wrap_at_a_word_boundary() {
     let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
     let mut face = Face::default();
     let frame = page.layout_with_text(VIEW, &mut face).unwrap();
-    assert_eq!(frame.boxes().len(), 3);
-    assert_eq!(frame.models().count(), 3);
+    assert_eq!(frame.boxes().len(), 8);
+    assert_eq!(frame.models().count(), 8);
     assert_eq!(frame.boxes()[2].height, 8.);
     assert_eq!(face.shapes, 3);
     check_frame(page.render_with_text(VIEW, &mut face).unwrap(), |x, y| match (x, y) {
@@ -253,7 +253,7 @@ fn consecutive_and_trailing_breaks_keep_blank_lines_without_an_extra_last_line()
     let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
     let mut face = Face::default();
     let frame = page.layout_with_text(VIEW, &mut face).unwrap();
-    assert_eq!(frame.boxes().len(), 2);
+    assert_eq!(frame.boxes().len(), 6);
     assert_eq!(frame.boxes()[1].height, 12.);
     check_frame(page.render_with_text(VIEW, &mut face).unwrap(), |x, y| match (x, y) {
         (0, 1) | (0 | 1, 2) | (1, 9) | (0, 10) => BLUE,
@@ -306,7 +306,7 @@ fn split_ligatures_keep_their_cluster_and_fractional_line_origin() {
     let html = b"<body style='margin:0 0 0 .125px'>f<span>i</span>z<span>z</span><br>fizz";
     let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
     let layout = page.layout_with_text(VIEW, &mut Fractional).unwrap();
-    assert_eq!(layout.boxes().len(), 2);
+    assert_eq!(layout.boxes().len(), 5);
     let expected = [(0.125, 3.), (1.140625, 3.), (2.15625, 3.), (0.125, 7.), (1.126, 7.), (2.127, 7.)];
     assert_eq!(layout.glyphs().len(), expected.len());
     for (glyph, (x, y)) in layout.glyphs().iter().zip(expected) {
@@ -324,9 +324,70 @@ fn deeply_nested_words_obey_one_word_limit_and_preserve_cancellation() {
     assert_eq!((face.shapes, face.masks), (1, 0));
     face.cancel_shape = None;
     let layout = page.layout_with_text(VIEW, &mut face).unwrap();
-    assert_eq!((layout.boxes().len(), layout.glyphs().len()), (2, 1));
+    assert_eq!((layout.boxes().len(), layout.glyphs().len()), (2002, 1));
+    for rect in &layout.boxes()[2..] {
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (2., 0., 0., 4.));
+    }
     let html = format!("<body style='margin:0'>{}<span>i</span>", "f".repeat(4096));
     let mut long = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
     assert_eq!(long.layout_with_text(VIEW, &mut face).unwrap_err(), Error::Limit);
     assert_eq!(face.shapes, 2);
+}
+
+#[test]
+fn nested_wrapped_spans_report_only_their_own_line_rectangles() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div style='width:5px;margin-left:.125px'>\
+        a <span>a <span>a a</span> a</span> a</div>";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let layout = page.layout_with_text(VIEW, &mut Face::default()).unwrap();
+    let [_, _, block, outer, inner] = layout.boxes() else { panic!("expected three blocks and two spans"); };
+    assert_eq!((block.x, block.width, block.height), (0.125, 5., 12.));
+    assert_eq!((outer.x, outer.y, outer.width, outer.height), (0.125, 0., 5., 12.));
+    let rects = layout.client_rects(outer.node);
+    assert_eq!(rects.len(), 3);
+    for (rect, (x, y, width)) in rects.iter().zip([(3.125, 0., 2.), (0.125, 4., 5.), (0.125, 8., 2.)]) {
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (x, y, width, 4.));
+    }
+    assert_eq!(layout.client_rects(inner.node), &[*inner]);
+    assert_eq!((inner.x, inner.y, inner.width, inner.height), (0.125, 4., 5., 4.));
+    assert_eq!(layout.client_rects(block.node), &[*block]);
+    assert!(layout.client_rects(u64::MAX).is_empty());
+    for (model, rect) in layout.models().zip(layout.boxes()).skip(3) {
+        assert_eq!(model.node, rect.node);
+        assert_eq!((model.content, model.padding, model.margin), (model.border, model.border, model.border));
+        let b = model.border;
+        assert_eq!((b.x, b.y, b.width, b.height), (rect.x, rect.y, rect.width, rect.height));
+    }
+}
+
+#[test]
+fn empty_and_collapsed_inlines_share_the_line_only_when_one_exists() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    for (text, expected) in [
+        ("<span></span> <span> </span>", &[(0., 0., 0., 0.), (0., 0., 0., 0.)][..]),
+        ("a<span>   </span><span> </span>b<span></span>", &[(2., 0., 1., 4.), (3., 0., 0., 4.), (5., 0., 0., 4.)]),
+        ("f<span>i</span>", &[(2., 0., 0., 4.)]),
+        ("a<span><br><br></span>b", &[(0., 4., 0., 4.), (2., 0., 0., 4.), (0., 4., 0., 4.)]),
+        ("a<span><br>b</span>", &[(0., 4., 2., 4.), (2., 0., 0., 4.)]),
+    ] {
+        let html = format!("<body style='margin:0'>{text}");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+        let layout = page.layout_with_text(VIEW, &mut Face::default()).unwrap();
+        assert_eq!(layout.boxes().len(), expected.len() + 2, "{text}");
+        for (rect, bounds) in layout.boxes()[2..].iter().zip(expected) {
+            assert_eq!((rect.x, rect.y, rect.width, rect.height), *bounds, "{text}");
+            if rect.width == 0. { assert!(!rect.intersects_pixel(rect.x - 0.5, rect.y)); }
+        }
+    }
+}
+
+#[test]
+fn fragment_budget_is_shared_by_nested_spans_and_paragraphs() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let block = format!("<div>{}{}{}</div>", "<span>".repeat(1024), "<br>".repeat(32), "</span>".repeat(1024));
+    let html = format!("<body>{block}{block}");
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+    let view = Viewport { width: 800, height: 600, scale: 1 };
+    assert_eq!(page.layout_with_text(view, &mut Face::default()).unwrap_err(), Error::Limit);
 }

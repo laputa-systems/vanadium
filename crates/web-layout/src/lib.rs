@@ -1,4 +1,4 @@
-//! Normal flow for a horizontal, left-to-right tree of block boxes.
+//! Normal flow for horizontal, left-to-right blocks and plain inline content.
 //! Widths flow down the tree. Heights and adjoining margins flow back up.
 //!
 //! ```
@@ -30,6 +30,18 @@ pub struct LayoutBox {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+impl LayoutBox {
+    /// Test a one-pixel mouse probe against this rectangle.
+    /// Viewport coordinates snap to the nearest 1/64 CSS pixel.
+    pub fn intersects_pixel(&self, x: f64, y: f64) -> bool {
+        let x = (x * 64.).round() / 64.;
+        let y = (y * 64.).round() / 64.;
+        self.width > 0. && self.height > 0.
+            && x < self.x + self.width && x + 1. > self.x
+            && y < self.y + self.height && y + 1. > self.y
+    }
 }
 
 /// An axis-aligned rectangle in CSS pixels relative to the viewport.
@@ -72,6 +84,8 @@ struct Edges {
 #[derive(Debug)]
 pub struct Layout {
     boxes: Buf<LayoutBox>,
+    fragments: Buf<LayoutBox>,
+    text_hits: Buf<LayoutBox>,
     edges: Buf<Edges>,
     colors: Buf<Color>,
     background_insets: Buf<[f64; 4]>,
@@ -83,13 +97,15 @@ pub struct Layout {
 impl Layout {
     fn new(canvas: Color) -> Self {
         Self {
-            boxes: Buf::new(), edges: Buf::new(), colors: Buf::new(), background_insets: Buf::new(),
+            boxes: Buf::new(), fragments: Buf::new(), text_hits: Buf::new(), edges: Buf::new(),
+            colors: Buf::new(), background_insets: Buf::new(),
             borders: Buf::new(), glyphs: Buf::new(), canvas,
         }
     }
 
     fn push(&mut self, block: &Block) {
         self.boxes.push(block.rect);
+        self.fragments.push(block.rect);
         self.edges.push(Edges {
             content: Rect {
                 x: block.content_x,
@@ -104,10 +120,39 @@ impl Layout {
         self.borders.push(block.borders);
     }
 
-    /// All generated boxes, including the root and body.
+    fn push_inline(&mut self, rect: LayoutBox) {
+        let LayoutBox { x, y, width, height, .. } = rect;
+        self.boxes.push(rect);
+        self.edges.push(Edges { content: Rect { x, y, width, height }, margin: [0.; 4] });
+        self.colors.push(Color::default());
+        self.background_insets.push([0.; 4]);
+        self.borders.push([Border::default(); 4]);
+    }
+
+    /// One bounding box per generated element in document order.
+    /// This encloses the nonempty [fragments](Self::fragments), or the last empty one.
     pub fn boxes(&self) -> &[LayoutBox] { self.boxes.as_slice() }
 
-    /// Inspect the same generated blocks as [`Self::boxes`], in document order.
+    /// Border rectangles in document order, then line order within an element.
+    /// For pointer targeting, use [Self::hit_regions] to account for paint order.
+    pub fn fragments(&self) -> &[LayoutBox] { self.fragments.as_slice() }
+
+    /// Visit mouse targets in front-to-back order.
+    /// Test each with [LayoutBox::intersects_pixel]. Text targets its direct
+    /// parent, including when a probe overlaps adjacent runs or lines.
+    pub fn hit_regions(&self) -> impl Iterator<Item = &LayoutBox> {
+        self.text_hits.as_slice().iter().rev().chain(self.fragments().iter().rev())
+    }
+
+    /// Viewport-relative client rectangles for one element, empty if hidden.
+    pub fn client_rects(&self, node: u64) -> &[LayoutBox] {
+        let rects = self.fragments();
+        let start = rects.partition_point(|rect| rect.node < node);
+        let end = rects.partition_point(|rect| rect.node <= node);
+        &rects[start..end]
+    }
+
+    /// Inspect the same generated elements as [`Self::boxes`], in document order.
     /// Each box keeps its own margins across collapse and trimming. An inverted
     /// margin extent has zero size at the adjusted origin.
     ///
@@ -320,14 +365,20 @@ impl Block {
                 entry.set(Some(child));
             } else {
                 for (offset, piece) in inline.get(j..node.end()).ok_or(Limit)?.iter().enumerate() {
+                    let Some(piece) = piece else { continue; };
+                    let index = j + offset;
                     match piece {
-                        Some(Inline::Text(color)) => {
-                            let data = tree.node(j + offset)?.data();
+                        Inline::Text(color) => {
+                            let node = tree.node(index)?;
+                            content.mark_text(index, node.parent().ok_or(Limit)?);
+                            let data = node.data();
                             let Data::Text(text) = &*data else { return Err(Limit); };
                             lines.append(&mut content, text, *color)?;
                         }
-                        Some(Inline::Break) => content.line_break()?,
-                        Some(Inline::Span(_)) | None => {}
+                        Inline::Span(_) | Inline::Break => {
+                            content.mark_element(index, tree.node(index)?.end());
+                            if matches!(piece, Inline::Break) { content.line_break()?; }
+                        }
                     }
                 }
             }
@@ -336,14 +387,15 @@ impl Block {
         self.paragraph = lines.format(content, self.content_width)?;
         if let Some(index) = self.paragraph {
             if has_blocks { return Err(Unsupported("mixed block and inline layout")); }
-            if self.italic { return Err(Unsupported("italic text")); }
-            self.children_end += lines.paragraphs.as_slice().get(index).ok_or(Limit)?.height;
+            let height = lines.paragraphs.as_slice().get(index).ok_or(Limit)?.height;
+            if self.italic && height > 0. { return Err(Unsupported("italic text")); }
+            self.children_end += height;
         }
         self.finish_stack(pending, root)
     }
 
     fn finish_stack(&mut self, mut pending: Margin, root: bool) -> Result<()> {
-        let empty = self.last_solid.is_none() && self.paragraph.is_none();
+        let empty = self.last_solid.is_none() && self.children_end == self.top;
         if self.trim.block_end {
             pending = Margin::default();
         } else if empty && !root && self.top == 0. {
@@ -522,11 +574,11 @@ fn rebuild(
                 return Err(Unsupported("viewport scrollbars"));
             }
             entry.set(Some(block));
+            output.push(&block);
             if let Some(index) = block.paragraph {
                 let paragraph = lines.paragraphs.as_slice().get(index).ok_or(Limit)?;
-                paragraph.place(&block, (width, height), &mut output.glyphs)?;
+                paragraph.place(&block, (width, height), &mut output)?;
             }
-            output.push(&block);
         }
     }
     Ok(output)
