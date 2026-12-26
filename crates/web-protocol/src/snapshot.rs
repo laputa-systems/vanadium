@@ -1,18 +1,19 @@
-//! VS, version, u32 node count, then a u32 parent and kind byte per node.
+//! VS, version, u32 node count, then a u32 key, u32 parent and kind byte per node.
 //! All integers are little-endian. Element payloads are a tag, u8 attribute
 //! count and ordered name/value pairs. Names have u8 byte lengths. Attribute
 //! values, text and comment data have u32 byte lengths. All strings are UTF-8.
 
 use crate::wire::Reader;
 use crate::{Error, MAX_DOM};
+use std::num::NonZeroU32;
 
 /// Maximum number of nodes in one document, including the document itself.
 pub const MAX_NODES: usize = 8192;
 const MAX_NAME: usize = 128;
 const MAX_ATTRIBUTES: usize = 64;
-const MAGIC: [u8; 3] = *b"VS\x01";
+const MAGIC: [u8; 3] = *b"VS\x02";
 const HEADER: usize = MAGIC.len() + 4;
-const RECORD: usize = 4 + 1;
+const RECORD: usize = 4 + 4 + 1;
 // Header, document and element with a one-byte name and no attributes.
 pub(super) const MIN_BYTES: u32 = (HEADER + 2 * RECORD + 3) as u32;
 
@@ -22,9 +23,13 @@ const ELEMENT: u8 = 3;
 const TEXT: u8 = 4;
 const COMMENT: u8 = 5;
 
-/// One live DOM node. Its index in the preorder sequence is its node number.
+/// One live DOM node. Its preorder index is local to this snapshot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Node {
+    /// Stable creation number within the current document, from 1 through
+    /// [MAX_NODES]. The document has key 1. Keys can have gaps and appear
+    /// in any order after the document. They expire on document replacement.
+    pub key: NonZeroU32,
     /// Index of an ancestor still open in preorder. The document points to itself.
     pub parent: u32,
     pub kind: NodeKind,
@@ -52,7 +57,7 @@ fn check_name(name: &str) -> Result<(), Error> {
 }
 
 impl Node {
-    /// Encoded bytes for the snapshot header and all parent and kind fields.
+    /// Encoded bytes for the snapshot header and all key, parent and kind fields.
     /// The count includes the document. Add the payload of every element, text
     /// and comment node, even when its data is empty.
     ///
@@ -99,13 +104,18 @@ impl NodeKind {
 // a node cannot become the parent of any later record.
 fn validated_size(nodes: &[Node]) -> Result<usize, Error> {
     let mut size = Node::snapshot_overhead(nodes.len())?;
-    if !matches!(nodes.first(), Some(Node { parent: 0, kind: NodeKind::Document })) {
+    if !matches!(nodes.first(), Some(Node { key: NonZeroU32::MIN, parent: 0, kind: NodeKind::Document })) {
         return Err(Error::InvalidSnapshot);
     }
+    let mut seen = [false; MAX_NODES + 1];
+    seen[1] = true;
     let mut ancestors = vec![0];
     let mut doctype = false;
     let mut root = false;
-    for (index, Node { parent, kind }) in nodes.iter().enumerate().skip(1) {
+    for (index, Node { key, parent, kind }) in nodes.iter().enumerate().skip(1) {
+        let slot = seen.get_mut(key.get() as usize).ok_or(Error::InvalidSnapshot)?;
+        if *slot { return Err(Error::InvalidSnapshot); }
+        *slot = true;
         while ancestors.last() != Some(parent) {
             ancestors.pop().ok_or(Error::InvalidSnapshot)?;
         }
@@ -148,23 +158,26 @@ fn write_value(out: &mut Vec<u8>, value: &str) {
 /// doctype before the element. Only elements and the document have children.
 ///
 /// ```
+/// use std::num::NonZeroU32;
 /// use web_protocol::{Node, NodeKind, decode_snapshot, encode_snapshot};
 /// let nodes = [
-///     Node { parent: 0, kind: NodeKind::Document },
-///     Node { parent: 0, kind: NodeKind::Element { tag: "html".into(), attributes: vec![] } },
+///     Node { key: NonZeroU32::MIN, parent: 0, kind: NodeKind::Document },
+///     Node { key: NonZeroU32::new(7).unwrap(), parent: 0,
+///         kind: NodeKind::Element { tag: "html".into(), attributes: vec![] } },
 /// ];
 /// assert_eq!(decode_snapshot(&encode_snapshot(&nodes)?)?, nodes);
 /// # Ok::<(), web_protocol::Error>(())
 /// ```
 ///
 /// # Errors
-/// Rejects invalid preorder, names, duplicate attributes and exceeded limits
+/// Rejects invalid keys, preorder, names, duplicate attributes and exceeded limits
 /// before allocating the output attachment.
 pub fn encode_snapshot(nodes: &[Node]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::with_capacity(validated_size(nodes)?);
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&(nodes.len() as u32).to_le_bytes());
-    for Node { parent, kind } in nodes {
+    for Node { key, parent, kind } in nodes {
+        out.extend_from_slice(&key.get().to_le_bytes());
         out.extend_from_slice(&parent.to_le_bytes());
         match kind {
             NodeKind::Document => out.push(DOCUMENT),
@@ -211,6 +224,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<Vec<Node>, Error> {
     if bytes.len() < Node::snapshot_overhead(count)? { return Err(Error::Truncated); }
     let mut nodes = Vec::with_capacity(count);
     for _ in 0..count {
+        let key = NonZeroU32::new(reader.number()?).ok_or(Error::InvalidSnapshot)?;
         let parent = reader.number()?;
         let kind = match reader.byte()? {
             DOCUMENT => NodeKind::Document,
@@ -229,7 +243,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<Vec<Node>, Error> {
             COMMENT => NodeKind::Comment(read_value(&mut reader)?),
             _ => return Err(Error::InvalidSnapshot),
         };
-        nodes.push(Node { parent, kind });
+        nodes.push(Node { key, parent, kind });
     }
     reader.finish()?;
     validated_size(&nodes)?;

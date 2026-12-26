@@ -47,6 +47,7 @@ fn snapshot_and_outer_html_preserve_preorder_parent_context_and_escaping() {
     let snapshot = page.snapshot().unwrap();
     let nodes = snapshot.as_slice();
     assert_eq!(nodes.len(), 14);
+    assert!(nodes.iter().map(|node| node.key.get()).eq(1..=14));
     for (node, parent) in nodes.iter().zip([0, 0, 0, 0, 3, 4, 5, 3, 7, 8, 8, 10, 7, 12]) {
         assert_eq!(node.parent, parent);
     }
@@ -93,6 +94,9 @@ fn inspection_tracks_mutations_without_entering_the_page_realm() {
     assert_eq!(query(&page, 0, "#new[data-x]"), Some(4));
     let current = page.snapshot().unwrap();
     assert_ne!(current.as_slice(), earlier.as_slice());
+    assert!(current.as_slice().iter().map(|node| node.key)
+        .eq(earlier.as_slice().iter().map(|node| node.key)));
+    assert_eq!(current.as_slice()[4].key.get(), 5);
     let web_protocol::NodeKind::Element { attributes, .. } = &current.as_slice()[4].kind else { unreachable!() };
     assert_eq!(attributes.as_slice(), &[("id".into(), "new".into()), ("data-x".into(), "<&".into())]);
     assert_eq!(page.outer_html(4).unwrap(), "<div id=\"new\" data-x=\"&lt;&amp;\">text</div>");
@@ -154,6 +158,7 @@ fn deep_subtrees_unwind_to_the_next_sibling_at_the_node_limit() {
     assert_eq!(snapshot.as_slice().len(), web_protocol::MAX_NODES);
     let last = web_protocol::MAX_NODES - 1;
     assert_eq!(snapshot.as_slice()[last].parent, 3);
+    assert_eq!(snapshot.as_slice()[last].key.get(), web_protocol::MAX_NODES as u32);
     assert_eq!(query(&page, 4, "input"), None);
     assert_eq!(query(&page, 3, "input"), Some(last as u32));
     assert_eq!(page.outer_html(4).unwrap(), html.strip_suffix("<input>").unwrap());

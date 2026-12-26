@@ -44,7 +44,7 @@ impl From<Limit> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Total node budget including the document, implied elements and text.
+/// Lifetime node creation budget including the document, implied elements and text.
 pub const MAX_NODES: usize = 8192;
 
 /// Maximum growth in live attribute storage per document beyond its source.
@@ -112,6 +112,7 @@ pub enum Data {
 
 cell! {
     pub struct Node {
+        key: u32,
         number: usize,
         parent: Option<Gc<Node>>,
         children: List<Gc<Node>>,
@@ -123,11 +124,16 @@ cell! {
 
 impl fmt::Debug for Node {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Node").field("number", &self.number.get()).field("end", &self.end()).finish()
+        f.debug_struct("Node").field("key", &self.key())
+            .field("number", &self.number.get()).field("end", &self.end()).finish()
     }
 }
 
 impl Node {
+    /// Stable creation number in this document, starting at one for the document.
+    /// Use the current preorder number for tree traversal.
+    pub fn key(&self) -> u32 { self.key.get() }
+
     /// Snapshot without managed references. Read it again after running script.
     pub fn data(&self) -> impl Deref<Target = Data> + use<> { self.data.get().get() }
 
@@ -226,7 +232,12 @@ impl Node {
     pub fn set_wrapper(&self, wrapper: Value) { self.wrapper.set(wrapper); }
 }
 
-cell! { pub struct Index { nodes: List<Gc<Node>> } }
+cell! {
+    pub struct Index {
+        nodes: List<Gc<Node>>,
+        created: u32,
+    }
+}
 
 impl fmt::Debug for Index {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -235,6 +246,14 @@ impl fmt::Debug for Index {
 }
 
 impl Index {
+    // Keys are never returned to the budget, even if a node leaves the index.
+    fn allocate_key(&self) -> Result<u32> {
+        let created = self.created.get();
+        if created >= MAX_NODES as u32 { return Err(Error::Limit); }
+        self.created.set(created + 1);
+        Ok(created + 1)
+    }
+
     /// Number of nodes including the document.
     pub fn count(&self) -> usize { self.nodes.get().len() }
 
@@ -319,9 +338,11 @@ impl<'a> Tree<'a> {
     /// Returns [`Error::Limit`] if the index or root cannot be allocated.
     pub fn new(cx: &'a Context) -> Result<Self> {
         let heap = cx.heap();
-        let handle = heap.try_alloc(Index::new(heap.list_of()))?;
+        let handle = heap.try_alloc(Index::new(heap.list_of(), 0))?;
         let index = handle.borrow().ok_or(Error::Limit)?;
-        let root = Node::new(0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined());
+        let root = Node::new(
+            index.allocate_key()?, 0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined(),
+        );
         index.nodes.get().push(heap, heap.try_alloc(root)?)?;
         Ok(Self { cx, handle, index, current: 0 })
     }
@@ -361,13 +382,14 @@ impl<'a> Tree<'a> {
     /// links, so nesting is bounded by the same budget.
     pub fn append(&mut self, data: Data) -> Result<()> {
         let number = self.count();
-        if number >= MAX_NODES || matches!(data, Data::Document) { return Err(Error::Limit); }
+        if matches!(data, Data::Document) { return Err(Error::Limit); }
         let enter = matches!(data, Data::Element(_));
         let heap = self.cx.heap();
         let nodes = self.index.nodes.get();
         let parent = self.index.handle(self.current)?;
         let node = heap.try_alloc(Node::new(
-            number, Some(parent), heap.list_of(), Shared::new(data), number + 1, Value::undefined(),
+            self.index.allocate_key()?, number, Some(parent), heap.list_of(), Shared::new(data),
+            number + 1, Value::undefined(),
         ))?;
         nodes.push(heap, node)?;
         self.node(self.current)?.children.get().push(heap, node)?;
@@ -407,6 +429,25 @@ impl<'a> Tree<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_budget_is_independent_of_preorder_and_local_to_the_document() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        assert_eq!(tree.node(0).unwrap().key(), 1);
+        // Reserve keys without attaching nodes to the tree.
+        for key in 2..MAX_NODES as u32 {
+            assert_eq!(tree.nodes().allocate_key().unwrap(), key);
+        }
+        cx.heap().collect();
+        tree.append(Data::Comment("last".into())).unwrap();
+        assert_eq!(tree.node(1).unwrap().key(), MAX_NODES as u32);
+        assert_eq!(tree.append(Data::Comment("overflow".into())), Err(Error::Limit));
+        assert_eq!(tree.count(), 2);
+        let mut next = Tree::new(&cx).unwrap();
+        next.append(Data::Comment("first".into())).unwrap();
+        assert_eq!(next.node(1).unwrap().key(), 2);
+    }
 
     #[test]
     fn shared_index_and_default_wrapper_survive_collection() {
