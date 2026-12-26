@@ -57,7 +57,7 @@ cell! { pub struct Realm {
 } }
 
 cell! { struct Roots {
-    realm: Gc<Realm>, embedder: Value, names: List<Weak<JsString>>,
+    realm: Gc<Realm>, embedder: Value, names: List<Option<List<Weak<JsString>>>>,
     symbols: Slots, shapes: List<Weak<Shape>>
 } }
 

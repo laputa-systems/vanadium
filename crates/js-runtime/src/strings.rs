@@ -67,7 +67,23 @@ impl Context {
 
     pub fn intern(&self, units: &[u16]) -> JsResult<Key> {
         if let Some(key) = index_key(units) { return Ok(key); }
-        let names = self.roots.names.get();
+        let mut hash = 0usize;
+        for &unit in units {
+            self.poll()?;
+            hash = hash.wrapping_mul(31).wrapping_add(unit as usize);
+        }
+        let index = hash % 256;
+        let buckets = self.roots.names.get();
+        let names = if let Some(Some(names)) = buckets.get(index) { names }
+            else {
+                while buckets.len() <= index {
+                    self.poll()?;
+                    buckets.push(&self.heap, None)?;
+                }
+                let names = self.heap.list_of();
+                buckets.set(index, Some(names));
+                names
+            };
         let mut free = None;
         for i in 0..names.len() {
             self.poll()?;
