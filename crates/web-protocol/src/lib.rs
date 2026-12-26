@@ -85,6 +85,7 @@ mod cookie;
 mod identity;
 mod input;
 mod request;
+mod result;
 mod scroll;
 mod snapshot;
 mod storage;
@@ -106,6 +107,10 @@ pub use identity::{Identity, IdentityError};
 pub use input::{MouseAction, MouseInput, WheelInput};
 #[doc(inline)]
 pub use request::RequestState;
+#[doc(inline)]
+pub use result::{
+    InspectorValue, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, ValueFailure, decode_value, encode_value,
+};
 #[doc(inline)]
 pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
@@ -175,6 +180,7 @@ pub enum Error {
     InvalidAddress,
     InvalidNode,
     InvalidSnapshot,
+    InvalidValue,
     InvalidBoxes,
     InvalidMouseInput,
     InvalidWheelInput,
@@ -212,6 +218,7 @@ impl fmt::Display for Error {
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
+            Self::InvalidValue => "invalid inspector value",
             Self::InvalidBoxes => "invalid box geometry",
             Self::InvalidMouseInput => "invalid mouse input",
             Self::InvalidWheelInput => "invalid wheel input",
@@ -242,8 +249,8 @@ pub enum Failure {
     Resource,
     Limit,
     Internal,
-    /// A script threw during [ToPage::Execute], or [ToPage::Evaluate] failed
-    /// without a representable thrown primitive, such as a syntax error or object.
+    /// A script threw during [ToPage::Execute], or [ToPage::Evaluate] or
+    /// [ToPage::EvaluateByValue] failed without a representable thrown primitive.
     Exception,
     /// The page observed host cancellation and discarded the pending answer.
     Interrupted,
@@ -344,6 +351,8 @@ pub enum ToPage {
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
     Evaluate { id: NonZeroU64, bytes: u32 },
+    /// Like [ToPage::Evaluate], also accepting [FromPage::ByValue] and [FromPage::ValueError].
+    EvaluateByValue { id: NonZeroU64, bytes: u32 },
     /// Run a sealed [Utf16::Script] on the current document and discard its
     /// completion value. A normal return, including an object, requires
     /// [FromPage::Executed]. Report throws with [Failure::Exception].
@@ -409,6 +418,10 @@ pub enum FromPage {
     Stopped { id: NonZeroU64 },
     /// The script completed with a primitive value.
     Evaluated { id: NonZeroU64, value: Primitive },
+    /// One sealed object or array attachment. Validate with [decode_value].
+    ByValue { id: NonZeroU64, bytes: u32 },
+    /// Evaluation returned an object that could not be copied by value.
+    ValueError { id: NonZeroU64, reason: ValueFailure },
     /// [ToPage::Execute] completed normally. No attachment or object handle.
     Executed { id: NonZeroU64 },
     /// One sealed [Utf16::String] attachment containing the document title.
@@ -494,7 +507,7 @@ fn validate_path(path: &str) -> Result<(), Error> {
 
 impl ToPage {
     fn can_run_script(&self) -> bool {
-        matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. }
+        matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Response { .. } | Self::NetworkError { .. })
     }
 
@@ -509,7 +522,8 @@ impl ToPage {
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
-            | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
+            | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. }
+            | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -562,7 +576,8 @@ impl ToPage {
                 validate_node(*node)?;
                 Ok(None)
             }
-            Self::Evaluate { bytes, .. } | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
+            Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. }
+            | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
             Self::SetAddress { bytes: 0, .. } => Err(Error::InvalidAddress),
@@ -607,6 +622,7 @@ impl FromPage {
         match self {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
+            | Self::ByValue { id, .. } | Self::ValueError { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
@@ -640,6 +656,11 @@ impl FromPage {
                 boxes::record_count(len)?;
                 Ok(Some(len))
             }
+            Self::ByValue { bytes, .. } => {
+                if *bytes < result::MIN_BYTES { return Err(Error::InvalidValue); }
+                attachment(*bytes, MAX_VALUE_BYTES)
+            }
+            Self::ValueError { .. } => Ok(None),
             Self::Snapshot { bytes, .. } => {
                 if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
                 attachment(*bytes, MAX_DOM)
@@ -706,7 +727,9 @@ impl FromPage {
         self.attachment_len()?;
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
-            (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. },
+                Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::EvaluateByValue { .. }, Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Query { scope, .. }, Self::Selected { node, .. })
