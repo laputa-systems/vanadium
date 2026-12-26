@@ -448,6 +448,16 @@ fn reference_pairs_use_binary_pixels_and_an_independent_paint_control() {
     install(&format!("{a}{b}"));
     holds(&run().succeeds(), &["2/2 required"]);
     holds(&all().succeeds(), &["4/4 required"]);
+    let mixed = "dom\tweb-dom\ttestharness\t1\t1\t1\t1\ndom\tweb-dom\treftest\t1\t1\t0\t0\ncss\tweb-dom\treftest\t2\t1\t1\t0\n";
+    project.write("conformance/web.tsv", mixed);
+    install(&format!("{a}{b}dom/sample.html\thydrogen\tmatch\tcss/ref.html\n"));
+    holds(&all().succeeds(), &["dom (Testharness)", "dom (Reftest)", "5/5 required"]);
+    project.page_shell("0", "0");
+    all().fails_with("3/5 required");
+    project.write("conformance/web.tsv", &format!("{mixed}dom\tweb-dom\treftest\t1\t1\t0\t0\n"));
+    all().fails_with("overlapping");
+    project.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\ncss\tweb-dom\treftest\t2\t1\t1\t0\n");
+    install(&format!("{a}{b}"));
     project.page_shell("0", "0");
     all().fails_with("2/4 required");
     run().succeeds();
@@ -463,6 +473,8 @@ fn reference_pairs_use_binary_pixels_and_an_independent_paint_control() {
         run().fails_with(expected);
     }
     project.write("target/debug/wsh", &PAGE.replace("OTHER", "129").replace("pixel.html)", "pixel.html) exit 0 ;; unused)"));
+    run().fails_with("0/2 required");
+    project.write("target/debug/wsh", &PAGE.replace("OTHER", "129").replace("width=2", "width=1"));
     run().fails_with("0/2 required");
     for bad in ["css/b.html", "css/no-such.html", "../escape.html", "css/./a.html"] {
         install(&format!("{a}{}", b.replace("css/ref.html", bad)));
