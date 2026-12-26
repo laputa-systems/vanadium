@@ -1,5 +1,5 @@
 .POSIX:
-.PHONY: help build test check lint sources sources-reset next status brief run show unit claim land
+.PHONY: help build test check lint sources sources-reset next status brief run web show unit claim land
 
 # Every checkout grades the engine it built, whatever build directory the host shares.
 export CARGO_TARGET_DIR = target
@@ -8,7 +8,7 @@ CARGO = cargo
 CLIMB = target/debug/climb
 
 help:
-	@echo 'Workers:     make brief U=UNIT | run T=SELECTOR | show C=CASE | unit U=UNIT'
+	@echo 'Workers:     make brief U=UNIT | run T=SELECTOR | web T=PATH | show C=CASE | unit U=UNIT'
 	@echo 'Coordinator: make next | status | claim U=UNIT L=LANE | land U=UNIT'
 	@echo 'Project:     make sources | sources-reset | build | test | lint | check'
 
@@ -26,7 +26,7 @@ sources-reset:
 
 lint:
 	CARGO_BUILD_WARNINGS=deny $(CARGO) check -q --all-targets
-	shellcheck --shell=sh --enable=check-extra-masked-returns scripts/*.sh tools/climb/tests/engine.sh
+	shellcheck --shell=sh --enable=check-extra-masked-returns scripts/*.sh tools/climb/tests/*.sh
 
 check: build lint test
 	$(CLIMB) check
@@ -39,6 +39,9 @@ brief: build
 
 run: build
 	@$(CLIMB) run $(T)
+
+web: build
+	@$(CLIMB) web $(T)
 
 show: build
 	@$(CLIMB) show '$(C)'

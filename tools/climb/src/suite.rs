@@ -256,10 +256,11 @@ impl Rules {
     }
 }
 
-fn hash_text(layout: &Layout, text: &str) -> Result<String, String> {
+pub(crate) fn hash_text(layout: &Layout, text: &str) -> Result<String, String> {
     let path = layout.scratch().join(format!("hash-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let argument = path.to_str().ok_or("scratch path is not UTF-8")?;
     layout::write(&path, text)?;
-    let digest = git(&layout.root, &["hash-object", "--no-filters", &path.to_string_lossy()]);
+    let digest = git(&layout.root, &["hash-object", "--no-filters", argument]);
     std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     digest
 }

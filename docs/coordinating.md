@@ -30,9 +30,15 @@ The harness catches wrong results, not bad code. Read each branch for:
 | `landed.tsv`, `passing/` | Landed units and passing cases | `make land` |
 | `exclude-*.tsv` | Cases the engine need not pass, each with a reason | Owner's decision |
 | `suite.tsv` | Count and digest of the admitted cases | `climb baseline`, after such a decision |
+| `web.tsv`, `wpt.digest` | Non-overlapping WPT paths, owners, document and subtest counts, and blob ID of the [verified target](page-shell.md#grading-a-page) | Coordinator |
 | `not-needed.tsv` | V8 files outside the project | Coordinator |
 
 When a worker shows that a case needs another unit, add it to `waiting.tsv`. Do not relax the case.
+
+Web units owe the entire area listed in `web.tsv`. There are no per-case
+waits in that table. When a unit lands, its entry in `landed.tsv`
+protects the whole area. Every later landing and a full `make run`
+recheck the protected areas with the checkout's page shell.
 
 The port ledger (`target/debug/climb ledger`) comes from the header lines of the engine's files. It shows progress. Cases decide when work is done.
 

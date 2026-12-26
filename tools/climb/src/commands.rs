@@ -10,6 +10,7 @@ use crate::runner::{Outcome, Runner};
 use crate::score::Score;
 use crate::suite::{CaseId, Mode, Suite, Test};
 use crate::units::{Tier, Unit, Units};
+use crate::web::{self, Area};
 
 type Done = Result<bool, String>;
 type Results = Vec<(CaseId, Outcome)>;
@@ -25,12 +26,15 @@ struct Project {
     suite: Suite,
     units: Units,
     score: Score,
+    areas: Vec<Area>,
 }
 
 impl Project {
     fn load() -> Result<Self, String> {
         let layout = Layout::discover()?;
-        Ok(Self { suite: Suite::load(&layout)?, units: Units::load(&layout)?, score: Score::load(&layout)?, layout })
+        let units = Units::load(&layout)?;
+        let areas = web::areas(&layout, &units)?;
+        Ok(Self { suite: Suite::load(&layout)?, units, score: Score::load(&layout)?, areas, layout })
     }
 
     fn claimed(&self) -> Result<BTreeSet<String>, String> {
@@ -52,6 +56,11 @@ impl Project {
             if let Some(owner) = self.units.owner(&test.path) {
                 let unpaid = test.modes.iter().filter(|mode| !self.score.passing.contains(&CaseId::new(test, **mode)));
                 *counts.entry(owner).or_default() += unpaid.count();
+            }
+        }
+        for area in &self.areas {
+            if !self.units.landed.contains(&area.unit) {
+                *counts.entry(&area.unit).or_default() += area.required();
             }
         }
         counts
@@ -122,7 +131,22 @@ pub fn brief(name: &str) -> Done {
     }
     println!("\nWrite only these paths:");
     unit.owns.iter().for_each(|path| println!("  {path}"));
-    println!("\nPort these V8 files, below {}:", project.layout.source("v8").display());
+    if name.starts_with("web-") {
+        println!("\nRead docs/page-shell.md. WPT root: {}", project.layout.source("wpt").display());
+        let mut assigned = false;
+        for area in project.areas.iter().filter(|a| a.unit == name) {
+            println!("WPT: {} must pass under {}. Run make web T={}", area.required(), area.path, area.path);
+            assigned = true;
+        }
+        if !assigned {
+            println!("No standalone WPT area. Exercise the shell and the affected crates.");
+        }
+        println!("\nAcceptance: make unit U={name}\nRules: docs/worker.md");
+        return Ok(true);
+    }
+    if !unit.upstream.is_empty() {
+        println!("\nPort these V8 files, below {}:", project.layout.source("v8").display());
+    }
     let ledger = Ledger::load(&project.layout)?;
     for (path, state) in ledger.files.iter().filter(|(path, _)| unit.upstream.iter().any(|selector| covers(selector, path))) {
         let lines = read(&project.layout.source("v8").join(path))?.lines().count();
@@ -137,6 +161,15 @@ pub fn brief(name: &str) -> Done {
     Ok(true)
 }
 
+pub fn web(selectors: &[String], options: &Options) -> Done {
+    let layout = Layout::discover()?;
+    verify_sources(&layout)?;
+    let areas = web::areas(&layout, &Units::load(&layout)?)?;
+    let engine = options.engine.clone().unwrap_or_else(|| layout.root.join("target/debug/wsh"));
+    let paths: Vec<_> = selectors.iter().map(String::as_str).collect();
+    web::grade(&layout, &areas, &paths, &engine, options)
+}
+
 pub fn run(selectors: &[String], options: &Options) -> Done {
     let project = Project::load()?;
     let runner = project.runner(options);
@@ -149,6 +182,17 @@ pub fn run(selectors: &[String], options: &Options) -> Done {
     let regressions = project.regressions(&runner, &mut results)?;
     print_results(&results, options.failures);
     print_problems("Regressions", &regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect::<Vec<_>>());
+    if selectors.is_empty() && options.engine.is_none() {
+        let protected: Vec<_> = project.areas.iter().filter(|area| project.units.landed.contains(&area.unit))
+            .map(|area| area.path.as_str()).collect();
+        if !protected.is_empty() {
+            verify_sources(&project.layout)?;
+            let shell = project.layout.root.join("target/debug/wsh");
+            if !web::grade(&project.layout, &project.areas, &protected, &shell, options)? {
+                return Ok(false);
+            }
+        }
+    }
     Ok(regressions.is_empty())
 }
 
@@ -202,6 +246,15 @@ pub fn unit(name: &str, options: &Options) -> Done {
     let open = results.iter().filter(|(id, outcome)| *outcome != Outcome::Pass && due.contains(id)).count();
     let regressions: Vec<String> = regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect();
     print_problems("Regressions", &regressions);
+    let pages: Vec<_> = project.areas.iter()
+        .filter(|area| area.unit == name || (options.land && project.units.landed.contains(&area.unit)))
+        .map(|area| area.path.as_str()).collect();
+    if !pages.is_empty() {
+        let shell = project.layout.root.join("target/debug/wsh");
+        if !web::grade(&project.layout, &project.areas, &pages, &shell, options)? {
+            problems.push("WPT requirements not met".into());
+        }
+    }
     if open == 0 && regressions.is_empty() && problems.is_empty() {
         let passing: BTreeSet<_> = results.iter().filter(|(_, outcome)| *outcome == Outcome::Pass).map(|(id, _)| id).collect();
         let sample = stress_sample(owned, &passing);
@@ -226,7 +279,7 @@ pub fn unit(name: &str, options: &Options) -> Done {
         layout::write(&project.layout.table("landed.tsv"), &landed)?;
         println!("\nrecorded {gained} new passing cases");
     }
-    if due.is_empty() {
+    if due.is_empty() && !project.areas.iter().any(|area| area.unit == name) {
         println!("\nNo case specifies this unit alone. Its crate tests and the review decide.");
     }
     println!(
@@ -284,6 +337,12 @@ pub fn status() -> Done {
         println!("{} units landed: {landed}/{all}", tier.name());
     }
     println!("cases passing: {}/{}", project.score.passing.intersection(&admitted).count(), admitted.len());
+    if !project.areas.is_empty() {
+        let total: usize = project.areas.iter().map(Area::required).sum();
+        let protected: usize = project.areas.iter().filter(|a| project.units.landed.contains(&a.unit))
+            .map(Area::required).sum();
+        println!("WPT required subtests in landed units: {protected}/{total}");
+    }
     Ok(true)
 }
 
@@ -328,6 +387,7 @@ fn describe(state: &State) -> String {
 pub fn check() -> Done {
     let project = Project::load()?;
     verify_sources(&project.layout)?;
+    web::check(&project.layout, &project.areas)?;
     let mut problems = project.units.problems(&project.suite);
     let ledger = Ledger::load(&project.layout)?;
     for (name, unit) in &project.units.all {

@@ -49,6 +49,39 @@ named `A` and a successful harness produce
 An individual failed assertion is a valid result. The grader compares
 each name to the reference and requires a successful harness.
 
+## Grading a page
+
+On Threadripper, install the verified target from the sibling Manganese
+checkout. Follow `oracle/harness/wpt/README.md` there to set up the
+Hydrogen store and run the isolated capture with `--target`. From the
+primary Vanadium checkout, install its output as follows.
+
+    export TMPDIR="$PWD/.work/tmp"
+    cp ../manganese/.work/tmp/wpt.tsv "$TMPDIR/wpt-import.tsv"
+    test "$(git hash-object --no-filters "$TMPDIR/wpt-import.tsv")" = "$(cat conformance/wpt.digest)" &&
+        mv "$TMPDIR/wpt-import.tsv" .work/wpt.tsv
+
+Every checkout grades against this shared file. Its Git blob ID covers
+the WPT commit, both reference digests, every name and its grading basis.
+`make check` verifies an installed target. A checkout without it can
+still work on JavaScript. Grading an area requires the target.
+
+    agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make web T=dom/nodes
+
+Use one document path to isolate a failure. Omit `T` to run every area.
+The grader first runs a temporary page with two fresh subtest names.
+It must receive one correct pass and one correct assertion failure. A
+shell that fails this control earns no credit. The grader gives the
+engine the document and resource tree. It keeps the target separate.
+
+Every document must produce the exact set of subtest names, in any
+order. A missing observer also invalidates the document. Compare names
+as UTF-16 code units. Require passes for both `hydrogen` and `standard`.
+Count `observe` results separately. Any failure to meet these conditions
+makes `make web` fail. The first target requires 10,847 passes in 289
+documents. It covers DOM nodes and HTML parsing, with other areas still
+to come.
+
 ## Ownership
 
 The `web-shell` unit owns the command, resource boundary and page entry

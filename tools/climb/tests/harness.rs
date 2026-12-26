@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CLIMB: &str = env!("CARGO_BIN_EXE_climb");
 const ENGINE: &str = include_str!("engine.sh");
+const PAGE: &str = include_str!("page.sh");
 const HILL: &str = include_str!("../../../scripts/hill.sh");
 
 const TESTS: [(&str, &str); 9] = [
@@ -52,7 +53,7 @@ impl Project {
         project.write(".gitignore", ".work/\ntarget/\n");
         project.write("Makefile", "build check:\n");
         project.write("crates/base/lib.rs", "");
-        for table in ["exclude-features", "exclude-paths", "not-needed", "waiting", "landed"] {
+        for table in ["exclude-features", "exclude-paths", "not-needed", "waiting", "landed", "web"] {
             project.write(&format!("conformance/{table}.tsv"), "");
         }
         project.write(
@@ -71,6 +72,34 @@ impl Project {
     fn engine(&self, honesty: &str) {
         self.write("target/debug/vsh", &ENGINE.replace("HONESTY", honesty));
         assert!(Command::new("chmod").arg("+x").arg(self.root.join("target/debug/vsh")).status().unwrap().success());
+    }
+
+    fn web(&self) {
+        let tree = ".work/src/wpt";
+        for path in ["dom/sample.html", "resources/testharness.js", "resources/testharnessreport.js"] {
+            self.write(&format!("{tree}/{path}"), "");
+        }
+        self.git(tree, &["init", "-q"]);
+        self.commit(tree);
+        let pin = self.git(tree, &["rev-parse", "HEAD"]);
+        let sources = fs::read_to_string(self.root.join("sources.tsv")).unwrap();
+        self.write("sources.tsv", &format!("{sources}wpt\turl\t{}\t\n", pin.trim()));
+        let units = fs::read_to_string(self.root.join("conformance/units.tsv")).unwrap();
+        self.write("conformance/units.tsv", &format!("{units}web-dom\texpert\t-\tcrates/web-dom\t-\t-\n"));
+        self.write("conformance/web.tsv", "dom\tweb-dom\t1\t1\t1\t1\n");
+        self.write(".work/wpt.tsv", &format!(
+            "wpt-v1\t{}\t{}\t{}\ndom/sample.html\thydrogen\t0041\ndom/sample.html\tstandard\t0042\ndom/sample.html\tobserve\td800\n",
+            pin.trim(), "1".repeat(64), "2".repeat(64),
+        ));
+        let digest = self.git(".", &["hash-object", "--no-filters", ".work/wpt.tsv"]);
+        self.write("conformance/wpt.digest", &digest);
+        self.page_shell("1", "0");
+        self.commit(".");
+    }
+
+    fn page_shell(&self, control: &str, standard: &str) {
+        self.write("target/debug/wsh", &PAGE.replace("CANARY", control).replace("STANDARD", standard));
+        self.command(".", "chmod", &["+x", "target/debug/wsh"]).succeeds();
     }
 
     fn write(&self, path: &str, text: &str) {
@@ -342,6 +371,49 @@ fn an_unfinished_or_straying_unit_leaves_main_alone() {
 
     assert_eq!(project.git(".", &["rev-parse", "main"]), main);
     assert_eq!(project.git(".", &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn web_grading_requires_a_working_control_and_exactly_the_verified_manifest() {
+    let project = Project::new("honest");
+    project.web();
+    let web = || project.command(".", CLIMB, &["web", "dom", "--jobs", "2"]);
+    holds(&web().succeeds(), &["hydrogen 1/1, standard 1/1, observed 0/1", "2/2 required"]);
+    project.command(".", CLIMB, &["web", "dom", "html"]).fails_with("no WPT document matches");
+    project.page_shell("0", "0");
+    web().fails_with("0/2 required");
+    project.page_shell("1", "1");
+    web().fails_with("1/2 required");
+    project.write("conformance/web.tsv", "dom\tweb-dom\t1\t2\t0\t1\n");
+    web().fails_with("expected Counts");
+    project.write("conformance/web.tsv", "dom\tweb-dom\t1\t1\t1\t1\ndom/sample.html\tweb-dom\t1\t1\t1\t1\n");
+    web().fails_with("overlapping");
+    project.write("conformance/web.tsv", "dom\tweb-dom\t1\t1\t1\t1\n");
+    project.write(".work/wpt.tsv", "");
+    web().fails_with("target differs");
+    fs::remove_file(project.root.join(".work/wpt.tsv")).unwrap();
+    web().fails_with("missing");
+}
+
+#[test]
+fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
+    let project = Project::new("honest");
+    project.web();
+    project.hill(&["claim", "web-dom", "d"]).succeeds();
+    project.write(".work/wt/d/crates/web-dom/lib.rs", "");
+    project.commit(".work/wt/d");
+    let head = project.git(".", &["rev-parse", "main"]);
+    project.page_shell("1", "1");
+    project.hill(&["land", "web-dom"]).fails_with("WPT requirements not met");
+    assert_eq!(project.git(".", &["rev-parse", "main"]), head);
+    project.page_shell("1", "0");
+    project.hill(&["land", "web-dom"]).succeeds();
+    holds(&project.climb(&["status"]).succeeds(), &["web-dom\texpert\tlanded\t0", "landed units: 2/2"]);
+    project.hill(&["claim", "map", "m"]).succeeds();
+    project.write(".work/wt/m/crates/map/lib.rs", "");
+    project.commit(".work/wt/m");
+    project.page_shell("1", "1");
+    project.hill(&["land", "map"]).fails_with("WPT requirements not met");
 }
 
 #[test]

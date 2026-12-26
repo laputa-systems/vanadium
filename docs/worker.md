@@ -5,6 +5,9 @@ You finish one unit. A unit is a set of files you may write and a set of test ca
 For `web-*` units read [Running a page](page-shell.md). Follow the web
 standards for these crates. The V8 port rules below apply to JavaScript
 only. The ownership, test, lint and commit rules apply to both.
+Use `make web T=PATH` for a WPT document or directory. The brief lists
+which areas the unit must pass. For units without an area, include crate
+tests that exercise their behavior.
 
 1. **Read** `make brief U=UNIT`. It lists your files, the V8 files to port and your cases.
 2. **Look** at one failing case: `make show C='CASE'`. It prints where the test is and what the engine said.
