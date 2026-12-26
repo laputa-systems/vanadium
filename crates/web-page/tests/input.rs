@@ -322,3 +322,35 @@ fn menu_binds_on_dom_content_loaded_and_counts_window_registrations() {
     check(&page, "log === 'DLCTBC'");
     assert_eq!(page.counters().unwrap().1, 1);
 }
+
+#[test]
+fn mouse_hits_scrolled_content_with_client_coordinates_and_reflows_after_callbacks() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = br#"<style>body{margin:0} #space{height:150px} #item{height:20px;margin-left:130px;width:30px}
+        #narrow #item{margin-left:0} #short #space{display:none} #short #item{margin-left:0}</style>
+        <div id=space></div><div id=item></div>
+        <script>
+            let log = '';
+            document.addEventListener('mousedown', function(e) {
+                log += e.target.id + ':' + e.clientX + ',' + e.clientY;
+                queueMicrotask(function(){ document.body.id = 'narrow'; });
+                let xhr = new XMLHttpRequest();
+                xhr.open('GET', '/done');
+                xhr.onload = function(){ document.body.id = this.responseText; };
+                xhr.send();
+            });
+        </script>"#;
+    let mut page = Page::load(&cx, "/", html, &mut Offline::default()).unwrap();
+    let mut face = Face::default();
+    let m = page.scroll(VIEW, &mut face, 999, 999).unwrap();
+    assert_eq!((m.x, m.y), (55, 105));
+    assert_eq!(send(&mut page, 106., 47., DOWN), Err(Error::Unsupported("scrollbar mouse input")));
+    send(&mut page, 78.5, 48.25, DOWN).unwrap();
+    let m = page.viewport(VIEW, &mut face).unwrap();
+    assert_eq!((m.x, m.y), (0, 90));
+    let request = page.take_request().unwrap().unwrap();
+    page.complete_request(request.serial, Ok(TextResponse { status: 200, text: "short" })).unwrap();
+    let m = page.viewport(VIEW, &mut face).unwrap();
+    assert_eq!((m.x, m.y, m.client_width), (0, 0, 120));
+    check(&page, "log === 'item:78,48'");
+}

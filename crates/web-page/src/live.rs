@@ -8,6 +8,7 @@ use js_engine::{Buf, Context, EvaluationError, Value};
 
 mod input;
 mod inspection;
+mod scroll;
 
 #[derive(Debug)]
 pub(super) struct Loaded<'a> {
@@ -138,6 +139,7 @@ pub struct Page<'a> {
     cx: &'a Context,
     loaded: Loaded<'a>,
     scripts: Scripts,
+    scroll: scroll::Scroll,
 }
 
 impl std::fmt::Debug for Page<'_> {
@@ -187,7 +189,7 @@ impl<'a> Page<'a> {
         scripts: &[&[u16]]) -> Result<Self, Error> {
         let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts, Delivery::Live)?;
         let scripts = scripts.expect("a live document always initializes its window");
-        Ok(Self { cx, loaded, scripts })
+        Ok(Self { cx, loaded, scripts, scroll: scroll::Scroll::default() })
     }
 
     /// Take the oldest queued text GET for this document.
@@ -234,6 +236,7 @@ impl<'a> Page<'a> {
     /// stops propagate, and may occur after the reply has been consumed.
     pub fn complete_request(&self, serial: NonZeroU64, result: Result<TextResponse<'_>, NetworkError>)
         -> Result<(), Error> {
+        self.scroll.invalidate();
         self.scripts.requests().complete(self.cx, self.scripts.realm(), serial, result)
     }
 
@@ -254,16 +257,24 @@ impl<'a> Page<'a> {
         self.outer_html(0)
     }
 
-    /// Rebuild layout and return straight RGBA over white at this viewport.
+    /// Return straight RGBA over white at this viewport.
     ///
     /// # Errors
     /// Returns unsupported rendering features and layout or paint budget failures.
     pub fn render(&mut self, viewport: Viewport) -> Result<Buf<u8>, Error> {
-        self.loaded.render(viewport)
+        if viewport.scale != 1 {
+            let pixels = self.loaded.render(viewport)?;
+            self.scroll = scroll::Scroll::default();
+            return Ok(pixels);
+        }
+        let cx = self.cx;
+        self.frame(viewport, None)?.paint(cx, None)
     }
 
     /// Rebuild CSS pixel geometry with one borrowed host face. Layout uses
     /// the viewport width and height independently of the device scale.
+    /// This standalone layout requires the document to fit without scrolling.
+    /// Use [Self::boxes] for a live viewport with scrollbars.
     /// Shaping callbacks must not run page code.
     ///
     /// # Errors
@@ -273,7 +284,8 @@ impl<'a> Page<'a> {
     }
 
     /// Render straight RGBA over white using one host face for shaping and glyph coverage.
-    /// The face is borrowed only for this frame. Its callbacks must not run page code.
+    /// The host provides the same face for every frame as in [Self::viewport].
+    /// Only the layout is retained. Font callbacks must not run page code.
     ///
     /// ```
     /// # use web_page::text::{Font, Masks};
@@ -288,7 +300,13 @@ impl<'a> Page<'a> {
     /// # Errors
     /// Returns an interruption or the first layout, font or paint error. Visible text requires scale one.
     pub fn render_with_text(&mut self, viewport: Viewport, font: &mut (impl Font + Masks)) -> Result<Buf<u8>, Error> {
-        self.loaded.render_with_text(self.cx, viewport, font)
+        let cx = self.cx;
+        if viewport.scale != 1 {
+            let pixels = self.loaded.render_with_text(cx, viewport, font)?;
+            self.scroll = scroll::Scroll::default();
+            return Ok(pixels);
+        }
+        self.frame(viewport, Some(font))?.paint(cx, Some(font))
     }
 
     /// Evaluate a UTF-16 classic script and run the agent's job checkpoint.
@@ -299,6 +317,7 @@ impl<'a> Page<'a> {
     /// Returns syntax errors, script or job exceptions and uncatchable stops.
     /// Check [`Context::take_stop`] before describing an exception.
     pub fn evaluate(&self, source: &[u16]) -> Result<Value, EvaluationError> {
+        self.scroll.invalidate();
         self.scripts.evaluate(self.cx, source)
     }
 }

@@ -1,0 +1,198 @@
+//! One scale-one viewport over retained document coordinates.
+
+use super::{Error, Font, Masks, Page, Viewport, scripts};
+use js_engine::{Buf, Context};
+use std::cell::Cell;
+use std::num::NonZeroU32;
+use web_layout::Layout;
+use web_paint::Offset;
+use web_protocol::{BoxModel, MAX_PIXELS, MAX_SCROLL_EXTENT, Rect, ViewportMetrics};
+
+#[derive(Default)]
+pub(super) struct Scroll {
+    dirty: Cell<bool>,
+    frame: Option<Frame>,
+}
+
+impl Scroll {
+    // Script can mutate the DOM through shared references, even if it throws.
+    pub(super) fn invalidate(&self) { self.dirty.set(true); }
+}
+
+pub(super) struct Frame {
+    view: Viewport,
+    with_font: bool,
+    layout: Layout,
+    metrics: ViewportMetrics,
+}
+
+impl Frame {
+    pub(super) fn paint(&self, cx: &Context, masks: Option<&mut dyn Masks>) -> Result<Buf<u8>, Error> {
+        let offset = Offset { x: self.metrics.x, y: self.metrics.y };
+        let pixels = web_paint::paint_scrolled(&self.layout, self.view.width, self.view.height, offset,
+            masks, || cx.poll().map_err(|_| web_dom::Error::Limit));
+        scripts::poll(cx)?;
+        Ok(pixels?)
+    }
+
+    fn move_to(&mut self, x: u32, y: u32) -> ViewportMetrics {
+        let m = &mut self.metrics;
+        m.x = x.min(m.content_width - m.client_width);
+        m.y = y.min(m.content_height - m.client_height);
+        *m
+    }
+
+    fn rect(&self, x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect { x: x - f64::from(self.metrics.x), y: y - f64::from(self.metrics.y), width, height }
+    }
+}
+
+// Center disjoint intervals. For overlapping intervals, the nearest offset
+// that contains the shorter interval in the longer one minimizes movement.
+fn reveal_axis(offset: u32, client: u32, start: f64, length: f64) -> u32 {
+    let current = f64::from(offset);
+    let span = f64::from(client);
+    let end = start + length.max(1.);
+    let last = end - span;
+    let target = if start >= current + span || end <= current {
+        (start + last) / 2.
+    } else {
+        current.clamp(start.min(last), start.max(last))
+    };
+    target.round() as u32
+}
+
+impl Page<'_> {
+    pub(super) fn frame(&mut self, view: Viewport, font: Option<&mut dyn Font>) -> Result<&mut Frame, Error> {
+        let cx = self.cx;
+        scripts::poll(cx)?;
+        let area = u64::from(view.width) * u64::from(view.height);
+        if area == 0 || area > MAX_PIXELS as u64 || view.scale == 0 { return Err(Error::Limit); }
+        if view.scale != 1 { return Err(Error::Unsupported("scaled scrolling")); }
+        let with_font = font.is_some();
+        let cache = &mut self.scroll;
+        if cache.dirty.get() || cache.frame.as_ref().is_none_or(|f| f.view != view || f.with_font != with_font) {
+            let layout = web_layout::scroll_layout(&self.loaded.tree, &mut self.loaded.styles,
+                view.width, view.height, font, || cx.poll().map_err(|_| web_dom::Error::Limit));
+            scripts::poll(cx)?;
+            let layout = layout?;
+            let extent = layout.extent();
+            let metrics = ViewportMetrics {
+                client_width: extent.client_width, client_height: extent.client_height,
+                content_width: extent.content_width, content_height: extent.content_height,
+                x: 0, y: 0,
+            };
+            let mut frame = Frame { view, with_font, layout, metrics };
+            if let Some(old) = &cache.frame { frame.move_to(old.metrics.x, old.metrics.y); }
+            cache.frame = Some(frame);
+            cache.dirty.set(false);
+        }
+        cache.frame.as_mut().ok_or(Error::Limit)
+    }
+
+    /// Return scale-one CSS pixel dimensions and the clamped document offset.
+    /// Layout is reused between calls until a resize or script entry. Supply
+    /// the same face throughout this page's lifetime, even across adapters.
+    /// Font callbacks must not run page code.
+    ///
+    /// ```
+    /// # fn inspect(page: &mut web_page::Page<'_>, face: &mut impl web_page::text::Font)
+    /// #     -> Result<(), web_page::Error> {
+    /// let view = web_page::Viewport { width: 800, height: 600, scale: 1 };
+    /// let metrics = page.viewport(view, face)?;
+    /// let end = page.scroll(view, face, 0, metrics.content_height)?;
+    /// assert_eq!(end.y, metrics.content_height - metrics.client_height);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Reports invalid viewport dimensions, unsupported scales, interruption
+    /// and failures during layout or shaping.
+    pub fn viewport(&mut self, view: Viewport, font: &mut impl Font) -> Result<ViewportMetrics, Error> {
+        Ok(self.frame(view, Some(font))?.metrics)
+    }
+
+    /// Move to absolute CSS pixel coordinates, clamped to the scroll range.
+    ///
+    /// # Errors
+    /// As for [Self::viewport]. Rejects coordinates beyond [MAX_SCROLL_EXTENT].
+    pub fn scroll(&mut self, view: Viewport, font: &mut impl Font, x: u32, y: u32)
+        -> Result<ViewportMetrics, Error> {
+        if x > MAX_SCROLL_EXTENT || y > MAX_SCROLL_EXTENT { return Err(Error::Limit); }
+        Ok(self.frame(view, Some(font))?.move_to(x, y))
+    }
+
+    /// Bring an element's border box into view if needed, independently on each axis.
+    ///
+    /// # Errors
+    /// As for [Self::viewport]. Fails if the node has no layout box.
+    pub fn reveal(&mut self, view: Viewport, font: &mut impl Font, node: u32)
+        -> Result<ViewportMetrics, Error> {
+        let frame = self.frame(view, Some(font))?;
+        let boxes = frame.layout.boxes();
+        let i = boxes.binary_search_by_key(&u64::from(node), |b| b.node)
+            .map_err(|_| Error::Failed("node has no layout box"))?;
+        let b = &boxes[i];
+        let m = frame.metrics;
+        let x = reveal_axis(m.x, m.client_width, b.x, b.width);
+        let y = reveal_axis(m.y, m.client_height, b.y, b.height);
+        Ok(frame.move_to(x, y))
+    }
+
+    /// Return the frontmost element at a viewport pixel, excluding scrollbar tracks.
+    ///
+    /// # Errors
+    /// As for [Self::viewport]. Coordinates must be finite.
+    pub fn hit_test(&mut self, view: Viewport, font: &mut impl Font, x: f64, y: f64)
+        -> Result<Option<NonZeroU32>, Error> {
+        if !x.is_finite() || !y.is_finite() { return Err(Error::Limit); }
+        let cx = self.cx;
+        let frame = self.frame(view, Some(font))?;
+        let m = frame.metrics;
+        if (0.0..f64::from(m.client_width)).contains(&x) && (0.0..f64::from(m.client_height)).contains(&y) {
+            for rect in frame.layout.hit_regions() {
+                scripts::poll(cx)?;
+                if rect.intersects_pixel(x + f64::from(m.x), y + f64::from(m.y)) {
+                    let node = u32::try_from(rect.node).map_err(|_| Error::Limit)?;
+                    return Ok(Some(NonZeroU32::new(node).ok_or(Error::Limit)?));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Copy element box models in document order relative to the viewport.
+    ///
+    /// # Errors
+    /// As for [Self::viewport], including cancellation while copying.
+    pub fn boxes(&mut self, view: Viewport, font: &mut impl Font) -> Result<Buf<BoxModel>, Error> {
+        let cx = self.cx;
+        let frame = self.frame(view, Some(font))?;
+        let mut boxes = Buf::new();
+        for model in frame.layout.models() {
+            scripts::poll(cx)?;
+            let [content, padding, border, margin] = [model.content, model.padding, model.border, model.margin]
+                .map(|r| frame.rect(r.x, r.y, r.width, r.height));
+            let node = u32::try_from(model.node).map_err(|_| Error::Limit)?;
+            boxes.push(BoxModel { node, content, padding, border, margin });
+        }
+        Ok(boxes)
+    }
+
+    /// Copy viewport-relative border rectangles, empty for nodes without boxes.
+    ///
+    /// # Errors
+    /// As for [Self::viewport], including cancellation while copying.
+    pub fn client_rects(&mut self, view: Viewport, font: &mut impl Font, node: u32)
+        -> Result<Buf<Rect>, Error> {
+        let cx = self.cx;
+        let frame = self.frame(view, Some(font))?;
+        let mut rects = Buf::new();
+        for r in frame.layout.client_rects(u64::from(node)) {
+            scripts::poll(cx)?;
+            rects.push(frame.rect(r.x, r.y, r.width, r.height));
+        }
+        Ok(rects)
+    }
+}
