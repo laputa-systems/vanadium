@@ -48,6 +48,8 @@ fn version_one_browser_packets() {
         (ToPage::Serialize { id }, &b"VP\x01\x01\x06\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Render { id, width: 800, height: 600 },
             &b"VP\x01\x01\x02\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\x00\x00\x58\x02\x00\x00"[..], None),
+        (ToPage::Boxes { id, width: 800, height: 600 },
+            &b"VP\x01\x01\x0e\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\x00\x00\x58\x02\x00\x00"[..], None),
         (ToPage::Stop { id }, &b"VP\x01\x01\x03\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
     ] {
         assert_eq!(request.id(), id);
@@ -74,6 +76,7 @@ fn version_one_page_packets() {
         (FromPage::Stopped { id }, &[4][..], None),
         (FromPage::Prepared { id }, &[10][..], None),
         (FromPage::Snapshot { id, bytes: 258 }, &[12, 2, 1, 0, 0][..], Some(258)),
+        (FromPage::Boxes { id, bytes: 139 }, &[14, 139, 0, 0, 0][..], Some(139)),
         (FromPage::Selected { id, node: None }, &[13, 0, 0, 0, 0][..], None),
         (FromPage::Selected { id, node: NonZeroU32::new(258) }, &[13, 2, 1, 0, 0][..], None),
         (FromPage::Executed { id }, &[11][..], None),
@@ -112,11 +115,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=13).contains(&tag) {
+        if !(1..=14).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=13).contains(&tag) {
+        if !(1..=14).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -196,6 +199,7 @@ fn frame_size_checks_area_before_multiplying_by_four() {
     for (width, height) in [(1, 1), (MAX_PIXELS as u32, 1), (1024, 2048)] {
         let request = ToPage::Render { id, width, height };
         let reply = FromPage::Frame { id, width, height };
+        assert_eq!(ToPage::Boxes { id, width, height }.attachment_len(), Ok(None));
         assert_eq!(request.attachment_len(), Ok(None));
         assert_eq!(reply.attachment_len(), Ok(Some((width * height * 4) as usize)));
         assert_eq!(reply.validate_reply(&request), Ok(()));
@@ -203,6 +207,7 @@ fn frame_size_checks_area_before_multiplying_by_four() {
     for (width, height) in [(0, 1), (1, 0), (0, 0), (1, MAX_PIXELS as u32 + 1),
                             (65537, 65536), (u32::MAX, u32::MAX)] {
         assert_eq!(ToPage::Render { id, width, height }.encode(), Err(Error::InvalidDimensions));
+        assert_eq!(ToPage::Boxes { id, width, height }.encode(), Err(Error::InvalidDimensions));
         assert_eq!(FromPage::Frame { id, width, height }.encode(), Err(Error::InvalidDimensions));
         let mut packet = ToPage::Render { id, width: 1, height: 1 }.encode().unwrap();
         packet[13..17].copy_from_slice(&width.to_le_bytes());
@@ -210,6 +215,9 @@ fn frame_size_checks_area_before_multiplying_by_four() {
         assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
         packet[3] = 2;
         assert_eq!(FromPage::decode(&packet), Err(Error::InvalidDimensions));
+        packet[3] = 1;
+        packet[4] = 14;
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
     }
 }
 
@@ -323,6 +331,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Evaluate { id, bytes: 0 }, ToPage::Title { id }, ToPage::Serialize { id },
         ToPage::Preload { id, bytes: 0 }, ToPage::Execute { id, bytes: 0 },
         ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
+        ToPage::Boxes { id, width: 1, height: 1 },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -335,6 +344,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Prepared { id }, 6),
         (FromPage::Executed { id }, 7),
         (FromPage::Snapshot { id, bytes: 100 }, 8),
+        (FromPage::Boxes { id, bytes: 7 }, 11),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -362,6 +372,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     }
     let id = NonZeroU64::MAX;
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
+                  FromPage::Boxes { id, bytes: 7 },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -558,6 +569,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Evaluate { id, bytes: 0 }, ToPage::Preload { id, bytes: 0 }, ToPage::Stop { id },
         ToPage::Execute { id, bytes: 0 },
         ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
+        ToPage::Boxes { id, width: 1, height: 1 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -647,3 +659,105 @@ fn check_script_ack(request: fn(NonZeroU64, u32) -> ToPage, ack: FromPage) {
 }
 
 mod nodes;
+
+fn model(node: u32) -> BoxModel {
+    BoxModel {
+        node,
+        content: Rect { x: 1.25, y: -0.0, width: 3.5, height: 4.0 },
+        padding: Rect { x: -1.0, y: -2.0, width: 6.0, height: 7.0 },
+        border: Rect { x: -2.0, y: -3.0, width: 8.0, height: 9.0 },
+        margin: Rect { x: 5.0, y: 4.0, width: 0.0, height: 0.0 },
+    }
+}
+
+#[test]
+fn boxes_preserve_wire_order_fractional_pixels_and_empty_layout() {
+    let mut expected = b"VB\x01\x01\0\0\0\x02\x01\0\0".to_vec();
+    for scalar in [1.25_f64, -0.0, 3.5, 4.0, -1.0, -2.0, 6.0, 7.0,
+                   -2.0, -3.0, 8.0, 9.0, 5.0, 4.0, 0.0, 0.0] {
+        expected.extend_from_slice(&scalar.to_le_bytes());
+    }
+    assert_eq!(encode_boxes(&[model(258)]), Ok(expected.clone()));
+    let decoded = decode_boxes(&expected).unwrap();
+    assert_eq!(decoded, [model(258)]);
+    assert!(decoded[0].content.y.is_sign_negative());
+    assert_eq!(encode_boxes(&[]).unwrap(), b"VB\x01\0\0\0\0");
+    assert_eq!(decode_boxes(b"VB\x01\0\0\0\0").unwrap(), []);
+    for end in 0..expected.len() {
+        assert!(decode_boxes(&expected[..end]).is_err());
+    }
+    for index in 0..3 {
+        let mut bad = expected.clone();
+        bad[index] ^= 1;
+        assert_eq!(decode_boxes(&bad), Err(Error::InvalidHeader));
+    }
+    for count in [0_u32, 2, u32::MAX] {
+        let mut bad = expected.clone();
+        bad[3..7].copy_from_slice(&count.to_le_bytes());
+        assert_eq!(decode_boxes(&bad), Err(Error::InvalidBoxes));
+    }
+    expected.push(0);
+    assert_eq!(decode_boxes(&expected), Err(Error::InvalidBoxes));
+}
+
+#[test]
+fn boxes_bound_the_reply_before_accepting_a_sealed_attachment() {
+    let request = ToPage::Boxes { id: ID, width: 800, height: 600 };
+    let reply = |bytes| FromPage::Boxes { id: ID, bytes };
+    let mut all: Vec<_> = (1..MAX_NODES as u32).map(model).collect();
+    let mut data = encode_boxes(&all).unwrap();
+    assert_eq!(data.len(), MAX_BOX_BYTES);
+    assert_eq!(decode_boxes(&data), Ok(all.clone()));
+    let max = MAX_BOX_BYTES as u32;
+    assert_eq!(reply(max).validate_reply(&request), Ok(()));
+    all.push(model(MAX_NODES as u32));
+    assert_eq!(encode_boxes(&all), Err(Error::AttachmentTooLarge));
+    data.push(0);
+    assert_eq!(decode_boxes(&data), Err(Error::AttachmentTooLarge));
+    for (bytes, error) in [(0, Error::Truncated), (6, Error::Truncated), (8, Error::InvalidBoxes),
+                           (max - 1, Error::InvalidBoxes), (max + 1, Error::AttachmentTooLarge),
+                           (u32::MAX, Error::AttachmentTooLarge)] {
+        let mut packet = reply(7).encode().unwrap();
+        packet[13..].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(error));
+        assert_eq!(reply(bytes).encode(), Err(error));
+        assert_eq!(reply(bytes).validate_reply(&request), Err(error));
+    }
+}
+
+#[test]
+fn boxes_allow_gaps_but_require_strict_preorder_and_valid_node_numbers() {
+    let mut bytes = encode_boxes(&[model(3), model(8)]).unwrap();
+    assert_eq!(decode_boxes(&bytes).unwrap(), [model(3), model(8)]);
+    for node in [0, 2, 3, MAX_NODES as u32, u32::MAX] {
+        assert_eq!(encode_boxes(&[model(3), model(node)]), Err(Error::InvalidNode));
+        bytes[139..143].copy_from_slice(&node.to_le_bytes());
+        assert_eq!(decode_boxes(&bytes), Err(Error::InvalidNode));
+    }
+    assert_eq!(encode_boxes(&[model(0)]), Err(Error::InvalidNode));
+    bytes[7..11].copy_from_slice(&0_u32.to_le_bytes());
+    bytes[139..143].copy_from_slice(&8_u32.to_le_bytes());
+    assert_eq!(decode_boxes(&bytes), Err(Error::InvalidNode));
+}
+
+#[test]
+fn boxes_check_every_scalar_in_both_directions() {
+    let limit = MAX_BOX_COORDINATE;
+    let mut valid = model(1);
+    valid.margin = Rect { x: -limit, y: limit, width: limit, height: limit };
+    assert_eq!(decode_boxes(&encode_boxes(&[valid]).unwrap()).unwrap(), [valid]);
+    for index in 0..16 {
+        let lower = if index % 4 < 2 { -limit } else { 0.0 };
+        for value in [lower - 0.25, limit + 0.25, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad = model(1);
+            let rect = [&mut bad.content, &mut bad.padding, &mut bad.border, &mut bad.margin];
+            let rect = &mut *rect[index / 4];
+            *[&mut rect.x, &mut rect.y, &mut rect.width, &mut rect.height][index % 4] = value;
+            assert_eq!(encode_boxes(&[bad]), Err(Error::InvalidBoxes));
+            let mut bytes = encode_boxes(&[model(1)]).unwrap();
+            let start = 11 + index * 8;
+            bytes[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(decode_boxes(&bytes), Err(Error::InvalidBoxes));
+        }
+    }
+}
