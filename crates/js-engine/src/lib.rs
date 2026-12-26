@@ -453,6 +453,50 @@ mod tests {
     }
 
     #[test]
+    fn returned_frames_switch_realms_and_clear_call_state() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        let collect = cx.native_function(|cx, _| {
+            cx.heap().collect();
+            Ok(Value::undefined())
+        }, &[])?;
+        cx.define(cx.global(), cx.key("collect")?, collect)?;
+        let foreign = cx.in_realm(cx.new_realm()?, || {
+            initialize(&cx)?;
+            script(&cx, "var name = 'other'; function read(callback) { return callback() + name } \
+                function fail() { throw new Error(name) } globalThis")
+        })?;
+        cx.define(cx.global(), cx.key("foreign")?, foreign)?;
+        for source in [
+            "var name = 'here'; function read() { collect(); return name } \
+             read() === 'here' && foreign.read(read) === 'hereother' && read() === 'here'",
+            "function item(n) { this.n = n } function plain(x) { collect(); return x } \
+             var a = new item(1); plain(2) === 2 && new item(3).n === 3 && a.n === 1",
+            "function capture(n) { return () => ++n } var one = capture(1), two = capture(9); \
+             one() === 2 && plain() === undefined && two(7, 8) === 10 && one() === 3",
+            "function recover() { try { read(); foreign.fail() } catch (e) { \
+             return e instanceof foreign.Error && e.message === 'other' && read() === 'here' } } recover()",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+            assert_eq!(cx.heap().registers().top(), 0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn returned_frames_leave_recursive_calls_bounded() -> JsResult<()> {
+        let cx = Context::new(32 << 20, false)?;
+        initialize(&cx)?;
+        let result = script(&cx, "function descend(n) { return n ? descend(n - 1) : 17 } \
+            var value = descend(2000), bounded = false; \
+            try { descend(1000000) } catch (e) { bounded = e instanceof RangeError } \
+            value === 17 && bounded && descend(3) === 17")?;
+        assert_eq!(result.as_bool(), Some(true));
+        assert_eq!(cx.heap().registers().top(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn parameter_slots_preserve_shadowing_and_captures() -> JsResult<()> {
         let cx = Context::new(4 << 20, true)?;
         initialize(&cx)?;
