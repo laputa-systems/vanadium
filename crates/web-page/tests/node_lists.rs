@@ -1,4 +1,4 @@
-use js_engine::{Buf, Context, Stop};
+use js_engine::{Buf, Context};
 use web_page::{Answer, Error, FormResponse, Host, Page, Resource};
 
 struct Inline;
@@ -106,8 +106,9 @@ fn indexed_objects_iterate_and_preserve_receiver_and_conversion_order() {
     }
     check(&page, "try { list.forEach(() => {throw 11}) } catch (e) { e === 11 }");
     check(&page, "try { list.item({valueOf(){ throw 23 }}) } catch (e) { e === 23 }");
-    assert!(page.evaluate(source("document.querySelectorAll('div,')").as_slice()).is_err());
-    assert!(matches!(cx.take_stop(), Some(Stop::Unsupported(_))));
+    check(&page, "try { document.querySelectorAll('div,'); false } catch (e) { \
+        e instanceof DOMException && e.name === 'SyntaxError' && e.code === DOMException.SYNTAX_ERR && e.code === 12 }");
+    assert_eq!(cx.take_stop(), None);
 }
 
 #[test]

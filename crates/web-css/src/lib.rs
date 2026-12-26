@@ -17,7 +17,9 @@ mod values;
 #[doc(inline)]
 pub use border::Border;
 use border::{Component, Ink, Specified};
-use selector::{Selector, charge};
+#[doc(inline)]
+pub use selector::SelectorError;
+use selector::{Parsed, Selector, charge};
 #[doc(inline)]
 pub use values::{Color, Length, Viewport};
 use values::{LengthKind, SpecifiedLength, length};
@@ -383,10 +385,14 @@ impl Cascade {
 const STYLE_BYTES: usize = 512 << 10;
 const MATCH_WORK: usize = 32 << 20;
 
-fn add_selector(selectors: &mut Buf<Selector>, part: &str) -> Result<()> {
-    if selectors.as_slice().len() >= 64 { return Err(Limit); }
-    selectors.push(Selector::parse(part)?);
-    Ok(())
+fn parse_list(source: &str) -> Parsed<Buf<Selector>> {
+    let mut selectors = Buf::new();
+    syntax::selector_list(source, |part| {
+        if selectors.as_slice().len() >= 64 { return Err(Limit.into()); }
+        selectors.push(Selector::parse(part)?);
+        Ok(())
+    })?;
+    Ok(selectors)
 }
 
 /// One DOM selector call. All candidates and list members share its work budget.
@@ -402,18 +408,16 @@ impl<'a> SelectorQuery<'a> {
     /// Maximum total UTF-8 bytes of selector source before comment removal.
     pub const MAX_BYTES: usize = 64 << 10;
 
-    /// Parse the entire selector list before testing any element. Scope zero
-    /// refers to the document, whose scoping element is the root element.
+    /// Parse the entire selector list before testing any element.
+    ///
+    /// Scope zero refers to the document, whose scoping element is the root element.
     ///
     /// # Errors
-    /// Rejects unsupported syntax, invalid scope numbers and oversized lists.
-    pub fn parse(tree: &'a Index, scope: usize, source: &str) -> Result<Self> {
-        if scope >= tree.count() || source.len() > Self::MAX_BYTES { return Err(Limit); }
-        let source = syntax::uncomment(source)?;
-        let mut selectors = Buf::new();
-        if syntax::selector_list(&source, |part| add_selector(&mut selectors, part))?.is_some() {
-            return Err(Unsupported("CSS selector list"));
-        }
+    /// Returns [SelectorError::Invalid] for syntax errors and [SelectorError::Failed]
+    /// for unsupported features, invalid scope numbers and oversized lists.
+    pub fn parse(tree: &'a Index, scope: usize, source: &str) -> std::result::Result<Self, SelectorError> {
+        if scope >= tree.count() || source.len() > Self::MAX_BYTES { return Err(Limit.into()); }
+        let selectors = parse_list(&syntax::selector_source(source)?)?;
         Ok(Self { tree, scope, selectors, work: MATCH_WORK })
     }
 
@@ -452,6 +456,8 @@ impl Default for Styles {
 impl Styles {
     /// Parse a UTF-8 author sheet before resolving any elements.
     ///
+    /// Rules with invalid selector lists are discarded as a whole.
+    ///
     /// # Errors
     /// Rejects unsupported syntax and sheets beyond the aggregate size and rule limits.
     pub fn add(&mut self, bytes: &[u8]) -> Result<()> {
@@ -471,10 +477,14 @@ impl Styles {
                 continue;
             }
             if self.rules.as_slice().len() >= 1024 { return Err(Limit); }
-            let mut selectors = Buf::new();
-            let (body, tail) = syntax::rule(input, |part| add_selector(&mut selectors, part))?;
-            self.rules.push(Rule { selectors, declarations: declarations(body)? });
+            let Some((prelude, body, tail)) = syntax::rule(input)? else { break };
             input = tail;
+            let selectors = match parse_list(prelude) {
+                Ok(selectors) => selectors,
+                Err(SelectorError::Invalid) => continue,
+                Err(SelectorError::Failed(error)) => return Err(error),
+            };
+            self.rules.push(Rule { selectors, declarations: declarations(body)? });
         }
         Ok(())
     }
@@ -532,6 +542,20 @@ const TEST_VIEWPORT: Viewport = Viewport { width: 800, height: 600 };
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_selectors_recover_without_hiding_unsupported_features_or_limits() -> Result<()> {
+        let mut styles = Styles::default();
+        styles.add(b"a, {unknown:value} :where(a, [x=], b) {} :not(x { p{} } q{}) {} p{}")?;
+        assert_eq!(styles.rules.as_slice().len(), 2);
+        styles.add(b":is(a { color:red } p{}")?;
+        assert_eq!(styles.rules.as_slice().len(), 2);
+        assert!(matches!(styles.add(b":is(body, :hover){}"), Err(Unsupported(_))));
+        assert!(matches!(styles.add(b"::before{}"), Err(Unsupported(_))));
+        let deep = format!(":where({}p{}){{}}", ":is(".repeat(16), ")".repeat(16));
+        assert_eq!(styles.add(deep.as_bytes()), Err(Limit));
+        Ok(())
+    }
 
     #[test]
     fn background_resets_clip_and_color_at_independent_cascade_ranks() -> Result<()> {

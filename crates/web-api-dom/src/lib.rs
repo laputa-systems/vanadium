@@ -14,7 +14,7 @@ use js_engine::{
     Args, Attributes, Context, Descriptor, Gc, JsResult, Lease, Object, Shared, Symbol, Value,
     accessor, cell, constant, getter, method,
 };
-use web_css::SelectorQuery;
+use web_css::{SelectorError, SelectorQuery};
 use web_dom::{ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
 mod cookie;
@@ -252,11 +252,21 @@ fn query(cx: &Context, args: Args<'_>, document: Gc<Document>, scope: usize, ope
         web_dom::Error::Limit => cx.range_error("Selector query limit"),
         web_dom::Error::Unsupported(feature) => cx.unsupported(feature),
     };
-    let mut selectors = cx.with_str(text, |units| {
-        if units.len() > SelectorQuery::MAX_BYTES { return Err(web_dom::Error::Limit); }
+    let parsed = cx.with_str(text, |units| {
+        if units.len() > SelectorQuery::MAX_BYTES { return Err(web_dom::Error::Limit.into()); }
         let source = String::from_utf16(units).map_err(|_| web_dom::Error::Unsupported("unpaired surrogate in selector"))?;
         SelectorQuery::parse(&index, scope, &source)
-    })?.map_err(error)?;
+    })?;
+    cx.poll()?;
+    let mut selectors = match parsed {
+        Ok(selectors) => selectors,
+        Err(SelectorError::Failed(cause)) => return Err(error(cause)),
+        Err(SelectorError::Invalid) => {
+            let document = document.borrow().expect("the query receiver traces its document");
+            let exception = exception::syntax(cx, document.exception_prototype.get())?;
+            return Err(cx.throw(exception));
+        }
+    };
     let mut matches = |number| {
         cx.poll()?;
         selectors.matches(number).map_err(error)
