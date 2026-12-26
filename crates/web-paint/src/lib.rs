@@ -10,14 +10,17 @@
 //! # }
 //! ```
 
-use std::cell::Cell;
+mod ink;
+
+use std::cell::{Cell, LazyCell};
 use web_css::{Border, Color};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Result};
 use web_layout::{Layout, LayoutBox, PositionedGlyph};
 
-/// Tightly packed, row-major grayscale coverage. Left and top are signed
-/// pixel offsets from the integer origin, positive right and down.
+/// Tightly packed, row-major grayscale coverage before contrast and gamma correction.
+/// Left and top are signed pixel offsets from the integer origin, positive
+/// right and down.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mask<'a> {
     pub left: i16,
@@ -62,6 +65,7 @@ impl Raster<'_> {
         if glyphs.is_empty() { return Ok(()); }
         if self.scale != 1 { return Err(Unsupported("scaled text")); }
         let masks = masks.ok_or(Unsupported("glyph masks"))?;
+        let curves = ink::Curves::default();
         for glyph in glyphs {
             let Color([r, g, b, a]) = glyph.color;
             if a == 0 { continue; }
@@ -74,6 +78,8 @@ impl Raster<'_> {
             if len != mask.coverage.len() { return Err(Limit); }
             self.budget = self.budget.checked_sub(len).ok_or(Limit)?;
             if len == 0 { continue; }
+            // Select a table once per glyph, only if a partial pixel is visible.
+            let curve = LazyCell::new(|| curves.for_color(glyph.color));
             for (row, bytes) in mask.coverage.chunks_exact(width).enumerate() {
                 let dy = (y + row as i64) as usize;
                 if dy >= self.height { continue; }
@@ -81,6 +87,7 @@ impl Raster<'_> {
                     let dx = (x + col as i64) as usize;
                     if dx >= self.width || coverage == 0 { continue; }
                     let pixel = &self.pixels[dy * self.width + dx];
+                    let coverage = if coverage == 255 { 255 } else { curve[usize::from(coverage)] };
                     let alpha = ((u16::from(a) * u16::from(coverage) + 127) / 255) as u8;
                     pixel.set(over(Color([r, g, b, alpha]), pixel.get()));
                 }
@@ -210,7 +217,9 @@ mod tests {
         let darken = PositionedGlyph { color: Color([0, 0, 0, 128]), ..red };
         raster.text(&[red, darken], Some(&mut face))?;
         assert_eq!(pixels[0].get(), [127, 0, 0]);
-        assert_eq!(pixels[1].get(), [96, 0, 95]);
+        // Half coverage becomes 129 for red and 125 for black. Applying
+        // black's opacity last gives alpha 63 over (129, 0, 126).
+        assert_eq!(pixels[1].get(), [97, 0, 94]);
         assert_eq!(pixels[2].get(), [0, 0, 255]);
         assert_eq!(pixels[3].get(), [127, 0, 0]);
         assert_eq!(raster.budget, 0);

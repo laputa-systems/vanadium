@@ -40,6 +40,7 @@ impl Font for Face {
         match word {
             "fi" => Ok(&[Glyph { id: 1, advance: 2., x_offset: 0., y_offset: 0. }]),
             "b" => Ok(&[Glyph { id: 2, advance: 2., x_offset: 0.25, y_offset: 0. }]),
+            "a" => Ok(&[Glyph { id: 4, advance: 2., x_offset: 0.5, y_offset: 0. }]),
             "z" => Ok(&[Glyph { id: 3, advance: 2., x_offset: 0., y_offset: 0. }]),
             _ => Err(text::Error::Unsupported("test face")),
         }
@@ -52,6 +53,7 @@ impl Masks for Face {
         let coverage = match (id, quarter_x) {
             (1, 0) => &[255, 0, 255, 255],
             (2, 1) => &[0, 255, 255, 0],
+            (4, 2) => &[64, 128, 192, 255],
             (3, 0) => return Err(text::Error::Limit),
             _ => panic!("unexpected glyph or subpixel offset"),
         };
@@ -151,4 +153,32 @@ fn host_failures_stop_the_frame_at_the_first_failed_operation() {
     let mut page = Page::load(&cx, "/", b"<body style='margin:0'>fi z b", &mut Local).unwrap();
     assert_eq!(page.render_with_text(VIEW, &mut face).unwrap_err(), Error::Limit);
     assert_eq!((face.shapes, face.masks), (5, 2));
+}
+
+#[test]
+fn fractional_glyphs_use_the_text_color_before_opacity_and_background() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div>a</div>\
+        <div style='color:white;background:black'>a</div>\
+        <div style='color:#00ff0080;background:blue'>a</div>";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let mut face = Face::default();
+    check_frame(page.render_with_text(VIEW, &mut face).unwrap(), |x, y| match (x, y) {
+        (0, 1) => [191, 191, 191, 255],
+        (1, 1) => [130, 130, 130, 255],
+        (0, 2) => [68, 68, 68, 255],
+        (1, 2) => [0, 0, 0, 255],
+        (_, 0..=3) => WHITE,
+        (0, 5) => [80, 80, 80, 255],
+        (1, 5) => [143, 143, 143, 255],
+        (0, 6) => [201, 201, 201, 255],
+        (1, 6) => WHITE,
+        (_, 4..=7) => [0, 0, 0, 255],
+        (0, 9) => [0, 36, 219, 255],
+        (1, 9) => [0, 68, 187, 255],
+        (0, 10) => [0, 99, 156, 255],
+        (1, 10) => [0, 128, 127, 255],
+        _ => BLUE,
+    });
+    assert_eq!((face.shapes, face.masks), (3, 3));
 }
