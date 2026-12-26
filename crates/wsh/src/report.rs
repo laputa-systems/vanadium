@@ -58,7 +58,10 @@ impl Report {
                     return Err(INVALID);
                 }
                 write!(bytes, "case\t{status}\t").map_err(|_| INVALID)?;
-                for unit in name { write!(bytes, "{unit:04x}").map_err(|_| INVALID)?; }
+                for chunk in name.chunks(1024) {
+                    crate::checkpoint()?;
+                    for unit in chunk { write!(bytes, "{unit:04x}").map_err(|_| INVALID)?; }
+                }
                 bytes.push(b'\n');
             }
             (Event::Done(status), Self::Collecting { count, names, bytes }) if names.len() == *count => {

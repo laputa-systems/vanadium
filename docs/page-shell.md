@@ -8,13 +8,20 @@ profile. A real browser will embed the same page code.
 
 Run `wsh -h` for examples or `wsh --version` for the build revision.
 Make embeds the checkout revision. A direct Cargo build without
-`VANADIUM_REVISION` identifies itself as unversioned.
+`VANADIUM_REVISION` identifies itself as unversioned. Use
+`--document=-file.html` for a filename that starts with a dash.
 
 The file loader requires x86-64 Linux with `/proc/self/fd`. It pins each
 component before opening a regular file for reading. It allows 4,096
 requests, at most 16 MiB each and 64 MiB altogether. The output limit
 is 8 MiB. Discard the output on interruption or any nonzero exit.
 The page library itself has no filesystem requirement.
+
+On Ctrl-C (SIGINT), SIGTERM, SIGHUP or SIGQUIT the shell stops at the
+next host checkpoint, drops any pending answer, reports interruption on
+standard error and re-raises the signal. The parent receives signal death
+(shell status 130 for Ctrl-C). A second signal takes its default action
+immediately, including during a blocking read or write.
 
 The document path is relative to the root. It names an HTML file. Treat
 the root as one HTTP origin. Resolve relative and root-relative resources

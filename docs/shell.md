@@ -7,7 +7,15 @@
 The sources run in order in one realm. After each one the shell runs all pending jobs.
 With no sources it prints nothing. Use `vsh -h` for examples and
 `vsh --version` for the build revision. Both work without an engine
-thread. Ctrl-C ends the process by SIGINT. Discard interrupted output.
+thread. The shell requires Unix. Use `--script=-file.js` for a filename
+that starts with a dash.
+
+Ctrl-C (SIGINT), SIGTERM, SIGHUP and SIGQUIT request termination of the
+running agent and skip later sources. The shell reports interruption on
+standard error and re-raises the signal after cleanup. The parent receives
+signal death (shell status 130 for Ctrl-C). Discard partial output. A
+second signal takes its default action immediately, including during a
+blocking read or write.
 
 | Argument | Meaning |
 |---|---|

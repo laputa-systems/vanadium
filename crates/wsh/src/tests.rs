@@ -5,6 +5,55 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use web_page::LayoutBox;
 
+#[test]
+fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    if std::env::var_os("WSH_INTERRUPT_CHILD").is_some() {
+        struct NoOutput;
+        impl Write for NoOutput {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                panic!("interrupted shell wrote {} bytes", bytes.len());
+            }
+            fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let args = ["--root=tests", "--document=no-report.html", "--dump=dom"].map(OsString::from);
+        let result = one_shot(args, |doc, host| {
+            host.present(Answer::Dom("unpublished page"))?;
+            let status = Command::new("kill").args(["-s", "INT"]).arg(std::process::id().to_string())
+                .status().unwrap();
+            assert!(status.success());
+            while !shell_interrupt::interrupted() { std::thread::yield_now(); }
+            assert_eq!(host.load(doc.path, "no-report.html").unwrap_err(), Error::Failed("interrupted"));
+            assert_eq!(host.publish("begin", 0, &[]), Err(Error::Failed("interrupted")));
+            eprintln!("provider stopped");
+            Ok(())
+        }, NoOutput, io::stderr().lock());
+        panic!("interrupted shell returned {result:?}");
+    }
+
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::interrupt_discards_the_provider_answer_and_reraises_sigint", "--nocapture"])
+        .env("WSH_INTERRUPT_CHILD", "1")
+        .stderr(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("interrupt child timed out");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let result = child.wait_with_output().unwrap();
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(result.status.signal(), Some(2), "{error}");
+    assert!(error.starts_with("provider stopped\nInterrupted."), "{error}");
+    assert!(!error.contains("wsh:"), "{error}");
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {

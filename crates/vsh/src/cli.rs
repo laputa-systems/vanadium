@@ -3,15 +3,17 @@ use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
+#[derive(Debug)]
 pub struct Options {
     pub sources: Vec<(Goal, PathBuf)>,
     pub limit_mib: u32,
     pub stress: bool,
 }
 
+#[derive(Debug)]
 pub enum Action { Help, Version, Run(Options) }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Kind { Input(Goal), Limit, Stress, NoBlock }
 
 impl Kind {
@@ -115,7 +117,10 @@ pub fn help() -> String {
     }
     text.push_str("\nExit status is 0 on success, 1 on an uncaught exception or shell failure,\n\
         2 for invalid arguments, 3 for unsupported features and 4 for heap exhaustion.\n\
-        Ctrl-C stops immediately (SIGINT, shell status 130). Discard interrupted output.\n\
+        Ctrl-C (SIGINT) or SIGTERM stops scripts at the next engine check. File reads\n\
+        may finish first. After cleanup vsh re-raises the signal (130 for SIGINT).\n\
+        A second signal forces exit. Discard partial output and rerun from the start.\n\
+        This shell requires Unix.\n\
         Script output goes to stdout and diagnostics go to stderr.\n\n\
         Vanadium at https://github.com/laputa-systems/vanadium\n\
         See docs/shell.md for the harness protocol and docs/roadmap.md for open work.\n");

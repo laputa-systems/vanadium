@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 web-page = { path = "../web-page" }
+shell-interrupt = { path = "../../tools/shell-interrupt" }

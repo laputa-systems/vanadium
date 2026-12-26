@@ -19,6 +19,10 @@ fn bare_invocation_stays_silent_and_offline_queries_run_no_scripts() {
         assert!(lines.any(|line| line.starts_with(section)), "{section} in {text}");
     }
 
+    for term in ["SIGINT", "SIGTERM", "130", "Discard", "second", "Unix"] {
+        assert!(text.contains(term), "{term} in {text}");
+    }
+
     let version = run(&["--version"]);
     assert!(version.status.success() && version.stderr.is_empty());
     assert_eq!(version, run(&["-v"]));
@@ -53,9 +57,10 @@ fn invalid_arguments_and_unreadable_sources_have_distinct_statuses() {
 
 #[cfg(unix)]
 #[test]
-fn interrupt_after_script_start_is_signal_death() {
-    use std::io::{BufRead, BufReader, Write};
+fn interrupts_stop_the_running_script_and_skip_later_sources() {
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::process::ExitStatusExt;
+    use std::path::PathBuf;
     use std::process::{Child, Stdio};
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -69,9 +74,20 @@ fn interrupt_after_script_start_is_signal_death() {
         }
     }
 
-    std::thread::scope(|scope| {
-        let mut child = Running(Command::new(SHELL).arg("--script=/dev/stdin")
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap());
+    struct Directory(PathBuf);
+    impl Drop for Directory {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    let path = std::env::temp_dir().join(format!("vsh-interrupt-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let dir = Directory(path);
+    let later = dir.0.join("later.js");
+    std::fs::write(&later, "print('later')").unwrap();
+
+    let interrupt = |signal: &str, number| std::thread::scope(|scope| {
+        let mut child = Running(Command::new(SHELL).current_dir(&dir.0)
+            .args(["--script=/dev/stdin", "--script=later.js"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
         child.0.stdin.take().unwrap().write_all(b"print('ready'); while (true) {}").unwrap();
         let stdout = child.0.stdout.take().unwrap();
         let (send, receive) = mpsc::channel();
@@ -79,20 +95,32 @@ fn interrupt_after_script_start_is_signal_death() {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            let _ = send.send(line);
+            let _ = send.send((line, reader));
         });
         let timeout = Duration::from_secs(10);
-        assert_eq!(receive.recv_timeout(timeout).unwrap(), "ready\n");
-        let signal = Command::new("kill").arg("-INT").arg(child.0.id().to_string()).status().unwrap();
-        assert!(signal.success());
+        let (line, mut reader) = receive.recv_timeout(timeout).unwrap();
+        assert_eq!(line, "ready\n");
+        let sent = Command::new("kill").arg(signal).arg(child.0.id().to_string()).status().unwrap();
+        assert!(sent.success());
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = child.0.try_wait().unwrap() {
-                assert_eq!(status.signal(), Some(2), "{status}");
+                assert_eq!(status.signal(), Some(number), "{status}");
                 break;
             }
-            assert!(Instant::now() < deadline, "vsh ignored SIGINT");
+            assert!(Instant::now() < deadline, "vsh ignored {signal}");
             std::thread::yield_now();
         }
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+        assert!(output.is_empty(), "{output}");
+        let mut notice = String::new();
+        child.0.stderr.take().unwrap().read_to_string(&mut notice).unwrap();
+        assert!(notice.starts_with("Interrupted.") && notice.contains("Discard"), "{notice}");
+        assert!(!notice.contains("vsh:"), "{notice}");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+        assert_eq!(std::fs::read_to_string(&later).unwrap(), "print('later')");
     });
+    interrupt("-INT", 2);
+    interrupt("-TERM", 15);
 }

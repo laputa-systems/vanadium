@@ -17,6 +17,10 @@ const VIEWPORT: Viewport = Viewport { width: 800, height: 600, scale: 1 };
 const PIXEL_BYTES: usize = VIEWPORT.width as usize * VIEWPORT.height as usize * 4;
 const MAX_OUTPUT: usize = 8 << 20;
 
+fn checkpoint() -> Result<(), Error> {
+    if shell_interrupt::interrupted() { Err(Error::Failed("interrupted")) } else { Ok(()) }
+}
+
 struct Shell {
     files: resources::Files,
     request: Request,
@@ -27,6 +31,7 @@ struct Shell {
 
 impl Shell {
     fn evaluate(options: Options, run: impl FnOnce(Document<'_>, &mut Self) -> Result<(), Error>) -> Result<Vec<u8>, Error> {
+        checkpoint()?;
         let mut files = resources::Files::open(&options.root)?;
         files.request()?;
         let bytes = files.read(&options.document)?;
@@ -35,13 +40,16 @@ impl Shell {
             files, request: options.request, report: report::Report::default(),
             output: None, failure: None,
         };
+        checkpoint()?;
         let result = run(document, &mut shell);
+        checkpoint()?;
         if let Some(error) = shell.failure { return Err(error); }
         result?;
         shell.output.ok_or(Error::Failed("missing page answer"))
     }
 
     fn accept<T>(&mut self, action: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
+        checkpoint()?;
         if let Some(error) = &self.failure { return Err(error.clone()); }
         let result = if self.output.is_some() { Err(Error::Failed("page already completed")) }
             else { action(self) };
@@ -55,6 +63,7 @@ impl Shell {
             (Request::Layout, Answer::Layout(boxes)) => {
                 let mut bytes = Vec::new();
                 for b in boxes {
+                    checkpoint()?;
                     if ![b.x, b.y, b.width, b.height].into_iter().all(f64::is_finite)
                         || b.width < 0. || b.height < 0. {
                         return Err(Error::Failed("invalid box geometry"));
@@ -101,18 +110,26 @@ impl Host for Shell {
 
 fn command(args: impl IntoIterator<Item = OsString>, run: impl FnOnce(Document<'_>, &mut Shell) -> Result<(), Error>,
            mut stdout: impl Write, mut stderr: impl Write) -> u8 {
+    if shell_interrupt::interrupted() { return 1; }
     let result = match cli::parse(args) {
         Ok(Action::Page(options)) => Shell::evaluate(options, run),
         Ok(Action::Help) => Ok(cli::help().into_bytes()),
         Ok(Action::Version) => Ok(cli::version().into_bytes()),
         Err(message) => {
+            if shell_interrupt::interrupted() { return 1; }
             let _ = writeln!(stderr, "wsh: {message}. Try wsh -h");
             return 2;
         }
     };
+    if shell_interrupt::interrupted() { return 1; }
     match result {
         Ok(output) => {
-            if let Err(error) = stdout.write_all(&output).and_then(|()| stdout.flush()) {
+            let write = output.chunks(4096).try_for_each(|chunk| {
+                if shell_interrupt::interrupted() { return Err(io::ErrorKind::Interrupted.into()); }
+                stdout.write_all(chunk)
+            });
+            if let Err(error) = write.and_then(|()| stdout.flush()) {
+                if shell_interrupt::interrupted() { return 1; }
                 let _ = writeln!(stderr, "wsh: output failed: {error}");
                 return 1;
             }
@@ -125,8 +142,13 @@ fn command(args: impl IntoIterator<Item = OsString>, run: impl FnOnce(Document<'
     }
 }
 
+fn one_shot(args: impl IntoIterator<Item = OsString>, run: impl FnOnce(Document<'_>, &mut Shell) -> Result<(), Error>,
+            stdout: impl Write, stderr: impl Write) -> ExitCode {
+    shell_interrupt::run(|| ExitCode::from(command(args, run, stdout, stderr)))
+}
+
 fn main() -> ExitCode {
-    ExitCode::from(command(std::env::args_os().skip(1), web_page::run, io::stdout().lock(), io::stderr().lock()))
+    one_shot(std::env::args_os().skip(1), web_page::run, io::stdout().lock(), io::stderr().lock())
 }
 
 #[cfg(test)]
