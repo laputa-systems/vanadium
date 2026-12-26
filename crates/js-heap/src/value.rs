@@ -59,6 +59,8 @@ impl<T> From<Gc<T>> for Value {
     fn from(gc: Gc<T>) -> Self { Self(CELL | gc.address as u64, PhantomData) }
 }
 
+// SAFETY: only the cell tag denotes an edge. Number construction canonicalizes
+// all NaNs, and marking validates the decoded address against the live heap.
 unsafe impl Trace for Value {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         if let Some(address) = self.address() { tracer.mark(address); }
@@ -92,6 +94,7 @@ impl std::hash::Hash for Key {
     fn hash<H: std::hash::Hasher>(&self, hasher: &mut H) { self.0.0.hash(hasher); }
 }
 
+// SAFETY: the wrapped value holds the entire index or interned name.
 unsafe impl Trace for Key {
     fn trace(&self, tracer: &mut Tracer<'_>) { self.0.trace(tracer); }
 }
