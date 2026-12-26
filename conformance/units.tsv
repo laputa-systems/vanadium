@@ -148,7 +148,7 @@ web-move-child	expert	web-reorder web-document-cookie	crates/web-api-dom/src/lib
 web-html-metadata	expert	web-table-markup	crates/web-html	-	-
 web-color-mix	expert	web-system-colors web-color-lab	crates/web-css/src/color.rs crates/web-css/src/color crates/web-css/src/border.rs	-	-
 web-host-invariants	expert	web-node-identity web-identity-messages	crates/web-dom/src/lib.rs crates/web-page/src/live/inspection.rs crates/web-protocol/src/identity.rs crates/web-page/src/window/navigator.rs crates/web-page/tests/inspection.rs	-	-
-web-foster-parenting	expert	web-html-metadata	crates/web-html	-	-
+web-foster-parenting	expert	web-html-metadata web-parser-insertion	crates/web-html	-	-
 web-dom-changes	expert	web-host-invariants web-node-handles	crates/web-dom/src/lib.rs crates/web-dom/src/changes.rs crates/web-api-dom/src/lib.rs crates/web-api-dom/src/nodes.rs crates/web-page/src/live/inspection.rs crates/web-page/tests/inspection.rs	-	-
 web-dom-change-messages	expert	web-dom-changes	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/changes.rs crates/web-page/src/live/inspection.rs crates/web-page/tests/inspection.rs	-	-
 web-value-messages	expert	web-address-messages web-cookie-messages web-wheel-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/cookie.rs crates/web-protocol/src/result.rs	-	-
@@ -156,9 +156,12 @@ web-inspector-result	expert	web-value-messages web-realm script-completion web-d
 web-color-precision	expert	web-color-mix web-feature-queries web-content-quads	crates/web-css/src/lib.rs crates/web-css/src/color.rs crates/web-css/src/color crates/web-css/src/border.rs crates/web-layout/src/lib.rs crates/web-layout/src/lines.rs crates/web-page/tests/color_precision.rs	-	-
 web-bigint-result	expert	web-value-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/result.rs	-	-
 web-cookie-failures	expert	web-document-cookie	crates/web-page/src/lib.rs crates/web-page/src/scripts.rs crates/web-page/tests/cookies.rs	-	-
-web-storage-messages	expert	web-address-messages web-wheel-messages web-cookie-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/storage.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/cookie.rs	-	-
+web-storage-messages	expert	web-address-messages web-wheel-messages web-cookie-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/storage.rs crates/web-protocol/src/utf16.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/cookie.rs	-	-
 web-local-storage	expert	web-storage-messages web-cookie-failures web-document-address web-selector-errors	crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/scripts.rs crates/web-page/src/window.rs crates/web-page/src/window/storage.rs crates/web-page/tests/storage.rs crates/web-api-dom/src/exception.rs crates/web-api-dom/src/lib.rs	-	-
 web-scroll-invalidation	expert	web-wheel web-node-handles	crates/web-dom/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/live/input.rs crates/web-page/src/live/scroll.rs crates/web-page/tests/input.rs crates/web-page/tests/scroll.rs	-	-
+web-wheel-document	expert	web-wheel	crates/web-api-dom/src/events.rs crates/web-page/tests/events.rs	-	-
+web-parser-scopes	expert	web-table-markup web-select-markup	crates/web-html/src/flow.rs crates/web-html/src/flow/table.rs	-	-
+web-parser-insertion	expert	web-reorder web-parser-scopes	crates/web-dom/src/lib.rs crates/web-dom/src/order.rs crates/web-dom/src/insertion.rs crates/web-html/src/flow.rs crates/web-html/src/flow/table.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
