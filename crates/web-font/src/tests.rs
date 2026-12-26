@@ -37,7 +37,7 @@ fn face() -> [u8; 360] {
 #[test]
 fn supplied_face_shapes_and_rasterizes_at_quarter_offsets() -> Result<()> {
     let bytes = face();
-    let fonts = Fonts::new(&bytes, 0)?;
+    let fonts = Fonts::new(&bytes, 0).expect("the test face contains all required shaping tables");
     let mut frame = fonts.frame()?;
     assert_eq!(frame.metrics()?, Metrics { baseline: 13., line_height: 16., space_advance: 4. });
     let a = Glyph { id: 2, advance: 8., x_offset: 0., y_offset: 0. };
@@ -59,7 +59,7 @@ fn supplied_face_shapes_and_rasterizes_at_quarter_offsets() -> Result<()> {
 #[test]
 fn cache_hits_do_not_charge_twice_and_failed_misses_preserve_the_entry() -> Result<()> {
     let bytes = face();
-    let fonts = Fonts::new(&bytes, 0)?;
+    let fonts = Fonts::new(&bytes, 0).expect("the test face contains all required shaping tables");
     let mut frame = Frame::new(&fonts)?;
     frame.coverage = 64;
     assert_eq!(frame.mask(2, 0)?.coverage.len(), 64);
@@ -71,11 +71,61 @@ fn cache_hits_do_not_charge_twice_and_failed_misses_preserve_the_entry() -> Resu
 }
 
 #[test]
-fn unsupported_shapes_and_bad_faces_are_distinct_from_limits() -> Result<()> {
-    assert!(matches!(Fonts::new(&[], 0), Err(Error::Unsupported(_))));
+fn opening_a_face_preserves_the_failed_read() {
+    assert_eq!(Fonts::new(&[], 0).unwrap_err(), ReadError::OutOfBounds);
+    let mut bytes = face();
+    assert_eq!(Fonts::new(&bytes, 7).unwrap_err(), ReadError::InvalidCollectionIndex(7));
+    assert_eq!(Face::try_new(&bytes, 7).unwrap_err(), ReadError::InvalidCollectionIndex(7));
+    bytes[234..236].copy_from_slice(&15u16.to_be_bytes());
+    assert!(matches!(Fonts::new(&bytes, 0), Err(ReadError::MalformedData(_))));
+    bytes[44..48].copy_from_slice(b"heae");
+    assert_eq!(Fonts::new(&bytes, 0).unwrap_err(), ReadError::TableIsMissing(web_shaping::Tag::new(b"head")));
+}
+
+#[test]
+fn invalid_scaling_and_shaping_requests_keep_their_categories() {
+    use web_shaping::{InvalidVariation, Tag, Variation};
+
     let bytes = face();
-    assert!(matches!(Fonts::new(&bytes, 1), Err(Error::Unsupported(_))));
-    let fonts = Fonts::new(&bytes, 0)?;
+    let fonts = Fonts::new(&bytes, 0).expect("the test face contains all required shaping tables");
+    for pixels in [0., -1., f32::NAN, f32::INFINITY, 32768.] {
+        assert_eq!(fonts.outlines.scale(pixels, &[], Hinting::None).unwrap_err(), ScaleError::InvalidSize);
+    }
+    let tag = Tag::new(b"wght");
+    let invalid = fonts.outlines.scale(16., &[(tag, f32::INFINITY)], Hinting::Light).unwrap_err();
+    assert_eq!(invalid, ScaleError::InvalidVariation(tag));
+    assert_ne!(scale_error(invalid), scale_error(ScaleError::InvalidSize));
+    assert_eq!(fonts.face.instance(&[Variation { tag, value: f32::NAN }]).unwrap_err(), InvalidVariation);
+    let instance = fonts.face.instance(&[]).expect("the default location has no variation overrides");
+    let run = TextRun {
+        text: "A", direction: Direction::Invalid, language: None, script: None, features: &[],
+    };
+    assert_eq!(instance.shape(run), Err(ShapeError::InvalidDirection));
+}
+
+#[test]
+fn missing_outlines_invalid_masks_and_drawing_errors_are_distinct() {
+    use std::error::Error as _;
+
+    let bytes = face();
+    let face = Face::try_new(&bytes, 0).expect("the test face has a valid font directory");
+    let scaler = face.scale(4096., &[], Hinting::None).expect("4096 is a valid outline size");
+    let error = |id| rasterize(&scaler, GlyphId::new(id), MaskFormat::Grayscale, SubpixelOffset::default()).unwrap_err();
+    let oversized = error(2);
+    assert!(matches!(oversized, MaskError::InvalidBounds));
+    assert_eq!(mask_error(oversized), Error::Limit);
+    let missing = error(3);
+    assert!(matches!(missing, MaskError::Glyph(GlyphError::MissingOutline)));
+    let draw = MaskError::Glyph(GlyphError::Draw(DrawError::InvalidAnchorPoint(GlyphId::new(2), 8)));
+    assert!(draw.source().and_then(|glyph| glyph.source()).is_some_and(|e| e.is::<DrawError>()));
+    assert_ne!(mask_error(missing), mask_error(draw));
+    assert_eq!(mask_error(MaskError::Glyph(GlyphError::Draw(DrawError::InsufficientMemory))), Error::Limit);
+}
+
+#[test]
+fn unsupported_shapes_are_distinct_from_limits() -> Result<()> {
+    let bytes = face();
+    let fonts = Fonts::new(&bytes, 0).expect("the test face contains all required shaping tables");
     let mut frame = fonts.frame()?;
     assert_eq!(shape_error(ShapeError::BufferCapacity), Error::Limit);
     assert!(matches!(shape_error(ShapeError::InvalidDirection), Error::Unsupported(_)));
