@@ -7,12 +7,13 @@
 //! # Ok::<(), web_dom::Error>(())
 //! ```
 
+mod color;
 mod selector;
 mod values;
 
 use selector::{Selector, charge};
 pub use values::{Color, Length};
-use values::{color, length};
+use values::length;
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, Result, Tree};
 
@@ -56,8 +57,8 @@ fn uncomment(mut input: &str) -> Result<String> {
     while let Some((left, after)) = input.split_once("/*") {
         out.push_str(left);
         let (_, right) = after.split_once("*/").ok_or(Unsupported("CSS comment"))?;
-        if !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>'])
-            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>'])
+        if !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '('])
+            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', ')'])
             && !right.is_empty() {
             return Err(Unsupported("comment within CSS token sequence"));
         }
@@ -80,7 +81,7 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
             _ => (value.trim_ascii(), false),
         };
         let property = match name {
-            "background-color" | "background" => Property::Background(color(value)?),
+            "background-color" | "background" => Property::Background(color::parse(value)?),
             "width" => Property::Width(length(value, true, false)?),
             "height" => Property::Height(length(value, true, false)?),
             "display" if matches!(value, "block" | "none") => Property::Display(value == "block"),
