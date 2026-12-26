@@ -99,6 +99,9 @@ enum Instruction {
 
 struct Handler { start: usize, end: usize, target: usize, saved: usize }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlobalBinding { Lexical, Var, Function }
+
 struct Code {
     instructions: Buf<Cell<Instruction>>,
     handlers: Buf<Handler>,
@@ -116,6 +119,7 @@ struct Code {
     parameter_base: Option<usize>,
     named_expression: bool,
     block_functions: Buf<usize>,
+    globals: Buf<(usize, GlobalBinding)>,
 }
 
 cell! { struct Bytecode { code: Shared<Code>, constants: List, names: List<js_runtime::Key>, parameters: List<js_runtime::Key>, source: Value } }

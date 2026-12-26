@@ -2,6 +2,8 @@
 //! Partial port of V8 src/execution/frames.cc: interpreted activations only, without stack walking.
 //! Partial port of V8 src/ic/ic.cc: no polymorphic handlers or lexical binding caches.
 
+#[path = "globals.rs"]
+mod globals;
 #[path = "objects/execute.rs"]
 mod objects;
 #[path = "functions/execute.rs"]
@@ -83,18 +85,14 @@ pub fn hooks(compile_function: js_runtime::Builtin) -> js_runtime::Hooks {
 }
 
 fn global_environment(cx: &Context) -> JsResult<Gc<Environment>> {
-    let realm = cx.realm().borrow().expect("current realm is rooted");
-    if let Some(lexical) = realm.state.get().downcast::<Environment>() { return Ok(lexical); }
-    let global = cx.heap().try_alloc(Environment::new(None, cx.global(), cx.global_this(), cx.global(), false))?;
-    let bindings = cx.object_with_prototype(Value::null())?;
-    let lexical = cx.heap().try_alloc(Environment::new(Some(global), bindings, cx.global_this(), cx.global(), false))?;
-    realm.state.set(lexical.into());
-    Ok(lexical)
+    Ok(globals::current(cx)?.lexical.get())
 }
 
 pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     let body = bytecode.borrow().ok_or(Limit)?;
-    let env = global_environment(cx)?;
+    let global = globals::current(cx)?;
+    global.instantiate(cx, &body)?;
+    let env = global.lexical.get();
     let frame = cx.heap().try_alloc(Frame::new(bytecode, env, None, cx.heap().registers().top(), 0, Value::undefined(), false))?;
     let base = cx.heap().registers().push_frame(body.code.get().get().registers)
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
@@ -167,7 +165,9 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
         for &i in code.block_functions.as_slice() {
             cx.poll()?;
             let key = name(i);
-            if cx.own_property(variables, key)?.is_none() && cx.is_extensible(variables)? {
+            if variables.same_bits(cx.global()) {
+                globals::current(cx)?.annex_var(cx, key)?;
+            } else if cx.own_property(variables, key)?.is_none() && cx.is_extensible(variables)? {
                 cx.define_property(variables, key, Descriptor::data(Value::undefined(), Attributes::VARIABLE))?;
             }
         }
@@ -302,19 +302,24 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 let env = env.borrow().ok_or(Limit)?;
                 let key = name(i);
                 let variables = env.variables.get();
+                if variables.same_bits(cx.global()) && !globals::current(cx)?.declared(cx, key)? { continue; }
                 let function = cx.get(env.bindings.get(), key)?;
                 cx.set_with_receiver(variables, key, function, variables)?;
             }
             Variable(i) | Declare(i) => {
                 let key = name(i);
-                let global = Value::from(env).same_bits(cx.realm().borrow().ok_or(Limit)?.state.get());
-                let target = if global { cx.global() } else { env.borrow().ok_or(Limit)?.bindings.get() };
-                let existing = cx.own_property(target, key)?;
-                if existing.is_none() {
-                    if !cx.is_extensible(target)? { return Err(cx.type_error("Cannot declare global variable")); }
-                    let value = if matches!(instruction, Variable(_)) { Value::undefined() } else { acc };
-                    cx.define_property(target, key, Descriptor::data(value, if global { Attributes::VARIABLE } else { Attributes::ORDINARY }))?;
-                } else if matches!(instruction, Declare(_)) { cx.set(target, key, acc)?; }
+                if frame.callee.get().same_bits(Value::undefined())
+                    && Value::from(env).same_bits(global_environment(cx)?.into()) {
+                    if !cx.define_property(cx.global(), key, Descriptor::data(acc, Attributes::VARIABLE))? {
+                        return Err(cx.type_error("Cannot redefine property"));
+                    }
+                } else {
+                    let target = env.borrow().expect("the frame traces its environment").bindings.get();
+                    if cx.own_property(target, key)?.is_none() {
+                        let value = if matches!(instruction, Variable(_)) { Value::undefined() } else { acc };
+                        cx.define(target, key, value)?;
+                    } else if matches!(instruction, Declare(_)) { cx.set(target, key, acc)?; }
+                }
             }
             Lexical(i) => {
                 let bindings = env.borrow().ok_or(Limit)?.bindings.get();

@@ -6,11 +6,22 @@ use super::*;
 pub(crate) enum Opcode { ForOf, Label }
 
 impl Compiler<'_> {
+    fn lexical_head(&mut self, init: Option<Id>) -> JsResult<Option<Binding>> {
+        let Some(id) = init else { return Ok(None); };
+        let Kind::Declaration(binding @ (Binding::Let | Binding::Const), names) = &self.program.node(id).kind
+            else { return Ok(None); };
+        self.emit(EnterScope);
+        for (name, _) in names {
+            self.cx.poll()?;
+            self.emit(Lexical(self.name(name)?));
+        }
+        Ok(Some(*binding))
+    }
+
     pub(super) fn iteration(&mut self, init: Option<Id>, test: Option<Id>, update: Option<Id>, body: Id, post: bool) -> JsResult<()> {
-        let lexical = init.is_some_and(|id| matches!(self.program.node(id).kind,
-            Kind::Declaration(Binding::Let | Binding::Const, _)));
-        if lexical { self.emit(EnterScope); }
+        let lexical = self.lexical_head(init)?;
         if let Some(init) = init { self.visit(init)?; }
+        if lexical == Some(Binding::Let) { self.emit(NextIteration); }
         let environment = self.reserve(1)?;
         self.emit(SaveEnvironment(environment));
         let entry = self.forward(None);
@@ -18,7 +29,7 @@ impl Compiler<'_> {
         let old_exit = self.exit.replace(exit);
         let old_resume = self.resume.replace(self.position());
         self.emit(RestoreEnvironment(environment));
-        if lexical {
+        if lexical == Some(Binding::Let) {
             self.emit(NextIteration);
             self.emit(SaveEnvironment(environment));
         }
@@ -33,7 +44,7 @@ impl Compiler<'_> {
         self.emit(Jump(self.resume.ok_or(js_runtime::Limit)?));
         self.bind(exit)?;
         self.emit(RestoreEnvironment(environment));
-        if lexical { self.emit(ExitScope); }
+        if lexical.is_some() { self.emit(ExitScope); }
         self.exit = old_exit;
         self.resume = old_resume;
         Ok(())
@@ -42,7 +53,9 @@ impl Compiler<'_> {
     pub(super) fn enumerate(&mut self, init: Id, value: Id, body: Id) -> JsResult<()> {
         if matches!(self.program.node(init).kind, Kind::Declaration(Binding::Var, _)) { self.visit(init)?; }
         let state = self.reserve(1)?;
+        let head = self.lexical_head(Some(init))?;
         self.visit(value)?;
+        if head.is_some() { self.emit(ExitScope); }
         self.emit(Enumerate);
         self.emit(Save(state));
         let environment = self.reserve(1)?;
