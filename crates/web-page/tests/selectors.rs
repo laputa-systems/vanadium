@@ -72,6 +72,9 @@ fn parses_the_whole_list_and_checks_the_receiver_before_conversion() {
         "document.querySelector('html,')",
         "document.body.querySelector('')",
         "document.body.matches('body, :hover')",
+        "document.body.matches('body, p + ~ b')",
+        "document.querySelector('p +')",
+        "document.querySelector(':not(~ p)')",
         "document.body.closest('body { color:red }')",
         "document.querySelector('p[title=\"broken]')",
     ] {
@@ -91,6 +94,7 @@ fn one_budget_covers_all_candidates_and_list_members() {
     for query in [
         format!(r#"document.querySelector("{selector}")"#),
         format!(r#"document.querySelector('div').matches("{selector},{selector}")"#),
+        format!(r#"document.querySelector('div:last-child').matches(":is({selector} + div,{selector} ~ div)")"#),
         format!("document.querySelector('{}html')", "body,".repeat(64)),
         format!(r#"document.querySelector('div').matches(":not(:is({selector}, :where({selector})))")"#),
         format!("document.querySelector(':is({}html)')", ".,".repeat(64)),
@@ -120,6 +124,14 @@ fn query_and_render_agree_after_attribute_changes() {
     }
 }
 
+fn check_rows(page: &Page<'_>, selector: &str, ids: &str) {
+    let mut script = format!(r#"rows = box.querySelectorAll("{selector}"); rows.length === {}"#, ids.len());
+    for (index, id) in ids.chars().enumerate() {
+        script.push_str(&format!(" && rows[{index}].id === '{id}'"));
+    }
+    check(page, &script);
+}
+
 #[test]
 fn nested_functions_preserve_scope_sibling_positions_and_tree_order() {
     let cx = Context::new(16 << 20, false).unwrap();
@@ -128,6 +140,7 @@ fn nested_functions_preserve_scope_sibling_positions_and_tree_order() {
     let page = Page::load(&cx, "/", html, &mut Inline).unwrap();
     check(&page, "let box = document.getElementById('box'); let rows; box !== null");
     for (selector, ids) in [
+        (":is(p + b, b ~ p)", "bc"),
         (":is(.hit,#b)", "abc"),
         (":where(:scope > p:not(:last-child, #x), #b)", "ab"),
         (":not(:is(.hit, #b))", ""),
@@ -148,11 +161,7 @@ fn nested_functions_preserve_scope_sibling_positions_and_tree_order() {
         (":is(:bad(), :unknown, #c)", "c"),
         (":is(:unknown(1, #a, .hit), .hit[a, #b, #c])", ""),
     ] {
-        let mut script = format!(r#"rows = box.querySelectorAll("{selector}"); rows.length === {}"#, ids.len());
-        for (index, id) in ids.chars().enumerate() {
-            script.push_str(&format!(" && rows[{index}].id === '{id}'"));
-        }
-        check(&page, &script);
+        check_rows(&page, selector, ids);
     }
     check(&page, "let first = box.querySelector(':is(body > main > .hit)'); \
         first.matches(':is(:scope, #x):not(:last-child)') && first.closest(':where(main, #x)') === box");
@@ -195,4 +204,64 @@ fn cascade_uses_the_strongest_valid_branch_and_zero_for_where() {
         assert_eq!(frame.as_slice().len(), 64);
         assert!(frame.as_slice().chunks_exact(4).all(|pixel| pixel == expected), "{selector} vs {competitor}");
     }
+}
+
+#[test]
+fn sibling_searches_retry_earlier_elements_and_preserve_scope() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<!doctype html><body><main id=box><div id=a class=lead><i id=u></i></div>text<!--gap-->\
+        <p id=b class=x></p><p id=c class=x></p><section id=d><p id=n></p></section><p id=e></p></main><p id=f></p>";
+    let page = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    check(&page, "let box = document.getElementById('box'); let rows; box !== null");
+    for (selector, ids) in [
+        (":scope > .lead + p", "b"),
+        (":scope > .lead ~ p", "bce"),
+        ("#a/**/+/**/p.x", "b"),
+        ("#a/**/~/**/p", "bce"),
+        ("#a+p~section > p", "n"),
+        ("#u+p", ""),
+        ("p+div", ""),
+        ("#a ~ p + p, #a + p, .lead ~ p.x", "bc"),
+        ("main :is(#a + p, #c ~ section p)", "bn"),
+        ("p:not(:where(#a + p, section ~ p))", "cn"),
+        (":is(+ p, p ~ + p, #a + p)", "b"),
+        ("main > .lead ~ p:nth-child(2n+1)", "ce"),
+        (":where(#a ~ section) > p", "n"),
+        (":scope + p", ""),
+        ("p + p ~ section + p", "e"),
+        ("main > div ~ p ~ section > p", "n"),
+        (":scope > .lead ~ section p", "n"),
+        (":is(#u + p, #u ~ p)", ""),
+        ("p ~ p + section p", "n"),
+        ("main :not(#a ~ *)", "aun"),
+        ("#a + p ~ p + section p", "n"),
+        ("#a/**/+/**/.x", "b"),
+    ] {
+        check_rows(&page, selector, ids);
+    }
+    check(&page, "document.getElementById('n').closest('#a + p ~ section').id === 'd' && \
+        document.getElementById('f').matches('main + :scope')");
+}
+
+#[test]
+fn sibling_cascade_and_live_matches_follow_mutation_while_lists_stay_static() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<!doctype html><style>body{margin:0} :is(#a.lead + div) {background:blue} \
+        :where(#a ~ div).x {background:red} .x{width:4px;height:4px}</style>\
+        <body><div id=a class=lead></div><!--gap--><div id=b class=x></div>";
+    let mut page = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    check(&page, "let old = document.querySelectorAll('.lead ~ div'); let b = document.getElementById('b'); \
+        old.length === 1 && old[0] === b && b.matches('.lead + div')");
+    let view = web_page::Viewport { width: 4, height: 4, scale: 1 };
+    let check_color = |page: &mut Page<'_>, expected: [u8; 4]| {
+        cx.heap().collect();
+        let frame = page.render(view).unwrap();
+        assert_eq!(frame.as_slice().len(), 64);
+        assert!(frame.as_slice().chunks_exact(4).all(|pixel| pixel == expected));
+    };
+    check_color(&mut page, [0, 0, 255, 255]);
+    check(&page, "document.getElementById('a').removeAttribute('class'); \
+        old.length === 1 && old[0] === b && document.querySelectorAll('.lead ~ div').length === 0 && \
+        !b.matches('.lead + div')");
+    check_color(&mut page, [255, 0, 0, 255]);
 }
