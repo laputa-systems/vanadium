@@ -125,8 +125,13 @@ impl Block {
         let mut empty = true;
         let mut j = i + 1;
         let end = tree.node(i)?.end();
+        // Every step skips one complete child subtree. Verify its range
+        // before advancing so each edge is visited at most once.
         while j < end {
-            if let Some(mut child) = arena[j].get() {
+            let node = tree.node(j)?;
+            if node.parent() != Some(i) || node.end() <= j || node.end() > end { return Err(Limit); }
+            let entry = arena.get(j).ok_or(Limit)?;
+            if let Some(mut child) = entry.get() {
                 pending = pending.join(child.before);
                 if adjoining_top {
                     self.before = self.before.join(pending);
@@ -139,9 +144,9 @@ impl Block {
                     adjoining_top = false;
                     empty = false;
                 }
-                arena[j].set(Some(child));
+                entry.set(Some(child));
             }
-            j = tree.node(j)?.end();
+            j = node.end();
         }
         self.through = !root && empty && self.top == 0. && self.bottom == 0.
             && self.definite_height.unwrap_or(0.) == 0.;
@@ -167,14 +172,22 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
     let mut blocks: Buf<Cell<Option<Block>>> = Buf::new();
     let mut canvas = Color::default();
     let mut root = 0;
-    for i in 0..tree.count() {
+    let count = tree.count();
+    if tree.current() != 0 || tree.node(0)?.end() != count { return Err(Limit); }
+    for i in 0..count {
         let node = tree.node(i)?;
-        let parent = node.parent().unwrap_or(0);
+        if node.end() <= i || node.end() > count { return Err(Limit); }
+        let parent = match node.parent() {
+            None if i == 0 => 0,
+            Some(parent) if parent < i => parent,
+            _ => return Err(Limit),
+        };
         let style = styles.resolve(tree, i)?;
         let container = if parent == 0 {
             Some((0., f64::from(width), Some(f64::from(height))))
         } else {
-            blocks.as_slice()[parent].get().map(|p| (p.content_x, p.content_width, p.definite_height))
+            blocks.as_slice().get(parent).ok_or(Limit)?.get()
+                .map(|p| (p.content_x, p.content_width, p.definite_height))
         };
         let mut result = None;
         if let Some((x, w, h)) = container {
@@ -200,10 +213,10 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
         blocks.push(Cell::new(result));
     }
     let arena = blocks.as_slice();
-    for i in (1..arena.len()).rev() {
-        if let Some(mut block) = arena[i].get() {
+    for (i, entry) in arena.iter().enumerate().skip(1).rev() {
+        if let Some(mut block) = entry.get() {
             block.stack(arena, tree, i, i == root)?;
-            arena[i].set(Some(block));
+            entry.set(Some(block));
         }
     }
     let mut output = Layout { boxes: Buf::new(), colors: Buf::new(), canvas };
@@ -213,7 +226,7 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
                 block.before.size()
             } else {
                 let parent = tree.node(i)?.parent().ok_or(Limit)?;
-                arena[parent].get().ok_or(Limit)?.rect.y
+                arena.get(parent).ok_or(Limit)?.get().ok_or(Limit)?.rect.y
             };
             block.rect.y = bounded(block.rect.y + offset)?;
             // Overflow to the left or above the viewport is clipped in LTR flow.

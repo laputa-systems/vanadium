@@ -13,7 +13,7 @@ mod token;
 use js_engine::Context;
 use token::Token;
 use web_dom::Error::{Limit, Unsupported};
-use web_dom::{Buf, Data, Element, Result, Tree};
+use web_dom::{Buf, Data, Element, MAX_NODES, Result, Tree};
 
 fn space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') }
 fn void(tag: &str) -> bool { matches!(tag, "meta" | "link") }
@@ -38,7 +38,7 @@ struct Siblings(Buf<std::cell::Cell<Option<Data>>>);
 
 impl Siblings {
     fn push(&mut self, node: Data) -> Result<()> {
-        if self.0.as_slice().len() >= 4096 { return Err(Limit); }
+        if self.0.as_slice().len() >= MAX_NODES { return Err(Limit); }
         self.0.push(std::cell::Cell::new(Some(node)));
         Ok(())
     }
@@ -81,7 +81,7 @@ fn ensure_body(tree: &mut Tree<'_>, mode: &mut Mode, siblings: &mut Siblings) ->
 /// insertion modes before exposing the tree to the rendering stages.
 ///
 /// # Errors
-/// Returns an unsupported markup error or a limit on input, depth, nodes or heap use.
+/// Returns an unsupported markup error or a limit on input, nodes or heap use.
 pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
     use Mode::*;
     if bytes.len() > 1 << 20 { return Err(Limit); }
@@ -224,8 +224,11 @@ fn escape(out: &mut String, text: &str, attr: bool) {
 pub fn serialize(tree: &Tree<'_>) -> Result<String> {
     let mut out = String::new();
     let mut open = 0;
-    for i in 1..tree.count() {
+    let count = tree.count();
+    if tree.current() != 0 || tree.node(0)?.end() != count { return Err(Limit); }
+    for i in 1..count {
         let node = tree.node(i)?;
+        if node.parent() != Some(open) || node.end() <= i || node.end() > count { return Err(Limit); }
         match &*node.data() {
             Data::Document => {}
             Data::Doctype => out.push_str("<!DOCTYPE html>"),
@@ -263,9 +266,44 @@ pub fn serialize(tree: &Tree<'_>) -> Result<String> {
                 out.push_str(&element.tag);
                 out.push('>');
             }
-            open = parent.parent().ok_or(Limit)?;
+            open = parent.parent().filter(|&p| p < open).ok_or(Limit)?;
         }
         if out.len() > 8 << 20 { return Err(Limit); }
     }
+    if open != 0 { return Err(Limit); }
     Ok(out)
+}
+
+#[test]
+fn implied_closures_reach_the_node_budget_without_truncation() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let depth = MAX_NODES - 4; // document, html, head, body
+    let mut source = "<div>".repeat(depth);
+    {
+        let tree = parse(&cx, source.as_bytes()).unwrap();
+        cx.heap().collect();
+        assert_eq!(tree.count(), MAX_NODES);
+        assert_eq!(tree.current(), 0);
+        for i in 4..MAX_NODES {
+            let node = tree.node(i).unwrap();
+            assert_eq!(node.parent(), Some(i - 1));
+            assert_eq!(node.end(), MAX_NODES);
+        }
+        assert_eq!(serialize(&tree).unwrap(),
+            format!("<html><head></head><body>{source}{}</body></html>", "</div>".repeat(depth)));
+    }
+    source.push_str("x");
+    assert!(matches!(parse(&cx, source.as_bytes()), Err(Limit)));
+}
+
+#[test]
+fn serialization_requires_complete_subtree_ranges() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let mut tree = Tree::new(&cx).unwrap();
+    implied(&mut tree, "html").unwrap();
+    assert_eq!(serialize(&tree), Err(Limit));
+    tree.close().unwrap();
+    assert_eq!(serialize(&tree), Err(Limit));
+    tree.close().unwrap();
+    assert_eq!(serialize(&tree).unwrap(), "<html></html>");
 }
