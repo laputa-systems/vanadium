@@ -1,4 +1,4 @@
-//! A single page receives its input and publishes one complete answer through the embedder.
+//! Use [`Page`] for repeated evaluations and frames, or [`run`] for a single answer.
 //!
 //! Pass decoded paths and raw document bytes to [`run`]. Keep resource resolution
 //! and output policies in [`Host`]. A failure invalidates the entire answer.
@@ -16,6 +16,11 @@
 //! # Ok(())
 //! # }
 //! ```
+
+mod live;
+mod window;
+#[doc(inline)]
+pub use live::Page;
 
 use std::fmt;
 
@@ -92,6 +97,7 @@ pub enum Answer<'a> {
 /// Page and host failures are distinct from missing engine features.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
+    Limit,
     Unavailable(String),
     Failed(&'static str),
     Unsupported(&'static str),
@@ -100,6 +106,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Limit => f.write_str("page resource limit"),
             Self::Unavailable(path) => write!(f, "unavailable resource {path:?}"),
             Self::Failed(reason) => f.write_str(reason),
             Self::Unsupported(name) => write!(f, "unsupported {name}"),
@@ -142,7 +149,7 @@ pub trait Host {
 impl From<web_dom::Error> for Error {
     fn from(error: web_dom::Error) -> Self {
         match error {
-            web_dom::Error::Limit => Self::Failed("page resource limit"),
+            web_dom::Error::Limit => Self::Limit,
             web_dom::Error::Unsupported(feature) => Self::Unsupported(feature),
         }
     }
@@ -200,7 +207,7 @@ fn sheets(tree: &web_dom::Tree<'_>, path: &str, host: &mut impl Host) -> Result<
 /// # Panics
 /// The engine permits only one context per thread. This entry point creates one.
 pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
-    let cx = js_engine::Context::new(32 << 20, false).map_err(|_| Error::Failed("page initialization"))?;
+    let cx = js_engine::Context::new(32 << 20, false).map_err(|_| Error::Limit)?;
     run_in(&cx, document, host)
 }
 
@@ -210,17 +217,14 @@ pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
 /// Returns the first load, rendering or output error. Script execution is unsupported.
 pub fn run_in(cx: &js_engine::Context, document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
     if document.request == Request::Run { return Err(Error::Unsupported("page scripts")); }
-    let tree = web_html::parse(cx, document.bytes)?;
-    let mut styles = sheets(&tree, document.path, host)?;
+    let mut loaded = live::Loaded::load(cx, document.path, document.bytes, host)?;
     if document.request == Request::Dom {
-        return host.present(Answer::Dom(&web_html::serialize(&tree)?));
+        return host.present(Answer::Dom(&web_html::serialize(&loaded.tree)?));
     }
-    let Viewport { width, height, scale } = document.viewport;
-    let layout = web_layout::layout(&tree, &mut styles, width, height)?;
     if document.request == Request::Layout {
-        return host.present(Answer::Layout(layout.boxes()));
+        return host.present(Answer::Layout(loaded.layout(document.viewport)?.boxes()));
     }
-    let pixels = web_paint::paint(&layout, width, height, scale)?;
+    let pixels = loaded.render(document.viewport)?;
     host.present(Answer::Pixels(pixels.as_slice()))
 }
 
