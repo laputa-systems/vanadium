@@ -12,7 +12,7 @@ At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupp
 
 Manganese `11299422` exports two [page targets](page-shell.md#grading-a-page). Require 173804 of 176585 subtests in 1699 DOM and HTML documents and 3492 of 3848 CSS reference pairs. Extend both targets across the kept surface.
 
-The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. The next full run (`5c8e927`) kept 28349 passes with 64655 unsupported, no failures, timeouts or crashes. At `0c01c2c` the live API exposes all five node kinds. All twelve background clipping fixtures matched layout, DOM and pixels with two fresh Hydrogen profiles. At `f1b98cb` all eight additional block-edge cases matched DOM, geometry and pixels in two fresh profiles. The Manganese font host on `30b82c0` matched ten full frames of text. Viewport scrollbars and fonts in `wsh` remain open. See [live documents](#live-documents) for scripts and the page protocol.
+The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. The next full run (`5c8e927`) kept 28349 passes with 64655 unsupported, no failures, timeouts or crashes. At `0c01c2c` the live API exposes all five node kinds. All twelve background clipping fixtures matched layout, DOM and pixels with two fresh Hydrogen profiles. At `f1b98cb` all eight additional block-edge cases matched DOM, geometry and pixels in two fresh profiles. The Manganese font host on `30b82c0` matched ten full frames of text. At `ee5b2e8`, twelve viewport and font-relative length cases matched all 36 outputs in two profiles. At `480207a` documents and elements expose static selector lists and live child lists. Viewport scrollbars and fonts in `wsh` remain open. See [live documents](#live-documents) for scripts and the page protocol.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
@@ -130,6 +130,20 @@ The browser needs to inspect live nodes without invoking page-defined getters or
 - `web-viewport-lengths` Resolve viewport width and height units, their logical equivalents and minimum and maximum dimensions for the actual viewport on each layout. Include fractional sizes, reflow, percentages and calc. Admit em and rem for the supported default font while keeping other font metrics explicit.
 - `web-node-lists` Implement querySelectorAll on documents and elements with a static NodeList, and live childNodes with stable identity. Include length, item, indexed access, forEach and iteration. Exercise live parser growth, mutation, scoped matching and GC stress.
 - `web-image-markup` Parse the common replaced HTML elements, including picture and source, img, canvas and iframe fallback content. Verify serialization and DOM retention. Keep actual resource, browsing context and rendering requirements explicit.
+
+- `web-shell-font` Accept an optional explicit --font=FILE in wsh. Read one bounded regular font supplied by the operator outside the document loader. Use web-font for both geometry and pixels. Share one-shot and live layout, keep the no-face path and preserve the other shell modes. Test unsupported font data, file boundaries and cancellation.
+- `web-inspection-bounds` Enforce the full snapshot byte limit including record overhead when copying the live tree. Keep one source of size accounting. Poll on large serialized raw text and comment runs. Test the tight byte boundary and preserve Hydrogen's leading newline behavior for textarea.
+- `web-box-messages` Request a bounded layout snapshot at one CSS viewport and return sealed box geometry. Preserve node identity and the order of the tree. Include border, content, padding and margin rectangles. Bound dimensions, coordinates and bytes, rejecting invalid replies.
+- `web-box-geometry` Expose the four CSS box rectangles for each block in a layout. Use the actual used edges after sizing and collapse. Compare against DevTools on Hydrogen for asymmetric, fractional and negative edges and reflow. Keep hidden elements absent. For the top-level div in the Hydrogen example below, check all four rectangles before and after a resize.
+
+At 800 by 600, use a standards document with a body containing `<div id=t style="margin:11px -12px 1px 3.5px;padding:8px 2px 3.5px 7px;border:2px solid;width:100px;height:21.5px">Hi<!--yo--><b>here</b></div>`. Hydrogen's `DOM.getBoxModel` gives the following left, top, right and bottom coordinates. The block size does not depend on its text here. The content quad from `DOM.getContentQuads` covers the border box.
+
+| Box | Left | Top | Right | Bottom |
+|---|---|---|---|---|
+| Content | 20.5 | 21 | 120.5 | 42.5 |
+| Padding | 13.5 | 13 | 122.5 | 46 |
+| Border | 11.5 | 11 | 124.5 | 48 |
+| Margin | 8 | 0 | 112.5 | 49 |
 
 ### JavaScript performance
 

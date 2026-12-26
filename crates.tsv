@@ -21,4 +21,4 @@ web-layout	web-css web-dom	Boxes, lines and their geometry
 web-paint	web-css web-dom web-layout	Display lists and pixels
 web-api-*	js-engine web-css web-dom web-html web-layout web-protocol	What scripts see of the page, one family each
 web-page	js-engine web-*	One page: event loop, loading, rendering
-wsh	web-page js-engine shell-interrupt	The single-page test shell and its read-only resource loader
+wsh	web-page web-font js-engine shell-interrupt	The single-page test shell and its read-only resource loader
