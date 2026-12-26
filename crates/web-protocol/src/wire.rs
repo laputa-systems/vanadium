@@ -22,6 +22,8 @@
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
+//! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
+//! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
 //! u32 x and y. Reveal appends a u32 node. Viewport replies carry u32 client
 //! width and height, content width and height, then x and y in CSS pixels.
@@ -65,6 +67,8 @@ const CHECK_REQUEST: u8 = 22;
 const GET_VIEWPORT: u8 = 23;
 const SCROLL: u8 = 24;
 const REVEAL: u8 = 25;
+const GET_HEAP_USAGE: u8 = 26;
+const COLLECT_GARBAGE: u8 = 27;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -89,6 +93,8 @@ const HIT: u8 = 20;
 const RECTS: u8 = 21;
 const REQUEST_STATE: u8 = 22;
 const VIEWPORT: u8 = 23;
+const HEAP_USAGE: u8 = 24;
+const GARBAGE_COLLECTED: u8 = 25;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -354,6 +360,8 @@ impl ToPage {
                 out
             }
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
+            Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
+            Self::CollectGarbage { id } => header(Direction::To, COLLECT_GARBAGE, *id, 0),
             Self::TakeRequest { id } => header(Direction::To, TAKE_REQUEST, *id, 0),
             Self::Response { id, serial, status, bytes } => {
                 let mut out = header(Direction::To, RESPONSE, *id, 14);
@@ -426,6 +434,8 @@ impl ToPage {
                 id, width: reader.number()?, height: reader.number()?, node: reader.number()?,
             },
             GET_COUNTERS => Self::Counters { id },
+            GET_HEAP_USAGE => Self::HeapUsage { id },
+            COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
             RESPONSE => Self::Response {
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
@@ -479,6 +489,8 @@ impl FromPage {
             Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
+            Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
+            Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
                 let ViewportMetrics { client_width, client_height, content_width, content_height, x, y } = metrics;
                 let mut out = header(Direction::From, VIEWPORT, id, 24);
@@ -541,6 +553,8 @@ impl FromPage {
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
+            GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {
                 id,
                 metrics: ViewportMetrics {

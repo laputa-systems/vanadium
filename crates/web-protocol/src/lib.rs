@@ -109,6 +109,9 @@ pub const MAX_STRING: usize = 8 << 20;
 pub const MAX_SELECTOR: usize = 128 << 10;
 /// Largest listener count representable as a signed DevTools integer.
 pub const MAX_LISTENERS: u32 = i32::MAX as u32;
+/// Reporting ceiling for heap bytes, including unused space in sparse pools.
+/// The page's 32 MiB allocation charge limit is independent of this wire bound.
+pub const MAX_HEAP_BYTES: u32 = 512 << 20;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
 /// Largest packet, including its header and excluding sealed attachments.
@@ -132,6 +135,7 @@ pub enum Error {
     InvalidReference,
     InvalidStatus,
     InvalidCounters,
+    InvalidHeapUsage,
     InvalidUtf8,
     InvalidPath,
     InvalidNode,
@@ -164,6 +168,7 @@ impl fmt::Display for Error {
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidStatus => "invalid response status",
             Self::InvalidCounters => "invalid document counters",
+            Self::InvalidHeapUsage => "invalid heap usage",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
@@ -313,6 +318,10 @@ pub enum ToPage {
     CheckRequest { id: NonZeroU64, serial: NonZeroU64 },
     /// Read the document node and listener counts without running script.
     Counters { id: NonZeroU64 },
+    /// Read current JavaScript heap usage without requesting a collection.
+    HeapUsage { id: NonZeroU64 },
+    /// Request a collection at a page turn boundary.
+    CollectGarbage { id: NonZeroU64 },
     /// Complete a page-local request with HTTP status 200 through 599.
     /// Supply one sealed UTF-8 attachment even when the response body is empty.
     Response { id: NonZeroU64, serial: NonZeroU64, status: u16, bytes: u32 },
@@ -371,6 +380,11 @@ pub enum FromPage {
     RequestState { id: NonZeroU64, serial: NonZeroU64, state: RequestState },
     /// Document nodes, including whitespace, and their live event registrations.
     Counters { id: NonZeroU64, nodes: u32, listeners: u32 },
+    /// Actual JavaScript heap usage and allocation in bytes.
+    /// Used bytes cannot exceed allocated bytes, bounded by [`MAX_HEAP_BYTES`].
+    HeapUsage { id: NonZeroU64, used: u32, allocated: u32 },
+    /// Acknowledge completion of [`ToPage::CollectGarbage`].
+    GarbageCollected { id: NonZeroU64 },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -407,6 +421,7 @@ impl ToPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
             | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
+            | Self::HeapUsage { id } | Self::CollectGarbage { id }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
@@ -462,7 +477,8 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
-            | Self::Counters { .. } | Self::CheckRequest { .. } => Ok(None),
+            | Self::Counters { .. } | Self::CheckRequest { .. }
+            | Self::HeapUsage { .. } | Self::CollectGarbage { .. } => Ok(None),
             Self::Response { status, bytes, .. } => {
                 if !(200..=599).contains(status) { return Err(Error::InvalidStatus); }
                 attachment(*bytes, MAX_RESOURCE)
@@ -498,6 +514,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::HeapUsage { id, .. } | Self::GarbageCollected { id }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
     }
@@ -505,7 +522,7 @@ impl FromPage {
     /// Validate the page message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid attachment lengths, counters, node numbers, viewport geometry and references.
+    /// Rejects invalid attachment lengths, counters, heap usage, node numbers, viewport geometry and references.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
@@ -539,7 +556,11 @@ impl FromPage {
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
-            | Self::RequestState { .. } => Ok(None),
+            | Self::RequestState { .. } | Self::GarbageCollected { .. } => Ok(None),
+            Self::HeapUsage { used, allocated, .. } => {
+                if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
+                Ok(None)
+            }
             Self::Counters { nodes, listeners, .. } => {
                 if !(1..=MAX_NODES as u32).contains(nodes) || *listeners > MAX_LISTENERS {
                     return Err(Error::InvalidCounters);
@@ -605,6 +626,8 @@ impl FromPage {
             | (ToPage::ClientRects { .. }, Self::ClientRects { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
+            | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
+            | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
             | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })
