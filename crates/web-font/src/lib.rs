@@ -4,7 +4,8 @@
 //! ~~~
 //! # fn measure(bytes: &[u8]) -> web_dom::Result<()> {
 //! use web_layout::Font;
-//! let fonts = web_font::Fonts::new(bytes, 0)?;
+//! let fonts = web_font::Fonts::new(bytes, 0)
+//!     .map_err(|_| web_dom::Error::Unsupported("invalid default font"))?;
 //! let mut frame = fonts.frame()?;
 //! let glyphs = frame.shape("Hello")?;
 //! assert!(!glyphs.is_empty());
@@ -14,10 +15,13 @@
 
 use web_dom::{Buf, Error, Result};
 use web_glyph_masks::{Bounds, GlyphMask, MaskError, MaskFormat, QuarterPixel, SubpixelOffset, rasterize};
-use web_glyph_outlines::{Face, GlyphId, Hinting, Scaler};
+use web_glyph_outlines::{DrawError, Face, GlyphError, GlyphId, Hinting, ScaleError, Scaler};
 use web_layout::{Font, Glyph, Metrics};
 use web_paint::{Mask, Masks};
 use web_shaping::{Direction, FontFace, FontInstance, ShapeError, TextRun};
+
+#[doc(inline)]
+pub use web_shaping::ReadError;
 
 const SIZE: f32 = 16.;
 const GLYPHS: usize = 64 << 10;
@@ -39,9 +43,10 @@ impl<'data> Fonts<'data> {
     /// Open a face at its zero-based collection index. Use zero for a standalone font.
     ///
     /// # Errors
-    /// Returns [Error::Unsupported] for an invalid face or collection index.
-    pub fn new(bytes: &'data [u8], face_index: u32) -> Result<Self> {
-        let face = FontFace::try_new(bytes, face_index).map_err(|_| Error::Unsupported("invalid default font"))?;
+    /// Returns the original [ReadError] for a malformed font, invalid
+    /// collection index, or a missing or unreadable shaping table.
+    pub fn new(bytes: &'data [u8], face_index: u32) -> std::result::Result<Self, ReadError> {
+        let face = FontFace::try_new(bytes, face_index)?;
         let outlines = Face::from_font(face.font().clone());
         Ok(Self { face, outlines })
     }
@@ -50,8 +55,8 @@ impl<'data> Fonts<'data> {
     /// Each frame can shape 65,536 glyphs and rasterize 32 MiB of coverage.
     ///
     /// # Errors
-    /// Returns [Error::Limit] for a scaler failure or [Error::Unsupported]
-    /// for a missing space advance or unsupported variation.
+    /// Returns [Error::Unsupported] for an invalid scale, a missing space
+    /// advance or an unsupported variation.
     pub fn frame(&self) -> Result<impl Font + Masks + '_> {
         Frame::new(self)
     }
@@ -69,7 +74,7 @@ struct Frame<'face, 'data> {
 
 impl<'face, 'data> Frame<'face, 'data> {
     fn new(fonts: &'face Fonts<'data>) -> Result<Self> {
-        let scaler = fonts.outlines.scale(SIZE, &[], Hinting::Light).map_err(|_| Error::Limit)?;
+        let scaler = fonts.outlines.scale(SIZE, &[], Hinting::Light).map_err(scale_error)?;
         let metrics = scaler.metrics();
         let baseline = f64::from(metrics.ascent.round());
         let line_height = baseline + f64::from((-metrics.descent).round() + metrics.leading.round());
@@ -84,6 +89,26 @@ impl<'face, 'data> Frame<'face, 'data> {
             masks: [const { [const { None }; 4] }; 64],
             coverage: COVERAGE,
         })
+    }
+}
+
+fn scale_error(error: ScaleError) -> Error {
+    match error {
+        ScaleError::InvalidSize => Error::Unsupported("invalid font scale"),
+        ScaleError::InvalidVariation(_) => Error::Unsupported("invalid outline variation"),
+    }
+}
+
+fn mask_error(error: MaskError) -> Error {
+    match error {
+        MaskError::InvalidBounds => Error::Limit,
+        MaskError::Glyph(GlyphError::MissingOutline) => Error::Unsupported("missing glyph outline"),
+        MaskError::Glyph(GlyphError::Draw(draw)) => match draw {
+            DrawError::InsufficientMemory | DrawError::RecursionLimitExceeded(_) | DrawError::TooManyPoints(_) => Error::Limit,
+            DrawError::GlyphNotFound(_) => Error::Unsupported("missing glyph"),
+            DrawError::Read(_) => Error::Unsupported("invalid glyph data"),
+            _ => Error::Unsupported("glyph outline drawing"),
+        },
     }
 }
 
@@ -132,17 +157,16 @@ impl Masks for Frame<'_, '_> {
         };
         let index = id as usize % self.masks.len();
         let slot = &mut self.masks[index][usize::from(quarter_x)];
-        if !matches!(slot, Some((cached, _)) if *cached == id) {
-            let offset = SubpixelOffset { x, y: QuarterPixel::Zero };
-            let mask = rasterize(&self.scaler, GlyphId::new(id), MaskFormat::Grayscale, offset)
-                .map_err(|error| match error {
-                    MaskError::InvalidBounds => Error::Limit,
-                    MaskError::Glyph(_) => Error::Unsupported("glyph outline"),
-                })?;
-            self.coverage = self.coverage.checked_sub(mask.pixels().len()).ok_or(Error::Limit)?;
-            *slot = Some((id, mask));
-        }
-        let (_, glyph) = slot.as_ref().expect("a miss installs the requested glyph before borrowing it");
+        let (_, glyph) = match slot {
+            Some(entry) if entry.0 == id => entry,
+            other => {
+                let offset = SubpixelOffset { x, y: QuarterPixel::Zero };
+                let mask = rasterize(&self.scaler, GlyphId::new(id), MaskFormat::Grayscale, offset)
+                    .map_err(mask_error)?;
+                self.coverage = self.coverage.checked_sub(mask.pixels().len()).ok_or(Error::Limit)?;
+                other.insert((id, mask))
+            }
+        };
         let Bounds { left, top, width, height } = glyph.bounds();
         Ok(Mask { left, top, width, height, coverage: glyph.pixels() })
     }

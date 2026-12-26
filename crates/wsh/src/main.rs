@@ -181,7 +181,8 @@ fn run_document(cx: &js_engine::Context, document: Document<'_>, host: &mut Shel
         && let Some(path) = &host.font {
         let bytes = resources::read_font(path)?;
         checkpoint()?;
-        let fonts = web_font::Fonts::new(&bytes, 0)?;
+        let fonts = web_font::Fonts::new(&bytes, 0)
+            .map_err(|_| Error::Unsupported("invalid default font"))?;
         let mut frame = fonts.frame()?;
         checkpoint()?;
         return web_page::run_in_with_text(cx, document, host, &mut frame);

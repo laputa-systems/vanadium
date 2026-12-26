@@ -1,6 +1,6 @@
 //! OpenType shaping and glyph metrics for a single font and text run.
 //!
-//! ```no_run
+//! ```
 //! use web_shaping::{Direction, FontFace, TextRun};
 //!
 //! # fn example(bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
@@ -22,7 +22,7 @@
 #![forbid(unsafe_code)]
 
 use harfrust::{ShapeOptions, ShaperData, ShaperInstance, UnicodeBuffer};
-use read_fonts::{FontRef, ReadError, TableProvider};
+use read_fonts::TableProvider;
 use skrifa::{AxisCollection, MetadataProvider};
 use skrifa::bitmap::BitmapStrikes;
 use skrifa::instance::Size;
@@ -30,7 +30,10 @@ use skrifa::metrics::GlyphMetrics;
 
 #[doc(inline)]
 pub use harfrust::{Direction, Feature, GlyphId, Language, Script, Tag, Variation};
+#[doc(inline)]
+pub use read_fonts::{FontRef, ReadError};
 
+/// A borrowed face and the reusable shaping data built from its OpenType tables.
 pub struct FontFace<'data> {
     font: FontRef<'data>,
     shaper_data: ShaperData,
@@ -74,8 +77,8 @@ impl<'data> FontFace<'data> {
     /// Optional layout subtables are interpreted lazily by the shaper.
     ///
     /// # Errors
-    /// Returns a font read error for an invalid face index, header, or required
-    /// metrics or mapping table.
+    /// Returns [ReadError] for an invalid face index, header, required metrics
+    /// or mapping table, or a units-per-em value outside 16 through 16384.
     pub fn try_new(data: &'data [u8], face_index: u32) -> Result<Self, ReadError> {
         let font = FontRef::from_index(data, face_index)?;
         let units_per_em = font.head()?.units_per_em();
@@ -89,14 +92,17 @@ impl<'data> FontFace<'data> {
         Ok(Self { font, shaper_data, units_per_em })
     }
 
+    /// Borrow the selected face for outline or table access.
     pub fn font(&self) -> &FontRef<'data> {
         &self.font
     }
 
+    /// Design units in one em, validated when the face was opened.
     pub fn units_per_em(&self) -> u16 {
         self.units_per_em
     }
 
+    /// The variation axes exposed by this face.
     pub fn axes(&self) -> AxisCollection<'_> {
         self.font.axes()
     }
@@ -121,6 +127,7 @@ impl<'data> FontFace<'data> {
     }
 }
 
+/// A variation coordinate was NaN or infinite.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidVariation;
 
@@ -132,12 +139,14 @@ impl std::fmt::Display for InvalidVariation {
 
 impl std::error::Error for InvalidVariation {}
 
+/// A shaper with fixed variation coordinates for a borrowed face.
 #[derive(Debug)]
 pub struct FontInstance<'face, 'data> {
     face: &'face FontFace<'data>,
     shaper_instance: ShaperInstance,
 }
 
+/// A run cannot be represented in the shaping buffer or has no direction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShapeError {
     InvalidDirection,

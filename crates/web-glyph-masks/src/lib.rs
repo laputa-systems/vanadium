@@ -1,8 +1,23 @@
 //! Device-space coverage masks for Fontations outlines.
+//!
+//! ```
+//! use web_glyph_masks::{MaskFormat, SubpixelOffset};
+//! use web_glyph_outlines::{Face, GlyphId, Hinting};
+//!
+//! fn grayscale(font: &[u8], glyph: GlyphId) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+//!     let face = Face::try_new(font, 0)?;
+//!     let scaler = face.scale(16.0, &[], Hinting::None)?;
+//!     let mask = web_glyph_masks::rasterize(
+//!         &scaler, glyph, MaskFormat::Grayscale, SubpixelOffset::default(),
+//!     )?;
+//!     Ok(mask.pixels().to_vec())
+//! }
+//! ```
 
 use web_glyph_outlines::{GlyphError, GlyphId, Point, Scaler, Segment};
 use web_raster_2d::{CoverageMode, PathBuilder, Transform};
 
+/// Pixel packing of a single-channel glyph mask.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MaskFormat {
     /// One bit per pixel, most significant bit first.
@@ -11,6 +26,7 @@ pub enum MaskFormat {
     Grayscale,
 }
 
+/// Fractional translation along one device axis.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum QuarterPixel {
     #[default]
@@ -20,12 +36,14 @@ pub enum QuarterPixel {
     ThreeQuarters,
 }
 
+/// Translation applied before rounding to integer mask bounds.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SubpixelOffset {
     pub x: QuarterPixel,
     pub y: QuarterPixel,
 }
 
+/// Device pixel rectangle relative to the glyph origin, with positive y down.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Bounds {
     pub left: i16,
@@ -34,22 +52,36 @@ pub struct Bounds {
     pub height: u16,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// Owned, tightly packed rows of coverage independent of the text color.
+#[derive(Clone, Eq, PartialEq)]
 pub struct GlyphMask {
     bounds: Bounds,
     format: MaskFormat,
     pixels: Vec<u8>,
 }
 
+impl std::fmt::Debug for GlyphMask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GlyphMask")
+            .field("bounds", &self.bounds)
+            .field("format", &self.format)
+            .field("bytes", &self.pixels.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl GlyphMask {
+    /// Origin and dimensions of the rasterized area.
     pub fn bounds(&self) -> Bounds {
         self.bounds
     }
 
+    /// Packing used by [Self::pixels].
     pub fn format(&self) -> MaskFormat {
         self.format
     }
 
+    /// Bytes per row, rounding monochrome rows up to whole bytes.
     pub fn row_bytes(&self) -> usize {
         let width = usize::from(self.bounds.width);
         match self.format {
@@ -58,11 +90,13 @@ impl GlyphMask {
         }
     }
 
+    /// Coverage rows in top-to-bottom order. Blank glyphs have no bytes.
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
     }
 }
 
+/// An outline error or a mask outside the supported raster bounds.
 #[derive(Clone, Debug)]
 pub enum MaskError {
     Glyph(GlyphError),
@@ -99,20 +133,6 @@ const MAX_DIMENSION: f32 = 1024.0;
 /// Returns [`MaskError::Glyph`] when the scaler cannot draw the glyph, or
 /// [`MaskError::InvalidBounds`] when either dimension exceeds 1024 pixels or the
 /// signed origin is outside the supported range.
-///
-/// ```
-/// use web_glyph_masks::{MaskFormat, SubpixelOffset};
-/// use web_glyph_outlines::{Face, GlyphId, Hinting};
-///
-/// fn grayscale(font: &[u8], glyph: GlyphId) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-///     let face = Face::try_new(font, 0)?;
-///     let scaler = face.scale(16.0, &[], Hinting::None)?;
-///     let mask = web_glyph_masks::rasterize(
-///         &scaler, glyph, MaskFormat::Grayscale, SubpixelOffset::default(),
-///     )?;
-///     Ok(mask.pixels().to_vec())
-/// }
-/// ```
 pub fn rasterize(
     scaler: &Scaler<'_, '_>,
     glyph: GlyphId,
