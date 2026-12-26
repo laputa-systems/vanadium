@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::Options;
-use crate::layout::{Layout, covers, read, rows};
+use crate::layout::{Layout, covers, git, read, rows};
 use crate::runner::{End, Place, nonce, parallel};
 use crate::suite::hash_text;
 use crate::units::Units;
@@ -221,6 +221,11 @@ fn revision(layout: &Layout) -> Result<String, String> {
 
 pub fn check(layout: &Layout, areas: &[Area]) -> Result<(), String> {
     if areas.is_empty() { return Ok(()); }
+    let font = layout.shared.join("wpt-font.ttf");
+    if areas.iter().any(|area| area.protocol == Protocol::Reftest)
+        && font.try_exists().map_err(|error| format!("{}: {error}", font.display()))? {
+        verify_font(layout, &font)?;
+    }
     let revision = revision(layout)?;
     for protocol in [Protocol::Testharness, Protocol::Reftest] {
         if areas.iter().any(|area| area.protocol == protocol)
@@ -267,8 +272,24 @@ enum Answer {
     Comparison(bool),
 }
 
+fn verify_font(layout: &Layout, font: &Path) -> Result<(), String> {
+    let expected = read(&layout.table("wpt-font.digest"))?;
+    let digest = expected.trim_end();
+    if digest.len() != 40 || !hex(digest) { return Err("invalid conformance/wpt-font.digest".into()); }
+    let metadata = font.symlink_metadata().map_err(|e| format!("{}: {e}, see docs/page-shell.md", font.display()))?;
+    if !metadata.is_file() || !(1..=16 << 20).contains(&metadata.len()) {
+        return Err(format!("{}: expected a regular font up to 16 MiB", font.display()));
+    }
+    let path = font.to_str().ok_or("font path is not UTF-8")?;
+    if git(&layout.root, &["hash-object", "--no-filters", path])? != digest {
+        return Err("WPT font differs from conformance/wpt-font.digest".into());
+    }
+    Ok(())
+}
+
 struct Shell<'a> {
     engine: &'a Path,
+    font: &'a Path,
     timeout: Duration,
 }
 
@@ -277,7 +298,12 @@ impl Shell<'_> {
         let mut directory = std::ffi::OsString::from("--root=");
         directory.push(root);
         let dump = match protocol { Protocol::Testharness => "--dump=tests", Protocol::Reftest => "--dump=pixels" };
-        let args = vec![directory, format!("--document={path}").into(), dump.into()];
+        let mut args = vec![directory, format!("--document={path}").into(), dump.into()];
+        if protocol == Protocol::Reftest {
+            let mut font = std::ffi::OsString::from("--font=");
+            font.push(self.font);
+            args.push(font);
+        }
         let (end, out, err) = place.capture(self.engine, self.timeout, args).map_err(Failure::Invalid)?;
         match end {
             End::Exit(status) if status.success() => Ok(out),
@@ -451,7 +477,9 @@ pub fn grade(
     if !engine.is_file() {
         return Err(format!("{} is missing; run make build", engine.display()));
     }
-    let shell = Shell { engine, timeout: options.timeout };
+    let font = layout.shared.join("wpt-font.ttf");
+    if selected.iter().any(|(_, kind)| *kind == Protocol::Reftest) { verify_font(layout, &font)?; }
+    let shell = Shell { engine, font: &font, timeout: options.timeout };
     let mut unproven = Vec::new();
     for &(protocol, _) in &targets {
         if !selected.iter().any(|(_, kind)| *kind == protocol) { continue; }

@@ -4,7 +4,7 @@
 prints one answer and exits. It has no browser, network or persistent
 profile. A real browser will embed the same page code.
 
-    wsh --root=DIR --document=PATH --dump=dom|layout|pixels|tests
+    wsh --root=DIR --document=PATH --dump=dom|layout|pixels|tests [--font=FILE]
 
 Run `wsh -h` for examples or `wsh --version` for the build revision.
 Make embeds the checkout revision. A direct Cargo build without
@@ -16,6 +16,12 @@ component before opening a regular file for reading. It allows 4,096
 requests, at most 16 MiB each and 64 MiB altogether. The output limit
 is 8 MiB. Discard the output on interruption or any nonzero exit.
 The page library itself has no filesystem requirement.
+
+For layout and pixels, `--font` supplies a regular file of at most
+16 MiB. Only the operator selects this file. The document has no access
+to that path. The shell opens the first face, with no fallback, and
+uses it for shaping, geometry and masks. Omitting the flag keeps the
+path for documents that need no text metrics.
 
 On Ctrl-C (SIGINT), SIGTERM, SIGHUP or SIGQUIT the shell stops at the
 next host checkpoint, drops any pending answer, reports interruption on
@@ -89,6 +95,15 @@ primary Vanadium checkout, install both exports.
         mv "$TMPDIR/$name-import.tsv" ".work/$name.tsv" || exit 1
     done
 
+To grade reference pairs, also install Noto Sans Regular from the
+Manganese font assets. Run these commands in the primary Vanadium
+checkout on Threadripper. The Manganese build stages the assets.
+
+    agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 2 -- make -C ../manganese native
+    cp ../manganese/.work/tmp/font-match/assets/fonts/noto/NotoSans-Regular.ttf "$TMPDIR/wpt-font.ttf" &&
+    test "$(git hash-object --no-filters "$TMPDIR/wpt-font.ttf")" = "$(cat conformance/wpt-font.digest)" &&
+    mv "$TMPDIR/wpt-font.ttf" .work/wpt-font.ttf
+
 Every checkout grades against these shared files. Each Git blob ID covers
 the WPT commit, browser and report digests, every name or pair and its
 grading basis. `make check` verifies installed targets. A checkout without
@@ -111,7 +126,8 @@ For `reftest`, two control pages paint one and two pixels from the
 top left in distinct fresh colors. The grader independently checks each
 colored pixel and requires white everywhere else. Render each WPT
 test and its reference in
-separate invocations with `--dump=pixels`. Require 1,920,000 bytes per
+separate invocations with `--dump=pixels` and the same verified
+`--font` argument as the controls. Require 1,920,000 bytes per
 answer and opaque alpha throughout. For `match` the two answers must be
 identical. For `mismatch` they must differ. This compares two renderings
 by the engine under test. The expected relation comes from WPT and
