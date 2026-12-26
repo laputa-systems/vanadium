@@ -4,9 +4,9 @@
 
 **2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers, the regexp engine, heap, parser and runtime landed. None has standalone test262 cases. Core is claimed. The shell on main still reports unsupported evaluation.
 
-The parser accepts all 32 helpers and 116 harness scripts. At `18909a4` it classified all 2170 core cases correctly, including 402 expected parse errors. The core lane ran arithmetic, a function call and an exception under forced collection. At `fc03d20` it passed 1139 cases, failed 141 and reported 890 unsupported. Execution of the helpers is still in progress. [Waits](../conformance/waiting.tsv) expire as dependencies land. All the tests still run at core acceptance and every pass counts.
+The parser accepts all 32 top-level helpers and 116 harness scripts. At `08795dc` it classified all 2170 core cases correctly, including 402 expected parse errors. The core lane ran arithmetic, a function call and an exception under forced collection. At `73e88d7` it passed 1603 cases, reported 567 unsupported and passed three stressed samples. Work on host services and missing intrinsic tables continues. [Waits](../conformance/waiting.tsv) expire as dependencies land. All the tests still run at core acceptance and every pass counts.
 
-For W1, `make sources` fetches the WPT harness, DOM nodes and HTML parsing inputs. Manganese owns Hydrogen replay under `oracle/harness/wpt`. The page shell, grading, remaining surface and web units are open.
+For W1, Manganese `1bc26ff7` exports a target for 289 documents from `oracle/harness/wpt`. The [page shell](page-shell.md) can start in parallel with core. The first page needs both. The grader and the rest of the kept surface are open.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 

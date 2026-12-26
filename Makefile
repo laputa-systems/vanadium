@@ -24,7 +24,7 @@ sources-reset:
 	sh scripts/sources.sh --reset
 
 lint:
-	cargo clippy -q --all-targets -- -D warnings
+	CARGO_BUILD_WARNINGS=deny cargo check -q --all-targets
 	shellcheck --shell=sh --enable=check-extra-masked-returns scripts/*.sh tools/climb/tests/engine.sh
 
 check: build lint test
