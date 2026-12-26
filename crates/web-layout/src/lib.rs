@@ -13,7 +13,7 @@
 //! ```
 
 use std::cell::Cell;
-use web_css::{Border, Color, Length, Style, Styles};
+use web_css::{Border, Color, Length, MarginTrim, Style, Styles};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Result, Tree};
 
@@ -87,6 +87,10 @@ struct Block {
     height_limits: Limits,
     before: Margin,
     after: Margin,
+    trim: MarginTrim,
+    last_solid: Option<u64>,
+    children_end: f64,
+    collapses_bottom: bool,
     top: f64,
     bottom: f64,
     through: bool,
@@ -155,19 +159,41 @@ impl Block {
             rect, background: style.background, color: style.color, borders: style.border,
             content_x: rect.x + left, content_width: inner,
             definite_height, height_limits, before: Margin::new(before), after: Margin::new(after),
+            trim: style.margin_trim, last_solid: None, children_end: top, collapses_bottom: false,
             top, bottom, through: false,
             paragraph: None, italic: false,
         })
+    }
+
+    fn place_child(&mut self, child: &mut Self, pending: &mut Margin, root: bool) {
+        let leading = self.last_solid.is_none();
+        let adjoining_top = leading && !root && self.top == 0.;
+        let trim_start = leading && self.trim.block_start;
+        if !trim_start {
+            *pending = pending.join(child.before);
+        }
+        child.rect.y = self.children_end + if adjoining_top { 0. } else { pending.size() };
+        if child.through {
+            if !trim_start { *pending = pending.join(child.after); }
+        } else {
+            if adjoining_top { self.before = self.before.join(*pending); }
+            self.last_solid = Some(child.rect.node);
+            self.children_end = child.rect.y + child.rect.height;
+            *pending = child.after;
+        }
+    }
+
+    fn apply_parent_trim(&mut self, parent: &Self) {
+        if !parent.trim.block_end || parent.last_solid.is_some_and(|last| self.rect.node < last) { return; }
+        if self.through { self.rect.y = parent.children_end; }
+        if self.collapses_bottom { self.trim.block_end = true; }
     }
 
     fn stack(&mut self, arena: &[Cell<Option<Self>>], tree: &Tree<'_>, root: bool, lines: &mut Lines<'_>) -> Result<()> {
         let i = self.rect.node as usize;
         let mut text = String::new();
         let mut has_blocks = false;
-        let mut cursor = self.top;
         let mut pending = Margin::default();
-        let mut adjoining_top = !root && self.top == 0.;
-        let mut empty = true;
         let mut j = i + 1;
         let end = tree.node(i)?.end();
         // Every step skips one complete child subtree. Verify its range
@@ -178,18 +204,7 @@ impl Block {
             let entry = arena.get(j).ok_or(Limit)?;
             if let Some(mut child) = entry.get() {
                 has_blocks = true;
-                pending = pending.join(child.before);
-                if adjoining_top {
-                    self.before = self.before.join(pending);
-                    pending = Margin::default();
-                }
-                child.rect.y = cursor + pending.size();
-                if !child.through {
-                    cursor = child.rect.y + child.rect.height;
-                    pending = child.after;
-                    adjoining_top = false;
-                    empty = false;
-                }
+                self.place_child(&mut child, &mut pending, root);
                 entry.set(Some(child));
             } else if let Data::Text(fragment) = &*node.data() {
                 lines.append(&mut text, fragment)?;
@@ -200,16 +215,26 @@ impl Block {
         if let Some(index) = self.paragraph {
             if has_blocks { return Err(Unsupported("mixed block and inline layout")); }
             if self.italic { return Err(Unsupported("italic text")); }
-            cursor += lines.paragraphs.as_slice().get(index).ok_or(Limit)?.height;
-            empty = false;
+            self.children_end += lines.paragraphs.as_slice().get(index).ok_or(Limit)?.height;
         }
+        self.finish_stack(pending, root)
+    }
+
+    fn finish_stack(&mut self, mut pending: Margin, root: bool) -> Result<()> {
+        let empty = self.last_solid.is_none() && self.paragraph.is_none();
+        if self.trim.block_end {
+            pending = Margin::default();
+        } else if empty && !root && self.top == 0. {
+            self.before = self.before.join(pending);
+            pending = Margin::default();
+        }
+        let mut cursor = self.children_end;
         let adjoining_bottom = !root && self.bottom == 0. && self.definite_height.is_none();
         if !adjoining_bottom { cursor += pending.size(); }
         let height = self.finish_height(cursor - self.top, adjoining_bottom.then_some(pending));
         self.through = !root && empty && self.top == 0. && self.bottom == 0. && height == 0.;
         if self.through {
-            self.before = self.before.join(self.after);
-            self.after = self.before;
+            self.after = self.before.join(self.after);
         }
         self.rect.height = bounded(self.top + height + self.bottom)?;
         Ok(())
@@ -220,6 +245,7 @@ impl Block {
         let natural = natural.max(0.);
         let height = self.height_limits.constrain(natural);
         if height == natural && let Some(margin) = adjoining {
+            self.collapses_bottom = true;
             self.after = self.after.join(margin);
         }
         height
@@ -336,7 +362,9 @@ fn rebuild(
                 block.before.size()
             } else {
                 let parent = tree.node(i)?.parent().ok_or(Limit)?;
-                arena.get(parent).ok_or(Limit)?.get().ok_or(Limit)?.rect.y
+                let parent = arena.get(parent).ok_or(Limit)?.get().ok_or(Limit)?;
+                block.apply_parent_trim(&parent);
+                parent.rect.y
             };
             block.rect.y = bounded(block.rect.y + offset)?;
             // Overflow to the left or above the viewport is clipped in LTR flow.
@@ -383,12 +411,96 @@ mod tests {
             max_width: None,
             max_height: None,
             margin: [Length::Px(0.); 4],
+            margin_trim: MarginTrim::default(),
             padding: [Length::Px(2.); 4],
             border: [1., 2., 3., 4.].map(|width| Border { width, color: Color::default() }),
             color: Color([0, 0, 0, 255]),
             background: Color::default(),
             border_box: true,
         }
+    }
+
+    #[test]
+    fn trim_discards_leading_empty_margins_but_keeps_the_sibling_gap() -> Result<()> {
+        let mut parent = flow(1, Length::Auto, [4., 7.])?;
+        parent.trim = MarginTrim { block_start: true, block_end: true };
+        let mut children = [
+            flow(2, Length::Auto, [10., 50.])?,
+            flow(3, Length::Px(5.), [30., 9.])?,
+            flow(4, Length::Px(6.), [-3., -40.])?,
+        ];
+        for child in &mut children { child.finish_stack(Margin::default(), false)?; }
+        stack_children(&mut parent, &mut children)?;
+        assert_eq!(children.map(|b| b.rect.y), [0., 0., 11.]);
+        assert_eq!(parent.rect.height, 17.);
+        assert_eq!((parent.before.size(), parent.after.size()), (4., 7.));
+        Ok(())
+    }
+
+    fn flow(node: usize, height: Length, [before, after]: [f64; 2]) -> Result<Block> {
+        let style = Style {
+            height,
+            border: [Border::default(); 4],
+            padding: [Length::Px(0.); 4],
+            margin: [before, 0., after, 0.].map(Length::Px),
+            ..bordered()
+        };
+        Block::new(node, style, 0., 100., None)
+    }
+
+    fn stack_children(parent: &mut Block, children: &mut [Block]) -> Result<()> {
+        let mut pending = Margin::default();
+        for child in &mut *children { parent.place_child(child, &mut pending, false); }
+        parent.finish_stack(pending, false)?;
+        for child in children { child.apply_parent_trim(parent); }
+        Ok(())
+    }
+
+    #[test]
+    fn empty_middle_child_uses_its_start_margin_before_collapsing_its_end() -> Result<()> {
+        let mut parent = flow(1, Length::Auto, [0., 0.])?;
+        parent.trim = MarginTrim { block_start: true, block_end: true };
+        let mut children = [
+            flow(2, Length::Px(10.), [0., 3.])?,
+            flow(3, Length::Auto, [10., 25.])?,
+            flow(4, Length::Px(5.), [0., 0.])?,
+        ];
+        for child in &mut children { child.finish_stack(Margin::default(), false)?; }
+        stack_children(&mut parent, &mut children)?;
+        assert_eq!(children.map(|b| b.rect.y), [0., 20., 35.]);
+        Ok(())
+    }
+
+    #[test]
+    fn end_trim_of_an_empty_subtree_does_not_discard_the_containers_margin() -> Result<()> {
+        let mut parent = flow(1, Length::Auto, [10., 4.])?;
+        parent.trim.block_end = true;
+        let mut children = [flow(2, Length::Auto, [40., -8.])?, flow(3, Length::Auto, [-12., 50.])?];
+        for child in &mut children { child.finish_stack(Margin::default(), false)?; }
+        stack_children(&mut parent, &mut children)?;
+        assert!(parent.through);
+        assert_eq!((parent.before.size(), parent.after.size()), (10., 10.));
+        assert_eq!(children.map(|b| b.rect.y), [0., 0.]);
+        Ok(())
+    }
+
+    #[test]
+    fn end_trim_repositions_nested_empty_children_only_across_adjoining_edges() -> Result<()> {
+        for (bottom, expected_height, expected_y) in [(0., 10., 10.), (1., 51., 50.)] {
+            let mut outer = flow(1, Length::Auto, [0., 0.])?;
+            outer.trim.block_end = true;
+            let mut wrapper = flow(2, Length::Auto, [0., 20.])?;
+            wrapper.bottom = bottom;
+            let mut nested = [flow(3, Length::Px(10.), [0., 30.])?, flow(4, Length::Auto, [40., 0.])?];
+            for child in &mut nested { child.finish_stack(Margin::default(), false)?; }
+            stack_children(&mut wrapper, &mut nested)?;
+            stack_children(&mut outer, std::slice::from_mut(&mut wrapper))?;
+            nested[1].apply_parent_trim(&wrapper);
+            assert_eq!(nested[1].rect.y, expected_y);
+            assert_eq!(outer.rect.height, expected_height);
+            assert_eq!(outer.after.size(), 0.);
+        }
+        Ok(())
     }
 
     #[test]
