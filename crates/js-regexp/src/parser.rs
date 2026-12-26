@@ -1,9 +1,14 @@
-//! Partial port of V8 src/regexp/regexp-parser.cc: no lookbehind, named groups, property escapes, modifiers or Annex B octal escapes.
+//! Partial port of V8 src/regexp/regexp-parser.cc: no lookbehind, property escapes or modifiers.
+//! Partial port of V8 src/strings/char-predicates-inl.h: one-byte identifier predicates.
 //! Partial port of V8 src/regexp/regexp-compiler-tonode.cc: emit ordered branches and counted loops directly.
+// Copyright 2011 the V8 project authors. All rights reserved.
 // Copyright 2016 the V8 project authors. All rights reserved.
 // Copyright 2019 the V8 project authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::{Error, Feature, Flags, Limit, Member, Op, Regex, SyntaxError};
 
@@ -11,6 +16,11 @@ struct Parser<'a, P> {
     units: &'a [u16],
     at: usize,
     regex: Regex,
+    total: usize,
+    has_names: bool,
+    declared: BTreeMap<String, usize>,
+    references: Vec<String>,
+    excluded: Vec<Range<usize>>,
     poll: P,
 }
 
@@ -27,23 +37,27 @@ struct Frame {
     first_capture: usize,
     branch: usize,
     exits: Vec<usize>,
+    excluded_depth: usize,
 }
 
 pub(super) fn compile<E>(
     units: &[u16], flags: Flags, depth: usize, poll: impl FnMut() -> Result<(), E>,
 ) -> Result<Regex, Error<E>> {
-    let regex = Regex { flags, code: Vec::new(), captures: 0, temporaries: 0 };
-    let mut parser = Parser { units, at: 0, regex, poll };
+    let regex = Regex { flags, code: Vec::new(), captures: 0, names: Vec::new(), temporaries: 0 };
+    let mut parser = Parser {
+        units, at: 0, regex, poll, total: 0, has_names: false,
+        declared: BTreeMap::new(), references: Vec::new(), excluded: Vec::new(),
+    };
+    parser.scan_captures()?;
     parser.disjunction(depth)?;
-    for chunk in parser.regex.code.chunks(256) {
+    for chunk in parser.regex.code.chunks_mut(256) {
         (parser.poll)().map_err(Error::Stop)?;
         for op in chunk {
-            if let Op::Backref(id) = *op && id > parser.regex.captures {
-                return Err(if parser.regex.flags.unicode {
-                    parser.syntax(SyntaxError::InvalidEscape)
-                } else {
-                    Error::Unsupported(Feature::LegacyDecimalEscape)
-                });
+            if let Op::NamedBackref(id) = op {
+                let name = &parser.references[*id];
+                *id = *parser.declared.get(name).ok_or(Error::Syntax {
+                    offset: parser.at, reason: SyntaxError::InvalidNamedCaptureReference,
+                })?;
             }
         }
     }
@@ -51,6 +65,30 @@ pub(super) fn compile<E>(
 }
 
 impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
+    fn scan_captures(&mut self) -> Result<(), Error<E>> {
+        let mut class = false;
+        while let Some(c) = self.peek() {
+            (self.poll)().map_err(Error::Stop)?;
+            self.at += 1;
+            match c {
+                '\\' => self.at += 1,
+                '[' => class = true,
+                ']' => class = false,
+                '(' if !class => {
+                    if !self.eat('?') {
+                        self.total += 1;
+                    } else if self.eat('<') && !matches!(self.peek(), Some('=' | '!')) {
+                        self.total += 1;
+                        self.has_names = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.at = 0;
+        Ok(())
+    }
+
     fn syntax(&self, reason: SyntaxError) -> Error<E> {
         Error::Syntax { offset: self.at, reason }
     }
@@ -89,19 +127,25 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
         let mut parents = Vec::new();
         let mut frame = Frame {
             group: Group::Root, atom: 0, first_capture: 1,
-            branch: self.emit(Op::Skip), exits: Vec::new(),
+            branch: self.emit(Op::Skip), exits: Vec::new(), excluded_depth: 0,
         };
         loop {
             (self.poll)().map_err(Error::Stop)?;
             match self.peek() {
                 Some('|') => {
                     self.at += 1;
+                    self.excluded.truncate(frame.excluded_depth);
+                    let first = frame.first_capture + usize::from(matches!(frame.group, Group::Capture(_)));
+                    if first <= self.regex.captures {
+                        self.excluded.push(first..self.regex.captures + 1);
+                    }
                     frame.exits.push(self.emit(Op::Skip));
                     let next = self.emit(Op::Skip);
                     self.regex.code[frame.branch] = Op::Split(next);
                     frame.branch = next;
                 }
                 None | Some(')') => {
+                    self.excluded.truncate(frame.excluded_depth);
                     let end = self.regex.code.len();
                     for exit in frame.exits {
                         (self.poll)().map_err(Error::Stop)?;
@@ -142,6 +186,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
                     parents.push(frame);
                     frame = Frame {
                         group, atom, first_capture, branch: self.emit(Op::Skip), exits: Vec::new(),
+                        excluded_depth: self.excluded.len(),
                     };
                 }
                 Some(c) => {
@@ -162,11 +207,45 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
         }
     }
 
+    fn capture_name(&mut self) -> Result<String, Error<E>> {
+        let mut name = String::new();
+        loop {
+            (self.poll)().map_err(Error::Stop)?;
+            let cp = if self.eat('\\') {
+                if !self.eat('u') {
+                    return Err(self.syntax(SyntaxError::InvalidCaptureGroupName));
+                }
+                self.unicode_escape(true)?
+            } else {
+                let (cp, next) = super::read(self.units, self.at, true)
+                    .ok_or_else(|| self.syntax(SyntaxError::InvalidCaptureGroupName))?;
+                self.at = next;
+                cp
+            };
+            let Some(c) = char::from_u32(cp) else {
+                return Err(self.syntax(SyntaxError::InvalidCaptureGroupName));
+            };
+            match c {
+                '>' if !name.is_empty() => return Ok(name),
+                '$' | '_' | 'A'..='Z' | 'a'..='z' | 'ª' | 'µ' | 'º' | 'À'..='Ö' | 'Ø'..='ö' | 'ø'..='ÿ' => {}
+                '0'..='9' | '·' | '\u{200c}' | '\u{200d}' if !name.is_empty() => {}
+                '\u{200c}' | '\u{200d}' => return Err(self.syntax(SyntaxError::InvalidCaptureGroupName)),
+                _ if cp > 255 => return Err(Error::Unsupported(Feature::UnicodeCaptureIdentifier)),
+                _ => return Err(self.syntax(SyntaxError::InvalidCaptureGroupName)),
+            }
+            name.push(c);
+        }
+    }
+
+    fn capture(&mut self) -> Group {
+        self.regex.captures += 1;
+        self.emit(Op::Save(2 * self.regex.captures));
+        Group::Capture(self.regex.captures)
+    }
+
     fn group(&mut self) -> Result<Group, Error<E>> {
         if !self.eat('?') {
-            self.regex.captures += 1;
-            self.emit(Op::Save(2 * self.regex.captures));
-            return Ok(Group::Capture(self.regex.captures));
+            return Ok(self.capture());
         }
         match self.peek() {
             Some(':') => {
@@ -179,11 +258,24 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             }
             Some('<') => {
                 self.at += 1;
-                Err(Error::Unsupported(if matches!(self.peek(), Some('=' | '!')) {
-                    Feature::Lookbehind
+                if matches!(self.peek(), Some('=' | '!')) {
+                    return Err(Error::Unsupported(Feature::Lookbehind));
+                }
+                let name = self.capture_name()?;
+                let next = self.regex.captures + 1;
+                if let Some(&slot) = self.declared.get(&name) {
+                    let indices = &mut self.regex.names[slot].1;
+                    let previous = indices[indices.len() - 1];
+                    let i = self.excluded.partition_point(|range| range.end <= previous);
+                    if !self.excluded.get(i).is_some_and(|range| range.contains(&previous)) {
+                        return Err(self.syntax(SyntaxError::DuplicateCaptureGroupName));
+                    }
+                    indices.push(next);
                 } else {
-                    Feature::NamedCapture
-                }))
+                    self.declared.insert(name.clone(), self.regex.names.len());
+                    self.regex.names.push((name, vec![next]));
+                }
+                Ok(self.capture())
             }
             Some('i' | 'm' | 's' | '-') => Err(Error::Unsupported(Feature::Modifiers)),
             _ => Err(self.syntax(SyntaxError::InvalidGroup)),
@@ -205,7 +297,27 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
                     self.at += 1;
                     Op::Boundary(c == 'b')
                 }
-                Some('1'..='9') => Op::Backref(self.decimal()?.unwrap_or(0)),
+                Some('k') if self.regex.flags.unicode || self.has_names => {
+                    self.at += 1;
+                    if !self.eat('<') {
+                        return Err(self.syntax(SyntaxError::InvalidNamedReference));
+                    }
+                    let name = self.capture_name()?;
+                    self.references.push(name);
+                    Op::NamedBackref(self.references.len() - 1)
+                }
+                Some('1'..='9') => {
+                    let saved = self.at;
+                    let id = self.decimal()?.expect("decimal digit");
+                    if id <= self.total {
+                        Op::Backref(id)
+                    } else if self.regex.flags.unicode {
+                        return Err(self.syntax(SyntaxError::InvalidEscape));
+                    } else {
+                        self.at = saved;
+                        Op::One(self.escape(false)?)
+                    }
+                }
                 _ => Op::One(self.escape(false)?),
             },
             _ => {
@@ -329,8 +441,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
         Some(value)
     }
 
-    fn unicode_escape(&mut self) -> Result<u32, Error<E>> {
-        let unicode = self.regex.flags.unicode;
+    fn unicode_escape(&mut self, unicode: bool) -> Result<u32, Error<E>> {
         if unicode && self.eat('{') {
             let start = self.at;
             let mut cp = 0;
@@ -377,8 +488,20 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             'f' => 12,
             'r' => 13,
             '0' if !matches!(self.peek(), Some('0'..='9')) => 0,
-            '0'..='9' if unicode => return Err(self.syntax(SyntaxError::InvalidDecimalEscape)),
-            '0'..='9' => return Err(Error::Unsupported(Feature::LegacyDecimalEscape)),
+            '0'..='7' if unicode => return Err(self.syntax(SyntaxError::InvalidDecimalEscape)),
+            '0'..='7' => {
+                let mut value = c as u32 - '0' as u32;
+                for _ in 0..2 {
+                    let Some(d) = self.peek().and_then(|ch| ch.to_digit(8)) else { break };
+                    if value >= 32 {
+                        break;
+                    }
+                    value = value * 8 + d;
+                    self.at += 1;
+                }
+                value
+            }
+            'k' if self.has_names => return Err(self.syntax(SyntaxError::InvalidEscape)),
             'p' | 'P' if unicode => return Err(Error::Unsupported(Feature::UnicodePropertyEscape)),
             'c' => match self.peek() {
                 Some(letter) if letter.is_ascii_alphabetic()
@@ -398,7 +521,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
                 None if unicode => return Err(self.syntax(SyntaxError::InvalidEscape)),
                 None => 'x' as u32,
             },
-            'u' => self.unicode_escape()?,
+            'u' => self.unicode_escape(unicode)?,
             '-' if class => '-' as u32,
             _ if unicode && !r"^$\.*+?()[]{}|/".contains(c) => return Err(self.syntax(SyntaxError::InvalidEscape)),
             _ => self.units[self.at - 1] as u32,

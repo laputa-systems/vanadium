@@ -146,9 +146,9 @@ impl Heap {
             pending: Vec::new(),
             weak: Vec::new(),
         };
-        if scan { stack::scan(self.0.stack, |word| tracer.candidate(word)); }
-        for (&address, record) in &arena.records {
-            if record.kept.get() || Rc::strong_count(record) > 1 { tracer.mark(address); }
+        if scan { stack::scan(self.0.stack, || tracer.candidates()); }
+        for record in arena.records.values() {
+            if record.kept.get() || Rc::strong_count(record) > 1 { tracer.enqueue(record); }
         }
         extra.trace(&mut tracer);
         self.embedder().trace(&mut tracer);
@@ -173,27 +173,39 @@ fn layout_of<T>() -> Layout {
 
 pub struct Tracer<'a> {
     records: &'a BTreeMap<usize, Rc<Allocation>>,
-    pending: Vec<usize>,
+    pending: Vec<&'a Allocation>,
     weak: Vec<&'a WeakSlot>,
 }
 
-impl Tracer<'_> {
+impl<'a> Tracer<'a> {
     pub(crate) fn mark(&mut self, address: usize) {
-        if let Some(record) = self.records.get(&address)
-            && !record.marked.replace(true)
-        {
-            self.pending.push(address);
-        }
+        if let Some(record) = self.records.get(&address) { self.enqueue(record); }
     }
 
-    fn candidate(&mut self, word: usize) {
-        let address = word & ADDRESS as usize;
-        if self.records.contains_key(&address) { self.mark(address); }
-        if let Some((&start, record)) = self.records.range(..address).next_back()
-            && address - start <= record.layout.size()
-        {
-            self.mark(start);
-        }
+    fn enqueue(&mut self, record: &'a Allocation) {
+        if !record.marked.replace(true) { self.pending.push(record); }
+    }
+
+    fn candidates(&mut self) -> Option<impl FnMut(usize) + '_> {
+        let (&low, _) = self.records.first_key_value()?;
+        let (&last, record) = self.records.last_key_value()?;
+        let high = last + record.layout.size();
+        Some(move |word| {
+            let address = word & ADDRESS as usize;
+            if address < low || address > high { return; }
+            let mut before = self.records.range(..=address).rev();
+            if let Some((&start, record)) = before.next()
+                && address - start <= record.layout.size()
+            {
+                self.enqueue(record);
+                if start == address
+                    && let Some((&previous, neighbor)) = before.next()
+                    && address - previous == neighbor.layout.size()
+                {
+                    self.enqueue(neighbor);
+                }
+            }
+        })
     }
 
     fn live(&self, key: Value) -> bool {
@@ -202,8 +214,7 @@ impl Tracer<'_> {
 
     fn finish(mut self) {
         loop {
-            while let Some(address) = self.pending.pop() {
-                let record = &self.records[&address];
+            while let Some(record) = self.pending.pop() {
                 if (record.matches)(TypeId::of::<WeakSlot>()) {
                     // SAFETY: type checked above; records are immutable until sweep.
                     self.weak.push(unsafe { record.pointer.cast::<WeakSlot>().as_ref() });
@@ -259,5 +270,42 @@ impl Registers {
         if index >= self.top() { return false; }
         self.slots[index].set(value);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_candidates_match_closed_cell_intervals() {
+        let heap = Heap::new(1024, false);
+        let cells = [0u64, 1, 2, 3].map(|value| heap.alloc(value));
+        let start = cells[0].address;
+        let width = size_of::<u64>();
+        for (index, cell) in cells.iter().enumerate() {
+            assert_eq!(cell.address, start + index * width);
+        }
+        heap.collect_with(&[cells[0], cells[1], cells[3]], false);
+        let arena = heap.0.arena.borrow();
+        let mut tracer = Tracer {
+            records: &arena.records,
+            pending: Vec::new(),
+            weak: Vec::new(),
+        };
+        assert_eq!(tracer.records.len(), 3);
+        let mut visit = tracer.candidates().unwrap();
+        for address in start - 1..=start + cells.len() * width + 1 {
+            for tag in [0, 0x7ffa_0000_0000_0000] {
+                visit(address | tag);
+                for (&base, record) in &arena.records {
+                    assert_eq!(
+                        record.marked.replace(false),
+                        (base..=base + width).contains(&address),
+                        "candidate {address:#x} with tag {tag:#x}, cell {base:#x}"
+                    );
+                }
+            }
+        }
     }
 }

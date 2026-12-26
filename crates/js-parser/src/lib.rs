@@ -1,4 +1,4 @@
-//! Partial port of V8 src/ast/ast.h: eager parser without private names or module records
+//! Partial port of V8 src/ast/ast.h: eager parser without module records
 //! Partial port of V8 src/ast/scopes.h: declaration scopes without slot allocation
 //!
 //! Parse UTF-16 source into an arena of syntax nodes and declaration scopes.
@@ -119,7 +119,10 @@ impl Node {
 #[derive(Debug)]
 pub struct Function {
     pub name: Option<String>,
+    /// Identifier parameters in source order, excluding pattern positions.
     pub params: Vec<String>,
+    /// Binding patterns indexed by original parameter position.
+    pub patterns: Vec<(usize, Id)>,
     /// Default initializer expressions indexed by parameter position.
     pub defaults: Vec<(usize, Id)>,
     /// The last parameter receives the remaining arguments.
@@ -135,7 +138,7 @@ pub struct Function {
 
 impl Function {
     pub fn has_simple_parameters(&self) -> bool {
-        !self.rest && self.defaults.is_empty()
+        !self.rest && self.defaults.is_empty() && self.patterns.is_empty()
     }
 }
 
@@ -145,6 +148,20 @@ pub struct ClassMethod {
     pub computed: bool,
     pub is_static: bool,
     pub function: Id,
+}
+
+#[derive(Debug)]
+pub struct ClassField {
+    pub key: Id,
+    pub computed: bool,
+    pub is_static: bool,
+    pub value: Option<Id>,
+}
+
+#[derive(Debug)]
+pub enum ObjectProperty {
+    Pair(Id, Id),
+    Spread(Id),
 }
 
 #[derive(Debug)]
@@ -177,16 +194,27 @@ pub enum Kind {
     ArrayPattern { elements: Vec<Option<Id>>, rest: Option<Id> },
     BindingDefault { target: Id, value: Id },
     Function(Function),
-    Class { name: Option<String>, extends: Option<Id>, methods: Vec<ClassMethod>, declaration: bool },
+    Class { name: Option<String>, extends: Option<Id>, methods: Vec<ClassMethod>, fields: Vec<ClassField>, declaration: bool },
     Super,
+    PrivateName(String),
+    NewTarget,
+    ImportMeta,
+    ImportCall(Vec<Id>),
     Return(Option<Id>),
     Throw(Id),
     Try { body: Id, catch: Option<(Option<String>, Id)>, finally: Option<Id> },
     If { test: Id, then: Id, otherwise: Option<Id> },
+    Label(String, Id),
+    BreakLabel(String),
+    ContinueLabel(String),
+    CatchPattern(Id, Id),
+    With(Id, Id),
+    Debugger,
     Switch(Id, Vec<Case>),
     For { init: Option<Id>, test: Option<Id>, update: Option<Id>, body: Id },
     ForIn { init: Id, value: Id, body: Id },
     ForOf { init: Id, value: Id, body: Id },
+    ForAwaitOf { init: Id, value: Id, body: Id },
     While(Id, Id),
     DoWhile(Id, Id),
     Break,
@@ -204,6 +232,10 @@ pub enum Kind {
     Array(Vec<Option<Id>>),
     Spread(Id),
     Object(Vec<(Id, Id)>),
+    ObjectWithSpread(Vec<ObjectProperty>),
+    OptionalMember(Id, Id),
+    OptionalCall(Id, Vec<Id>),
+    Chain(Id),
     Unary(Op, Id),
     Update { op: Op, target: Id, prefix: bool },
     Binary(Op, Id, Id),
