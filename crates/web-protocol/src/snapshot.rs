@@ -3,16 +3,18 @@
 //! count and ordered name/value pairs. Names have u8 byte lengths. Attribute
 //! values, text and comment data have u32 byte lengths. All strings are UTF-8.
 
-use crate::{Error, MAX_DOM, wire::Reader};
+use crate::wire::Reader;
+use crate::{Error, MAX_DOM};
 
 /// Maximum number of nodes in one document, including the document itself.
 pub const MAX_NODES: usize = 8192;
 const MAX_NAME: usize = 128;
 const MAX_ATTRIBUTES: usize = 64;
 const MAGIC: [u8; 3] = *b"VS\x01";
+const HEADER: usize = MAGIC.len() + 4;
 const RECORD: usize = 4 + 1;
 // Header, document and element with a one-byte name and no attributes.
-pub(super) const MIN_BYTES: u32 = (MAGIC.len() + 4 + 2 * RECORD + 3) as u32;
+pub(super) const MIN_BYTES: u32 = (HEADER + 2 * RECORD + 3) as u32;
 
 const DOCUMENT: u8 = 1;
 const DOCTYPE: u8 = 2;
@@ -49,20 +51,57 @@ fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn count_value(size: &mut usize, value: &str) -> Result<(), Error> {
-    if value.len() > MAX_DOM { return Err(Error::AttachmentTooLarge); }
-    *size += 4 + value.len();
-    if *size > MAX_DOM { return Err(Error::AttachmentTooLarge); }
-    Ok(())
+impl Node {
+    /// Encoded bytes for the snapshot header and all parent and kind fields.
+    /// The count includes the document. Add the payload of every element, text
+    /// and comment node, even when its data is empty.
+    ///
+    /// # Errors
+    /// Rejects counts outside the range from two through [MAX_NODES].
+    pub fn snapshot_overhead(count: usize) -> Result<usize, Error> {
+        if !(2..=MAX_NODES).contains(&count) { return Err(Error::InvalidSnapshot); }
+        Ok(HEADER + count * RECORD)
+    }
+}
+
+impl NodeKind {
+    /// Encoded bytes for a text or comment payload, including its length field.
+    ///
+    /// # Errors
+    /// Returns [Error::AttachmentTooLarge] if the payload alone exceeds [MAX_DOM].
+    pub fn text_payload_len(text: &str) -> Result<usize, Error> {
+        if text.len() > MAX_DOM - 4 { return Err(Error::AttachmentTooLarge); }
+        Ok(4 + text.len())
+    }
+
+    /// Encoded bytes for the tag, attribute count, names, values and all length
+    /// fields. The inputs are borrowed so callers can check limits before copying.
+    ///
+    /// # Errors
+    /// Rejects invalid names, duplicate or excessive attributes and oversized payloads.
+    pub fn element_payload_len(tag: &str, attributes: &[(String, String)]) -> Result<usize, Error> {
+        check_name(tag)?;
+        if attributes.len() > MAX_ATTRIBUTES { return Err(Error::InvalidSnapshot); }
+        let mut size = 2 + tag.len();
+        for (i, (name, value)) in attributes.iter().enumerate() {
+            check_name(name)?;
+            if attributes[..i].iter().any(|(key, _)| key == name) {
+                return Err(Error::InvalidSnapshot);
+            }
+            size += 1 + name.len() + Self::text_payload_len(value)?;
+            if size > MAX_DOM { return Err(Error::AttachmentTooLarge); }
+        }
+        Ok(size)
+    }
 }
 
 // The stack contains only containers on the current branch. Once popped,
 // a node cannot become the parent of any later record.
 fn validated_size(nodes: &[Node]) -> Result<usize, Error> {
-    if nodes.len() > MAX_NODES || !matches!(nodes.first(), Some(Node { parent: 0, kind: NodeKind::Document })) {
+    let mut size = Node::snapshot_overhead(nodes.len())?;
+    if !matches!(nodes.first(), Some(Node { parent: 0, kind: NodeKind::Document })) {
         return Err(Error::InvalidSnapshot);
     }
-    let mut size = MAGIC.len() + 4 + nodes.len() * RECORD;
     let mut ancestors = vec![0];
     let mut doctype = false;
     let mut root = false;
@@ -82,20 +121,10 @@ fn validated_size(nodes: &[Node]) -> Result<usize, Error> {
                     root = true;
                 }
                 ancestors.push(index as u32);
-                check_name(tag)?;
-                if attributes.len() > MAX_ATTRIBUTES { return Err(Error::InvalidSnapshot); }
-                size += 2 + tag.len();
-                for (i, (name, value)) in attributes.iter().enumerate() {
-                    check_name(name)?;
-                    if attributes[..i].iter().any(|(key, _)| key == name) {
-                        return Err(Error::InvalidSnapshot);
-                    }
-                    size += 1 + name.len();
-                    count_value(&mut size, value)?;
-                }
+                size += NodeKind::element_payload_len(tag, attributes)?;
             }
             NodeKind::Text(_) if *parent == 0 => return Err(Error::InvalidSnapshot),
-            NodeKind::Text(data) | NodeKind::Comment(data) => count_value(&mut size, data)?,
+            NodeKind::Text(data) | NodeKind::Comment(data) => size += NodeKind::text_payload_len(data)?,
         }
         if size > MAX_DOM { return Err(Error::AttachmentTooLarge); }
     }
@@ -179,8 +208,7 @@ pub fn decode_snapshot(bytes: &[u8]) -> Result<Vec<Node>, Error> {
     let mut reader = Reader(bytes);
     if reader.read()? != MAGIC { return Err(Error::InvalidHeader); }
     let count = reader.number()? as usize;
-    if !(2..=MAX_NODES).contains(&count) { return Err(Error::InvalidSnapshot); }
-    if reader.0.len() < count * RECORD { return Err(Error::Truncated); }
+    if bytes.len() < Node::snapshot_overhead(count)? { return Err(Error::Truncated); }
     let mut nodes = Vec::with_capacity(count);
     for _ in 0..count {
         let parent = reader.number()?;

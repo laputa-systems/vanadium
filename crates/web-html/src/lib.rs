@@ -351,6 +351,8 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
 #[derive(Default)]
 struct Output(String);
 
+enum TextMode { Raw, Text, Attribute }
+
 impl Output {
     fn write(&mut self, text: &str) -> Result<()> {
         if text.len() > (8 << 20) - self.0.len() { return Err(Limit); }
@@ -359,15 +361,23 @@ impl Output {
         Ok(())
     }
 
-    fn escape<E: From<web_dom::Error>>(&mut self, text: &str, attr: bool,
+    fn text<E: From<web_dom::Error>>(&mut self, mut text: &str, mode: TextMode,
         poll: &mut impl FnMut() -> std::result::Result<(), E>) -> std::result::Result<(), E> {
-        let mut start = 0;
-        let mut next = 4096;
-        for (i, c) in text.char_indices() {
-            if i >= next {
-                poll()?;
-                next = i + 4096;
+        while !text.is_empty() {
+            let (chunk, rest) = text.split_at(text.floor_char_boundary(4096));
+            match mode {
+                TextMode::Raw => self.write(chunk)?,
+                TextMode::Text | TextMode::Attribute => self.escape(chunk, matches!(mode, TextMode::Attribute))?,
             }
+            text = rest;
+            if !text.is_empty() { poll()?; }
+        }
+        Ok(())
+    }
+
+    fn escape(&mut self, text: &str, attr: bool) -> Result<()> {
+        let mut start = 0;
+        for (i, c) in text.char_indices() {
             let replacement = match c {
                 '&' => "&amp;",
                 '\u{a0}' => "&nbsp;",
@@ -380,8 +390,7 @@ impl Output {
             self.write(replacement)?;
             start = i + c.len_utf8();
         }
-        self.write(&text[start..])?;
-        Ok(())
+        self.write(&text[start..])
     }
 }
 
@@ -420,14 +429,14 @@ pub fn outer_html<E: From<web_dom::Error>>(tree: &Tree<'_>, number: usize,
             Data::Doctype => out.write("<!DOCTYPE html>")?,
             Data::Comment(text) => {
                 out.write("<!--")?;
-                out.write(text)?;
+                out.text(text, TextMode::Raw, &mut poll)?;
                 out.write("-->")?;
             }
             Data::Text(text) => {
                 if matches!(&*tree.node(open)?.data(), Data::Element(e) if raw_text(&e.tag)) {
-                    out.write(text)?;
+                    out.text(text, TextMode::Raw, &mut poll)?;
                 } else {
-                    out.escape(text, false, &mut poll)?;
+                    out.text(text, TextMode::Text, &mut poll)?;
                 }
             }
             Data::Element(element) => {
@@ -437,7 +446,7 @@ pub fn outer_html<E: From<web_dom::Error>>(tree: &Tree<'_>, number: usize,
                     out.write(" ")?;
                     out.write(name)?;
                     out.write("=\"")?;
-                    out.escape(value, true, &mut poll)?;
+                    out.text(value, TextMode::Attribute, &mut poll)?;
                     out.write("\"")?;
                 }
                 out.write(">")?;
@@ -548,6 +557,29 @@ fn subtree_cancellation_can_interrupt_a_single_long_text_node() {
     assert_eq!(polls, 4);
     assert_eq!(outer_html(&tree, 5, || Ok::<_, web_dom::Error>(())).unwrap(), "&amp;".repeat(20_000));
     assert_eq!(outer_html(&tree, tree.count(), || Ok(())), Err(Limit));
+}
+
+#[test]
+fn raw_runs_poll_inside_comments_and_raw_text_elements() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let text = format!("{}😀{}", "x".repeat(4095), "🐚<&>".repeat(2000));
+    for (html, number, expected) in [
+        (format!("<!--{text}-->"), 1, format!("<!--{text}-->")),
+        (format!("<style>{text}</style>"), 4, text.clone()),
+        (format!("<script>{text}</script>"), 4, text.clone()),
+        (format!("<iframe>{text}</iframe>"), 5, text.clone()),
+    ] {
+        let tree = parse_with_scripts(&cx, html.as_bytes(), |_, _| Ok::<_, web_dom::Error>(())).unwrap();
+        let mut polls = 0;
+        let result = outer_html(&tree, number, || {
+            polls += 1;
+            if polls == 4 { return Err(Unsupported("cancelled")); }
+            Ok(())
+        });
+        assert_eq!(result, Err(Unsupported("cancelled")));
+        assert_eq!(polls, 4);
+        assert_eq!(outer_html(&tree, number, || Ok::<_, web_dom::Error>(())).unwrap(), expected);
+    }
 }
 
 #[test]

@@ -12,8 +12,7 @@ struct Entry {
     node: Lease<Node>,
 }
 
-fn copy_text(text: &str, remaining: &mut usize) -> Result<String, Error> {
-    *remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
+fn copy_text(text: &str) -> Result<String, Error> {
     let mut copy = String::new();
     copy.try_reserve_exact(text.len()).map_err(|_| Error::Limit)?;
     copy.push_str(text);
@@ -57,25 +56,40 @@ impl Page<'_> {
     ///
     /// # Errors
     /// Returns [Error::Interrupted] on cancellation or [Error::Limit] on a
-    /// broken tree or exhausted node or string budget.
+    /// broken tree or if the complete wire snapshot exceeds [MAX_DOM] bytes.
     pub fn snapshot(&self) -> Result<Buf<web_protocol::Node>, Error> {
         poll(self.cx)?;
+        let mut remaining = MAX_DOM;
+        let mut charge = |size: Result<usize, web_protocol::Error>| -> Result<(), Error> {
+            remaining = remaining.checked_sub(size.map_err(|_| Error::Limit)?).ok_or(Error::Limit)?;
+            Ok(())
+        };
+        charge(web_protocol::Node::snapshot_overhead(self.loaded.tree.count()))?;
         let mut nodes = Buf::new();
         nodes.push(web_protocol::Node { parent: 0, kind: NodeKind::Document });
-        let mut remaining = MAX_DOM;
         for entry in self.descendants(0)? {
             let Entry { parent, node, .. } = entry?;
             let kind = match &*node.data() {
                 Data::Document => return Err(Error::Limit),
                 Data::Doctype => NodeKind::Doctype,
-                Data::Comment(text) => NodeKind::Comment(copy_text(text, &mut remaining)?),
-                Data::Text(text) => NodeKind::Text(copy_text(text, &mut remaining)?),
-                Data::Element(element) => NodeKind::Element {
-                    tag: copy_text(&element.tag, &mut remaining)?,
-                    attributes: element.attributes.as_slice().iter().map(|(name, value)| {
-                        Ok((copy_text(name, &mut remaining)?, copy_text(value, &mut remaining)?))
-                    }).collect::<Result<_, Error>>()?,
-                },
+                Data::Comment(text) => {
+                    charge(NodeKind::text_payload_len(text))?;
+                    NodeKind::Comment(copy_text(text)?)
+                }
+                Data::Text(text) => {
+                    charge(NodeKind::text_payload_len(text))?;
+                    NodeKind::Text(copy_text(text)?)
+                }
+                Data::Element(element) => {
+                    let attributes = element.attributes.as_slice();
+                    charge(NodeKind::element_payload_len(&element.tag, attributes))?;
+                    NodeKind::Element {
+                        tag: copy_text(&element.tag)?,
+                        attributes: attributes.iter().map(|(name, value)| {
+                            Ok((copy_text(name)?, copy_text(value)?))
+                        }).collect::<Result<_, Error>>()?,
+                    }
+                }
             };
             nodes.push(web_protocol::Node { parent: parent as u32, kind });
         }
@@ -119,4 +133,31 @@ impl Page<'_> {
         if node as usize >= self.loaded.tree.count() { return Err(Error::Failed("invalid node number")); }
         web_html::outer_html(&self.loaded.tree, node as usize, || poll(self.cx))
     }
+}
+
+#[test]
+fn live_copy_matches_the_wire_boundary_including_every_record_kind() {
+    use super::{Loaded, Scripts};
+    use web_protocol::encode_snapshot;
+
+    let cx = js_engine::Context::new(16 << 20, false).unwrap();
+    let snapshot = |padding: usize| -> Result<_, Error> {
+        let mut tree = web_dom::Tree::new(&cx)?;
+        tree.append(Data::Doctype)?;
+        tree.append(Data::Comment("note".into()))?;
+        let mut attributes = Buf::new();
+        attributes.push(("id".into(), "α".into()));
+        attributes.push(("data-empty".into(), String::new()));
+        tree.append(Data::Element(web_dom::Element { tag: "html".into(), attributes }))?;
+        tree.append(Data::Text("z".repeat(padding)))?;
+        tree.close()?;
+        tree.close()?;
+        let scripts = Scripts::new(&cx, &tree)?;
+        let loaded = Loaded { tree, styles: web_css::Styles::default() };
+        Page { cx: &cx, loaded, scripts }.snapshot()
+    };
+    let fixed = encode_snapshot(snapshot(0).unwrap().as_slice()).unwrap().len();
+    let exact = snapshot(MAX_DOM - fixed).unwrap();
+    assert_eq!(encode_snapshot(exact.as_slice()).unwrap().len(), MAX_DOM);
+    assert_eq!(snapshot(MAX_DOM - fixed + 1).unwrap_err(), Error::Limit);
 }
