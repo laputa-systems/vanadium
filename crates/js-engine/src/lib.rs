@@ -32,7 +32,9 @@ fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 /// Returns the first abrupt completion during setup.
 pub fn initialize(cx: &Context) -> JsResult<()> {
     builtins::initialize(cx)?;
-    cx.set_hooks(js_interpreter::hooks());
+    cx.set_hooks(js_interpreter::hooks(|cx, args| {
+        js_interpreter::compile_function(cx, args, |source| parse(cx, source, Goal::Script))
+    }));
     for (name, value) in [("undefined", Value::undefined()), ("NaN", Value::number(f64::NAN)), ("Infinity", Value::number(f64::INFINITY))] {
         cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, Attributes::CONSTANT))?;
     }

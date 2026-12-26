@@ -106,3 +106,29 @@ fn report(cx: &Context, phase: &str, error: Throw) -> ExitCode {
     eprintln!("vsh: uncaught {phase} {name}: {}", message.escape_debug());
     ExitCode::FAILURE
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dynamic_functions_use_global_scope_and_respect_source_boundaries() {
+        std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+            let cx = Context::new(8 << 20, false).unwrap();
+            host::initialize(&cx).unwrap();
+            for source in [
+                "let x = 1; function f(x) { return Function('return x')() } f(2) === 1",
+                "try { Function('a) {} function other(', '') } catch (e) { e instanceof SyntaxError }",
+                "try { Function('} function other() {') } catch (e) { e instanceof SyntaxError }",
+                "function defaults(x, y = x, ...rest) { return y + rest[0] } \
+                 defaults(2, undefined, 5) === 7 && defaults.length === 1",
+                "try { (function(a=b,b=3) {})() } catch (e) { e instanceof ReferenceError }",
+                "var sparse = [1,,3].slice(-2); !(0 in sparse) && sparse[1] === 3",
+            ] {
+                let units: Vec<_> = source.encode_utf16().collect();
+                let result = js_engine::evaluate(&cx, &units, Goal::Script).unwrap();
+                assert_eq!(result.as_bool(), Some(true), "{source}");
+            }
+        }).unwrap().join().unwrap();
+    }
+}

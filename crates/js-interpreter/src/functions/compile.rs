@@ -6,6 +6,31 @@ use super::*;
 pub(crate) enum Opcode { Parameters, NewTarget, Tagged, Spread }
 
 impl Compiler<'_> {
+    pub(super) fn parameters(&mut self, f: &js_parser::Function) -> JsResult<()> {
+        self.code.rest = f.rest;
+        let length = f.params.len().saturating_sub(usize::from(f.rest));
+        self.code.formal_length = f.defaults.first().map_or(length, |(index, _)| *index) as u32;
+        if f.defaults.is_empty() { return Ok(()); }
+        self.code.parameter_defaults = true;
+        let start = self.reserve(f.params.len())?;
+        let mut defaults = f.defaults.iter().peekable();
+        for (i, name) in f.params.iter().enumerate() {
+            self.cx.poll()?;
+            let slot = self.pool(self.cx.string(name)?)?;
+            self.emit(Restore(start + i));
+            if let Some(&(_, expr)) = defaults.next_if(|(index, _)| *index == i) {
+                let site = self.position();
+                self.emit(BranchNotUndefined(0));
+                self.visit(expr)?;
+                self.infer(expr, slot);
+                self.bind(site)?;
+            }
+            self.emit(Initialize(slot, true));
+        }
+        self.next = start;
+        Ok(())
+    }
+
     pub(super) fn call(&mut self, id: Id, target: Id, args: &[Id]) -> JsResult<()> {
         let construct = matches!(self.program.node(id).kind, Kind::New(..));
         let mut spread = false;

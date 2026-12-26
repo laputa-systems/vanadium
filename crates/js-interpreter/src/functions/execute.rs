@@ -18,7 +18,7 @@ pub(super) fn closure(cx: &Context, compiled: Value, environment: Gc<Environment
     }
     let constructible = !code.arrow && !code.method;
     function.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(constructible);
-    cx.name_function(function, &code.name, body.parameters.get().len() as u32)?;
+    cx.name_function(function, &code.name, code.formal_length)?;
     if constructible {
         let prototype = cx.object()?;
         cx.define_property(prototype, cx.key("constructor")?, Descriptor::data(function, Attributes::METHOD))?;
@@ -45,10 +45,20 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
     else { cx.to_object(this)? };
     let bindings = cx.object_with_prototype(Value::null())?;
     let params = body.parameters.get();
+    let mut rest = Value::undefined();
+    if code.rest {
+        rest = cx.array()?;
+        for (j, i) in (params.len().saturating_sub(1)..args.len()).enumerate() {
+            cx.poll()?;
+            let key = cx.key(&j.to_string())?;
+            cx.define(rest, key, args.get(i).expect("argument list remains live during parameter binding"))?;
+        }
+    }
+    let argument = |i| if code.rest && i + 1 == params.len() { rest } else { args.get(i).unwrap_or(Value::undefined()) };
     for i in 0..params.len() {
         cx.poll()?;
         let key = cx.to_property_key(params.get(i).ok_or(Limit)?)?;
-        cx.define(bindings, key, args.get(i).unwrap_or(Value::undefined()))?;
+        cx.define(bindings, key, if code.parameter_defaults { Value::hole() } else { argument(i) })?;
     }
     if code.arguments && !code.arrow && !cx.has(bindings, cx.key("arguments")?)? {
         let arguments = cx.object()?;
@@ -57,15 +67,23 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
             cx.poll()?;
             cx.define(arguments, Key::index(i as u32).ok_or(Limit)?, args.get(i).ok_or(Limit)?)?;
         }
-        if !code.strict {
+        if !code.strict && !code.rest && !code.parameter_defaults {
             cx.define_property(arguments, cx.key("callee")?, Descriptor::data(callee, Attributes::METHOD))?;
         }
         cx.define(bindings, cx.key("arguments")?, arguments)?;
     }
     let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver, bindings, false))?;
-    let base = cx.heap().registers().push_frame(code.registers.max(1))
+    let stack = cx.heap().registers();
+    let frame = cx.heap().try_alloc(Frame::new(captures.code.get(), environment, parent, stack.top(), 0, callee, constructing))?;
+    let base = stack.push_frame(code.registers.max(1))
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
-    Ok(cx.heap().try_alloc(Frame::new(captures.code.get(), environment, parent, base, 0, callee, constructing))?)
+    if code.parameter_defaults {
+        for i in 0..params.len() {
+            cx.poll()?;
+            stack.set(base + i, argument(i));
+        }
+    }
+    Ok(frame)
 }
 
 pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
@@ -81,8 +99,50 @@ pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     result
 }
 
-pub(super) fn compile_function(cx: &Context, _: Args<'_>) -> JsResult<Value> {
-    Err(cx.unsupported("Function"))
+/// Compile a dynamic function in the current realm's global environment.
+///
+/// # Errors
+/// Returns conversion errors, syntax errors and uncatchable stops unchanged.
+pub fn compile_function(
+    cx: &Context, args: Args<'_>, parse: impl Fn(&[u16]) -> JsResult<js_parser::Program>,
+) -> JsResult<Value> {
+    if !cx.heap().has_stack_space(8 << 20) { return Err(cx.range_error("Maximum call stack size exceeded")); }
+    let count = args.count().saturating_sub(1);
+    let mut head = cx.string("function anonymous(")?;
+    for i in 0..count {
+        cx.poll()?;
+        if i != 0 { head = cx.concat(head, cx.string(",")?)?; }
+        head = cx.concat(head, cx.to_string(args.get(i))?)?;
+    }
+    let body = if args.count() == 0 { cx.string("")? } else { cx.to_string(args.get(count))? };
+    head = cx.concat(head, cx.string("\n) {\n")?)?;
+    let end = cx.string("\n}")?;
+    let one_function = |source, parameters_only| {
+        cx.with_str(source, |units| {
+            let program = parse(units)?;
+            if let [id] = program.body.as_slice()
+                && let js_parser::Kind::Function(f) = &program.node(*id).kind
+                && program.node(*id).end == units.len() && (!parameters_only || f.body.is_empty()) {
+                return Ok(program);
+            }
+            Err(cx.syntax_error("Unexpected token"))
+        })?
+    };
+    if count != 0 { one_function(cx.concat(head, end)?, true)?; }
+    let source = cx.concat(cx.concat(head, body)?, end)?;
+    let program = one_function(source, false)?;
+    let id = *program.body.first().expect("validated a single function declaration");
+    let js_parser::Kind::Function(f) = &program.node(id).kind else {
+        unreachable!("validated a function declaration")
+    };
+    if !f.patterns.is_empty() { return Err(cx.unsupported("non-simple parameters")); }
+    let compiled = crate::compile::generate(cx, &program, source, Some((id, f)))?;
+    let result = closure(cx, compiled.into(), global_environment(cx)?)?;
+    if !args.new_target().same_bits(Value::undefined()) && !args.new_target().same_bits(args.callee()) {
+        let proto = cx.get(args.new_target(), cx.key("prototype")?)?;
+        if proto.downcast::<Object>().is_some() { cx.set_prototype(result, proto)?; }
+    }
+    Ok(result)
 }
 
 pub(super) fn execute(

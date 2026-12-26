@@ -3,7 +3,7 @@
 mod compile;
 mod execute;
 #[doc(inline)]
-pub use execute::{evaluate_module, hooks};
+pub use execute::{compile_function, evaluate_module, hooks};
 
 use std::cell::Cell;
 use js_parser::Op;
@@ -33,6 +33,7 @@ enum Instruction {
     Numeric,
     InvalidTarget,
     BranchDefined(usize),
+    BranchNotUndefined(usize),
     Jump(usize),
     Branch(bool, usize),
     SaveEnvironment(usize),
@@ -94,6 +95,9 @@ struct Code {
     arrow: bool,
     method: bool,
     arguments: bool,
+    formal_length: u32,
+    rest: bool,
+    parameter_defaults: bool,
     named_expression: bool,
     block_functions: Buf<usize>,
 }

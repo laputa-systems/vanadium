@@ -30,10 +30,11 @@ pub(super) fn compile(cx: &Context, program: &Program, source: Value) -> JsResul
     generate(cx, program, source, None)
 }
 
-fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id, &js_parser::Function)>) -> JsResult<Gc<Bytecode>> {
+pub(super) fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id, &js_parser::Function)>) -> JsResult<Gc<Bytecode>> {
     let mut code = Code {
         instructions: Buf::new(), handlers: Buf::new(), registers: 0, name: String::new(), strict: program.strict,
         start: 0, end: 0, arrow: false, method: false, arguments: false,
+        formal_length: 0, rest: false, parameter_defaults: false,
         named_expression: false, block_functions: Buf::new(),
     };
     let parameters = cx.list();
@@ -53,6 +54,7 @@ fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id
     } else { &program.body };
     let scope = function.map_or(0, |(_, f)| f.scope);
     let mut compiler = Compiler { cx, program, code, source, scope, constants: cx.list(), next: 0, exit: None, resume: None, chain: None, return_target: None };
+    if let Some((_, f)) = function { compiler.parameters(f)?; }
     compiler.bindings(scope, true)?;
     compiler.body(body)?;
     if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
@@ -91,6 +93,7 @@ impl Compiler<'_> {
         let instruction = self.code.instructions.as_slice().get(site).ok_or(js_runtime::Limit)?;
         instruction.set(match instruction.get() {
             BranchDefined(_) => BranchDefined(self.position()),
+            BranchNotUndefined(_) => BranchNotUndefined(self.position()),
             Branch(test, _) => Branch(test, self.position()),
             _ => Jump(self.position()),
         });
@@ -200,7 +203,7 @@ impl Compiler<'_> {
             }
             Kind::This => self.emit(This),
             Kind::Function(f) => {
-                if !f.has_simple_parameters() { self.extended_function(id)?; }
+                if !f.patterns.is_empty() { self.extended_function(id)?; }
                 else if f.flavor != js_parser::Flavor::Normal {
                     if f.flavor.is_async() { self.asynchronous(id)?; } else { self.generators(id)?; }
                 } else {

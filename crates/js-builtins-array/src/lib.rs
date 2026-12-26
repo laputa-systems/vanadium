@@ -25,7 +25,7 @@ const ARRAY_PROTOTYPE: &[Entry] = &[
     unsupported_method("reverse", 0, "Array.prototype.reverse"),
     unsupported_method("shift", 0, "Array.prototype.shift"),
     unsupported_method("unshift", 1, "Array.prototype.unshift"),
-    unsupported_method("slice", 2, "Array.prototype.slice"),
+    method("slice", 2, slice),
     unsupported_method("sort", 1, "Array.prototype.sort"),
     unsupported_method("splice", 2, "Array.prototype.splice"),
     method("includes", 1, |cx, args| search(cx, args, true)),
@@ -135,6 +135,28 @@ fn species_create(cx: &Context, object: Value, length: usize) -> JsResult<Value>
     let array = cx.array()?;
     cx.set(array, cx.key("length")?, size)?;
     Ok(array)
+}
+
+fn slice(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let object = cx.to_object(args.this())?;
+    let length = cx.to_length(cx.get(object, cx.key("length")?)?)?;
+    let relative = |arg| -> JsResult<usize> {
+        let n = cx.to_integer_or_infinity(arg)?;
+        Ok(if n < 0. { length.saturating_sub((-n) as usize) } else { (n as usize).min(length) })
+    };
+    let start = relative(args.get(0))?;
+    let end = if args.get(1).same_bits(Value::undefined()) { length } else { relative(args.get(1))? };
+    let count = end.saturating_sub(start);
+    let result = species_create(cx, object, count)?;
+    for i in 0..count {
+        cx.poll()?;
+        let key = cx.key(&(start + i).to_string())?;
+        if cx.has(object, key)? {
+            cx.define(result, cx.key(&i.to_string())?, cx.get(object, key)?)?;
+        }
+    }
+    cx.set(result, cx.key("length")?, Value::number(count as f64))?;
+    Ok(result)
 }
 
 fn map(cx: &Context, args: Args<'_>) -> JsResult<Value> {

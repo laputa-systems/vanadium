@@ -49,28 +49,31 @@ fn resolve(cx: &Context, mut scope: Gc<Environment>, key: Key) -> JsResult<Optio
 
 use functions::{closure, enter};
 pub use modules::evaluate_module;
+pub use functions::compile_function;
 
-pub fn hooks() -> js_runtime::Hooks {
+pub fn hooks(compile_function: js_runtime::Builtin) -> js_runtime::Hooks {
     js_runtime::Hooks {
         call: functions::invoke,
         construct: functions::invoke,
-        compile_function: functions::compile_function,
+        compile_function,
         eval: eval::evaluate,
         ..js_runtime::Hooks::default()
     }
 }
 
+fn global_environment(cx: &Context) -> JsResult<Gc<Environment>> {
+    let realm = cx.realm().borrow().expect("current realm is rooted");
+    if let Some(lexical) = realm.state.get().downcast::<Environment>() { return Ok(lexical); }
+    let global = cx.heap().try_alloc(Environment::new(None, cx.global(), cx.global_this(), cx.global(), false))?;
+    let bindings = cx.object_with_prototype(Value::null())?;
+    let lexical = cx.heap().try_alloc(Environment::new(Some(global), bindings, cx.global_this(), cx.global(), false))?;
+    realm.state.set(lexical.into());
+    Ok(lexical)
+}
+
 pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     let body = bytecode.borrow().ok_or(Limit)?;
-    let realm = cx.realm().borrow().ok_or(Limit)?;
-    let env = if let Some(lexical) = realm.state.get().downcast::<Environment>() { lexical }
-        else {
-            let global = cx.heap().try_alloc(Environment::new(None, cx.global(), cx.global_this(), cx.global(), false))?;
-            let bindings = cx.object_with_prototype(Value::null())?;
-            let lexical = cx.heap().try_alloc(Environment::new(Some(global), bindings, cx.global_this(), cx.global(), false))?;
-            realm.state.set(lexical.into());
-            lexical
-        };
+    let env = global_environment(cx)?;
     let frame = cx.heap().try_alloc(Frame::new(bytecode, env, None, cx.heap().registers().top(), 0, Value::undefined(), false))?;
     let base = cx.heap().registers().push_frame(body.code.get().get().registers)
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
@@ -266,6 +269,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             Numeric => acc = operators::numeric(cx, acc)?,
             InvalidTarget => return Err(cx.reference_error("Invalid left-hand side in assignment")),
             BranchNullish(to) => if acc.same_bits(Value::null()) || acc.same_bits(Value::undefined()) { frame.pc.set(to); },
+            BranchNotUndefined(to) => if !acc.same_bits(Value::undefined()) { frame.pc.set(to); },
             BranchDefined(to) => if !acc.same_bits(Value::null()) && !acc.same_bits(Value::undefined()) { frame.pc.set(to); },
             Unary(op) => acc = operators::unary(cx, op, acc)?,
             Save(i) => { registers.set(base + i, acc); }
