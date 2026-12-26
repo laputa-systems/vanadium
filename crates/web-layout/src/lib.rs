@@ -80,11 +80,16 @@ fn bounded(n: f64) -> Result<f64> {
     if n.abs() <= 16_000_000. { Ok(n) } else { Err(Limit) }
 }
 
+// Resolve each used length on the layout grid before combining box edges.
+// Truncation also applies to negative margins and split auto margins.
+fn used(n: f64) -> f64 { (n * 64.).trunc() / 64. }
+
 impl Block {
     fn new(i: usize, style: Style, x: f64, width: f64, height: Option<f64>) -> Result<Self> {
-        let [top, right, bottom, left] = style.padding.map(|edge| edge.resolve(Some(width)).unwrap_or(0.));
-        let [before, end, after, start] = style.margin.map(|edge| edge.resolve(Some(width)).unwrap_or(0.));
-        let specified = style.width.resolve(Some(width));
+        let edge = |length: Length| used(length.resolve(Some(width)).unwrap_or(0.));
+        let [top, right, bottom, left] = style.padding.map(edge);
+        let [before, end, after, start] = style.margin.map(edge);
+        let specified = style.width.resolve(Some(width)).map(used);
         let inner = match specified {
             Some(n) if style.border_box => n - left - right,
             Some(n) => n,
@@ -92,11 +97,11 @@ impl Block {
         }.max(0.);
         let extra = (width - inner - left - right - start - end).max(0.);
         let offset = match (specified, style.margin[3], style.margin[1]) {
-            (Some(_), Length::Auto, Length::Auto) => extra / 2.,
+            (Some(_), Length::Auto, Length::Auto) => used(extra / 2.),
             (Some(_), Length::Auto, _) => extra,
             _ => start,
         };
-        let definite_height = style.height.resolve(height).map(|h| {
+        let definite_height = style.height.resolve(height).map(used).map(|h| {
             if style.border_box { (h - top - bottom).max(0.) } else { h }
         });
         let rect = LayoutBox {

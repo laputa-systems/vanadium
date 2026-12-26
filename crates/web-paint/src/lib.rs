@@ -20,7 +20,11 @@ fn over(Color([r, g, b, a]): Color, dst: [u8; 3]) -> [u8; 3] {
     if a == 255 { return [r, g, b]; }
     let alpha = u32::from(a);
     let blend = |src, back| {
-        ((u32::from(src) * alpha + u32::from(back) * (255 - alpha) + 127) / 255) as u8
+        // Store the source in premultiplied bytes before compositing. The
+        // destination scale uses eight fractional bits, with 256 meaning one.
+        let source = (u32::from(src) * alpha + 127) / 255;
+        let destination = u32::from(back) * (256 - alpha) / 256;
+        (source + destination) as u8
     };
     [blend(r, dst[0]), blend(g, dst[1]), blend(b, dst[2])]
 }

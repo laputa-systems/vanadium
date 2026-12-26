@@ -204,3 +204,50 @@ fn scrollbars_require_relayout_but_do_not_change_serialization() {
         assert!(sink.html.contains(size));
     }
 }
+
+#[test]
+fn fractional_used_lengths_are_truncated_before_adding_edges() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let viewport = Viewport { width: 800, height: 600, scale: 1 };
+    for (style, expected) in [
+        ("width:33.33%;height:3px", (8., 8., 261.296875, 3.)),
+        ("margin:1.1px;padding:2.7px;width:120.6px;height:3.4px", (9.09375, 8., 125.96875, 8.765625)),
+        ("margin-left:-1.1px;width:12px;height:3px", (6.90625, 8., 12., 3.)),
+        ("margin:0 auto;width:1.02px;height:3px", (399.484375, 8., 1.015625, 3.)),
+    ] {
+        let source = format!("<!doctype html><div style='{style}'></div>");
+        let doc = Document { path: "/test", bytes: source.as_bytes(), viewport, request: Request::Layout };
+        let mut sink = Sink::new(&cx);
+        run_in(&cx, doc, &mut sink).unwrap();
+        let rect = sink.boxes.as_slice()[2];
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), expected, "{style}");
+    }
+}
+
+#[test]
+fn translucent_backgrounds_use_premultiplied_source_bytes() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    for (canvas, color, outside, inside) in [
+        ("#5678", "#d3656798", [164, 173, 182, 255], [192, 130, 134, 255]),
+        ("#123456", "#d3656798", [18, 52, 86, 255], [133, 81, 95, 255]),
+        ("#5678", "#00ff007f", [164, 173, 182, 255], [82, 214, 91, 255]),
+        ("#5678", "#0001", [164, 173, 182, 255], [153, 161, 169, 255]),
+    ] {
+        let mut sink = Sink::new(&cx);
+        let source = format!("<!doctype html><body style='background:{canvas}'><div style='height:12px;background:{color}'></div>");
+        let doc = Document {
+            path: "/color", bytes: source.as_bytes(),
+            viewport: Viewport { width: 32, height: 32, scale: 1 },
+            request: Request::Pixels,
+        };
+        run_in(&cx, doc, &mut sink).unwrap();
+        assert_eq!(sink.pixels.as_slice().len(), 32 * 32 * 4);
+        for (i, pixel) in sink.pixels.as_slice().chunks_exact(4).enumerate() {
+            let expected = match (i % 32, i / 32) {
+                (8..24, 8..20) => inside,
+                _ => outside,
+            };
+            assert_eq!(pixel, expected, "{canvas} {color} pixel {i}");
+        }
+    }
+}
