@@ -385,6 +385,7 @@ dependencies = [
  "web-html",
  "web-layout",
  "web-paint",
+ "web-protocol",
 ]
 
 [[package]]

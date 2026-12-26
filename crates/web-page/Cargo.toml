@@ -14,6 +14,7 @@ web-html = { path = "../web-html" }
 web-css = { path = "../web-css" }
 web-layout = { path = "../web-layout" }
 web-paint = { path = "../web-paint" }
+web-protocol = { path = "../web-protocol" }
 
 [lints]
 workspace = true

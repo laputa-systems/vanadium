@@ -30,9 +30,10 @@ impl<'a> Sink<'a> {
 impl Host for Sink<'_> {
     type Bytes = &'static [u8];
 
-    fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error> {
+    fn load(&mut self, base: &str, reference: &str, destination: Destination) -> Result<Resource<Self::Bytes>, Error> {
         assert_eq!(base, "/path/a.html");
         assert_eq!(reference, "../style.css");
+        assert_eq!(destination, Destination::Style);
         self.loads += 1;
         self.cx.heap().collect();
         let bytes = self.css.ok_or_else(|| Error::Unavailable(reference.into()))?;
@@ -440,7 +441,7 @@ fn scripts_change_dom_layout_and_pixels_before_one_shot_presentation() {
     }
 }
 
-type Reply<'a> = (&'a str, Result<Source<&'a [u8]>, Error>);
+type Reply<'a> = (&'a str, Destination, Result<Source<&'a [u8]>, Error>);
 
 struct Ordered<'a, const N: usize> {
     cx: &'a Context,
@@ -456,9 +457,9 @@ impl<'a, const N: usize> Ordered<'a, N> {
 impl<'a, const N: usize> Host for Ordered<'a, N> {
     type Bytes = &'a [u8];
 
-    fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error> {
-        let (expected, source) = self.replies.next().expect("unexpected resource request");
-        assert_eq!((base, reference), ("/doc/index.html", expected));
+    fn load(&mut self, base: &str, reference: &str, destination: Destination) -> Result<Resource<Self::Bytes>, Error> {
+        let (expected, expected_destination, source) = self.replies.next().expect("unexpected resource request");
+        assert_eq!((base, reference, destination), ("/doc/index.html", expected, expected_destination));
         self.cx.heap().collect();
         Ok(Resource { path: format!("/resolved/{reference}"), source: source? })
     }
@@ -483,11 +484,11 @@ fn external_scripts_share_inline_bindings_and_block_later_tokens_and_sheets() {
         queueMicrotask(() => { if (phase && !document.getElementById('late')) order += '😀' });";
     let repeat = b"order += '!'; document.getElementById('late').className = 'done';";
     let mut host = Ordered::new(&cx, [
-        ("one.css", Ok(Source::Bytes(b"body { margin:0; background:red }"))),
-        ("../first.js?a=1&b=2", Ok(Source::Bytes(first.as_bytes()))),
-        ("two.css", Ok(Source::Bytes(b"body { background:blue } .done { height:2px }"))),
-        ("/repeat.js", Ok(Source::Bytes(repeat))),
-        ("/repeat.js", Ok(Source::Bytes(repeat))),
+        ("one.css", Destination::Style, Ok(Source::Bytes(b"body { margin:0; background:red }"))),
+        ("../first.js?a=1&b=2", Destination::ClassicScript, Ok(Source::Bytes(first.as_bytes()))),
+        ("two.css", Destination::Style, Ok(Source::Bytes(b"body { background:blue } .done { height:2px }"))),
+        ("/repeat.js", Destination::ClassicScript, Ok(Source::Bytes(repeat))),
+        ("/repeat.js", Destination::ClassicScript, Ok(Source::Bytes(repeat))),
     ]);
     let source = b"<link rel=stylesheet href=one.css><script>let order='start'</script>\
         <script charset=utf-8 src=' ../first.js?a=1&amp;b=2 '>order='fallback'</script>\
@@ -521,7 +522,7 @@ fn external_script_failures_stop_parsing_without_fallback_or_injected_bindings()
             Ok(Source::HostScript(_)) => Error::Unsupported("injected host script"),
             Ok(Source::Bytes(_)) => Error::Unsupported("script encoding"),
         };
-        let mut host = Ordered::new(&cx, [("missing.js", reply)]);
+        let mut host = Ordered::new(&cx, [("missing.js", Destination::ClassicScript, reply)]);
         let html = b"<body><script src=missing.js>document.title='no fallback'</script><script src=later.js></script>";
         assert_eq!(Page::load(&cx, "/doc/index.html", html, &mut host).unwrap_err(), expected);
         assert_eq!(host.replies.len(), 0);
@@ -532,30 +533,45 @@ fn external_script_failures_stop_parsing_without_fallback_or_injected_bindings()
 fn external_script_budget_is_shared_with_stylesheets() {
     let cx = Context::new(16 << 20, false).unwrap();
     let mut host = Ordered::new(&cx, [
-        ("style.css", Ok(Source::Bytes(b"  "))), ("code.js", Ok(Source::Bytes(b"1"))),
+        ("style.css", Destination::Style, Ok(Source::Bytes(b"  "))),
+        ("code.js", Destination::ClassicScript, Ok(Source::Bytes(b"1"))),
     ]);
     let mut loader = Loader::new(&cx, &mut host, "/doc/index.html", MAX_PAGE_BYTES - 2).unwrap();
-    loader.read("style.css").unwrap();
-    assert_eq!(loader.read("code.js"), Err(Error::Limit));
+    loader.read("style.css", Destination::Style).unwrap();
+    assert_eq!(loader.read("code.js", Destination::ClassicScript), Err(Error::Limit));
     loader.requests_left = 0;
-    assert_eq!(loader.read("never.js"), Err(Error::Limit));
+    assert_eq!(loader.read("never.js", Destination::ClassicScript), Err(Error::Limit));
     let oversized = " ".repeat((4 << 20) + 1);
-    let mut host = Ordered::new(&cx, [("large.js", Ok(Source::Bytes(oversized.as_bytes())))]);
+    let mut host = Ordered::new(&cx, [("large.js", Destination::ClassicScript, Ok(Source::Bytes(oversized.as_bytes())))]);
     let page = Page::load(&cx, "/doc/index.html", b"<script src=large.js></script>", &mut host);
     assert!(matches!(page, Err(Error::Limit)));
 }
 
 #[test]
-fn data_urls_never_reach_the_file_host() {
-    let cx = Context::new(8 << 20, false).unwrap();
-    let mut sink = Sink::new(&cx);
-    for source in [
-        "<link rel=stylesheet href='data:text/css,@layer{body{color:red}}'>",
-        "<script src='DaTa:text/javascript,1'></script>",
-    ] {
-        assert_eq!(sink.evaluate(source.as_bytes(), Request::Dom), Err(Error::Unsupported("data URL")));
-    }
-    assert!(matches!(sink.evaluate(b"<script src='data:text/plain#,'></script>", Request::Dom), Err(Error::Failed(_))));
-    assert_eq!(sink.loads, 0);
-    assert_eq!(sink.presented, None);
+fn host_controls_data_urls_and_receives_the_element_destination() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut host = Ordered::new(&cx, [
+        ("data:text/css,body%7Bbackground:blue%7D", Destination::Style,
+            Ok(Source::Bytes(b"body{background:blue}"))),
+        ("DaTa:text/javascript,document.body.id='done'", Destination::ClassicScript,
+            Ok(Source::Bytes(b"document.body.id='done'"))),
+    ]);
+    let html = br#"<link rel=stylesheet href="data:text/css,body%7Bbackground:blue%7D">
+        <body><script src="DaTa:text/javascript,document.body.id='done'"></script>"#;
+    let mut page = Page::load(&cx, "/doc/index.html", html, &mut host).unwrap();
+    assert_eq!(host.replies.len(), 0);
+    assert!(page.serialize().unwrap().contains("<body id=\"done\">"));
+    assert_eq!(&page.render(VIEW).unwrap().as_slice()[..4], &[0, 0, 255, 255]);
+}
+
+#[test]
+fn the_same_reference_can_have_different_destinations() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut host = Ordered::new(&cx, [
+        ("asset", Destination::Style, Ok(Source::Bytes(b""))),
+        ("asset", Destination::ClassicScript, Ok(Source::Bytes(b""))),
+    ]);
+    let html = b"<link rel=stylesheet href=asset><script src=asset></script>";
+    Page::load(&cx, "/doc/index.html", html, &mut host).unwrap();
+    assert_eq!(host.replies.len(), 0);
 }

@@ -1,4 +1,4 @@
-use super::{Error, Host, Loader, Viewport, scripts::Scripts, sheets};
+use super::{Destination, Error, Host, Loader, Viewport, scripts::Scripts, sheets};
 use js_engine::{Buf, Context, EvaluationError, Value};
 
 #[derive(Debug)]
@@ -21,7 +21,7 @@ impl<'a> Loaded<'a> {
             let text = match source {
                 web_html::Script::Inline(text) => text,
                 web_html::Script::External(reference) => {
-                    external = loader.read(reference)?;
+                    external = loader.read(reference, Destination::ClassicScript)?;
                     let text = std::str::from_utf8(external.as_ref()).map_err(|_| Error::Unsupported("script encoding"))?;
                     text.strip_prefix('\u{feff}').unwrap_or(text)
                 }
@@ -53,6 +53,7 @@ impl<'a> Loaded<'a> {
 /// # fn load(cx: &js_engine::Context, host: &mut impl web_page::Host) -> Result<(), web_page::Error> {
 /// let mut page = web_page::Page::load(cx, "/", b"<body id=main>", host)?;
 /// let viewport = web_page::Viewport { width: 80, height: 60, scale: 1 };
+/// assert_eq!(page.title()?, "");
 /// assert!(page.serialize()?.contains("main"));
 /// assert_eq!(page.render(viewport)?.as_slice().len(), 80 * 60 * 4);
 /// # Ok(())
@@ -85,6 +86,15 @@ impl<'a> Page<'a> {
             None => Scripts::new(cx, &loaded.tree)?,
         };
         Ok(Self { cx, loaded, scripts })
+    }
+
+    /// Read the normalized title directly from the live tree without running script.
+    /// Returns an empty string when the document has no title.
+    ///
+    /// # Errors
+    /// Returns a tree or text budget error if the title cannot be read.
+    pub fn title(&self) -> Result<String, Error> {
+        Ok(self.loaded.tree.title()?)
     }
 
     /// Serialize the current document as UTF-8 HTML.

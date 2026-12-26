@@ -8,8 +8,9 @@ struct Resources { loads: usize }
 impl Host for Resources {
     type Bytes = &'static [u8];
 
-    fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error> {
+    fn load(&mut self, base: &str, reference: &str, destination: Destination) -> Result<Resource<Self::Bytes>, Error> {
         assert_eq!((base, reference), ("/index.html", "theme.css"));
+        assert_eq!(destination, Destination::Style);
         self.loads += 1;
         Ok(Resource { path: "/theme.css".into(), source: Source::Bytes(b"body { background: blue }") })
     }
