@@ -1,4 +1,5 @@
 use super::*;
+use js_engine::Stop;
 use crate::{Answer, FormResponse, Resource, Source};
 
 #[derive(Default)]
@@ -108,7 +109,10 @@ fn rendering_reuses_the_document_and_styles() {
     check(&page, "body === document.body && window.document === document");
     assert_eq!(host.loads, 1);
     assert!(matches!(page.render(Viewport { width: u32::MAX, ..view }), Err(Error::Limit)));
-    assert!(matches!(Page::load(&cx, "/", b"<script>1</script>", &mut host), Err(Error::Unsupported(_))));
+    for source in ["<script type=module>1</script>", "<script src=remote></script>"] {
+        assert!(matches!(Page::load(&cx, "/", source.as_bytes(), &mut host), Err(Error::Unsupported(_))));
+    }
+    assert_eq!(host.loads, 1);
 }
 
 #[test]
@@ -228,4 +232,59 @@ fn rejected_updates_preserve_document_and_loaded_resources() {
         check(&page, "document.body.id === 'old' && link.getAttribute('href') === 'theme.css'");
     }
     assert_eq!(host.loads, 1);
+}
+
+#[test]
+fn scripts_see_only_inserted_elements_and_keep_their_realm() {
+    let cx = Context::new(16 << 20, true).unwrap();
+    let source = concat!(
+        "<title>early</title><script id=head type=' Text/JavaScript '>",
+        "let early = document.title === 'early' && document.body === null;",
+        "var selfNode = document.getElementById('head');",
+        "let literal = 1 < 2 && '&amp;😀';",
+        "queueMicrotask(() => { window.before = document.getElementById('later') === null });",
+        "</ScRiPt><body id=b><div id=first>text</div><script>",
+        "let first = document.getElementById('first');",
+        "let same = before && first.textContent === 'text' && document.body.id === 'b';",
+        "first.setAttribute('data-order', same ? 'early' : 'late');",
+        "queueMicrotask(() => { window.stillEarly = document.getElementById('later') === null });",
+        "</script><div id=later></div><script>let last = stillEarly && document.getElementById('later') !== null;</script>"
+    );
+    let page = Page::load(&cx, "/index.html", source.as_bytes(), &mut Resources::default()).unwrap();
+    cx.heap().collect();
+    check(&page, "early && same && last && literal === '&amp;😀'");
+    check(&page, "selfNode === document.getElementById('head') && first === document.getElementById('first')");
+    check(&page, "first.getAttribute('data-order') === 'early'");
+    let (_, first) = source.split_once("JavaScript '>").unwrap();
+    let (text, _) = first.split_once("</ScRiPt>").unwrap();
+    check(&page, &format!("selfNode.textContent === {text:?} && selfNode.tagName === 'SCRIPT'"));
+    let html = page.serialize().unwrap();
+    assert!(html.contains("let literal = 1 < 2 && '&amp;😀';"));
+    assert!(html.contains("</script></head><body id=\"b\">"));
+    let other = Page::load(&cx, "/", b"<script>let isolated = typeof early === 'undefined'</script>",
+        &mut Resources::default()).unwrap();
+    check(&other, "isolated && typeof last === 'undefined'");
+}
+
+#[test]
+fn scripts_resume_after_syntax_runtime_and_job_exceptions() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let source = b"<script>var steps = 1; queueMicrotask(() => { steps++; throw 3 });\
+        queueMicrotask(() => { steps *= 5 }); throw 7; steps = 0;</script>\
+        <script>steps = 100; let = }</script>\
+        <script>let result = steps; queueMicrotask(() => ++steps)</script>";
+    let page = Page::load(&cx, "/", source, &mut Resources::default()).unwrap();
+    check(&page, "result === 10 && steps === 11");
+}
+
+#[test]
+fn scripts_and_stylesheets_run_in_source_order_once() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut sink = Resources::default();
+    let source = b"<script language=JavaScript>var a = 1</script><link rel=stylesheet href=theme.css>\
+        <script type=application/javascript>a++</script><script></script><script>a++";
+    let page = Page::load(&cx, "/index.html", source, &mut sink).unwrap();
+    assert_eq!(sink.loads, 1);
+    check(&page, "a === 2");
+    assert!(page.serialize().unwrap().contains("<script></script><script>a++</script></head>"));
 }

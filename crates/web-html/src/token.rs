@@ -10,6 +10,12 @@ pub(super) enum Token {
     Text(String),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ReferenceContext { Text, Attribute }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Name { Tag, Attribute }
+
 fn numeric(text: &str) -> Option<(char, &str)> {
     let digits = text.strip_prefix('#')?;
     let (digits, radix) = match digits.strip_prefix(['x', 'X']) {
@@ -35,7 +41,7 @@ fn numeric(text: &str) -> Option<(char, &str)> {
     Some((value, tail.strip_prefix(';').unwrap_or(tail)))
 }
 
-fn named(text: &str, attribute: bool) -> Option<(&'static str, &str)> {
+fn named(text: &str, context: ReferenceContext) -> Option<(&'static str, &str)> {
     use super::entities::NAMED;
 
     // The longest name contains 31 ASCII letters plus a semicolon.
@@ -44,7 +50,7 @@ fn named(text: &str, attribute: bool) -> Option<(&'static str, &str)> {
     while len > 0 {
         let (key, tail) = text.split_at(len);
         if let Ok(i) = NAMED.binary_search_by_key(&key, |&(name, _)| name) {
-            if attribute && !key.ends_with(';') && tail.starts_with(|c: char| c == '=' || c.is_ascii_alphanumeric()) {
+            if context == ReferenceContext::Attribute && !key.ends_with(';') && tail.starts_with(|c: char| c == '=' || c.is_ascii_alphanumeric()) {
                 return None;
             }
             return Some((NAMED[i].1, tail));
@@ -54,7 +60,7 @@ fn named(text: &str, attribute: bool) -> Option<(&'static str, &str)> {
     None
 }
 
-fn references(text: &str, attribute: bool) -> String {
+fn references(text: &str, context: ReferenceContext) -> String {
     let mut rest = text;
     let mut output = String::new();
     while let Some((prefix, after)) = rest.split_once('&') {
@@ -62,7 +68,7 @@ fn references(text: &str, attribute: bool) -> String {
         if let Some((value, tail)) = numeric(after) {
             output.push(value);
             rest = tail;
-        } else if let Some((value, tail)) = named(after, attribute) {
+        } else if let Some((value, tail)) = named(after, context) {
             output.push_str(value);
             rest = tail;
         } else {
@@ -74,12 +80,13 @@ fn references(text: &str, attribute: bool) -> String {
     output
 }
 
-fn name(input: &mut &str, attribute: bool) -> Result<String> {
+fn name(input: &mut &str, kind: Name) -> Result<String> {
     // A leading equals sign is itself the first character of an attribute name.
-    let skip = usize::from(attribute && input.starts_with('='));
-    let len = skip + input[skip..].find(|c| space(c) || matches!(c, '/' | '>') || (attribute && c == '='))
+    let skip = usize::from(kind == Name::Attribute && input.starts_with('='));
+    let len = skip + input[skip..].find(|c| space(c) || matches!(c, '/' | '>') || (kind == Name::Attribute && c == '='))
         .unwrap_or(input.len() - skip);
-    if len == 0 || len > 128 { return Err(Unsupported("HTML name")); }
+    let limit = match kind { Name::Tag => 128, Name::Attribute => web_dom::MAX_ATTRIBUTE_NAME };
+    if len == 0 || len > limit { return Err(Unsupported("HTML name")); }
     let value = input[..len].to_ascii_lowercase();
     *input = &input[len..];
     Ok(value)
@@ -90,12 +97,12 @@ fn value(input: &mut &str) -> Result<String> {
     if let Some(quote @ ('\'' | '"')) = input.chars().next() {
         let (value, rest) = input[1..].split_once(quote).ok_or(Unsupported("unterminated attribute"))?;
         *input = rest;
-        Ok(references(value, true))
+        Ok(references(value, ReferenceContext::Attribute))
     } else {
         let len = input.find(|c| space(c) || c == '>').ok_or(Unsupported("unterminated tag"))?;
         let value = &input[..len];
         *input = &input[len..];
-        Ok(references(value, true))
+        Ok(references(value, ReferenceContext::Attribute))
     }
 }
 
@@ -137,7 +144,7 @@ pub(super) fn next(input: &mut &str) -> Result<Token> {
     }
     if let Some(rest) = input.strip_prefix("</") {
         *input = rest;
-        let tag = name(input, false)?;
+        let tag = name(input, Name::Tag)?;
         *input = input.trim_start_matches(space).strip_prefix('>').ok_or(Unsupported("HTML end tag"))?;
         return Ok(Token::End(tag));
     }
@@ -145,12 +152,12 @@ pub(super) fn next(input: &mut &str) -> Result<Token> {
         input[i + 1..].starts_with(|c: char| c.is_ascii_alphabetic() || matches!(c, '!' | '/' | '?'))
     }).map_or(input.len(), |(i, _)| i);
     if len != 0 {
-        let text = references(&input[..len], false);
+        let text = references(&input[..len], ReferenceContext::Text);
         *input = &input[len..];
         return Ok(Token::Text(text));
     }
     *input = &input[1..];
-    let tag = name(input, false)?;
+    let tag = name(input, Name::Tag)?;
     let mut attributes = Buf::new();
     loop {
         *input = input.trim_start_matches(space);
@@ -162,7 +169,7 @@ pub(super) fn next(input: &mut &str) -> Result<Token> {
             *input = rest;
             break;
         }
-        let key = name(input, true)?;
+        let key = name(input, Name::Attribute)?;
         if key.starts_with("on") { return Err(Unsupported("event handler")); }
         *input = input.trim_start_matches(space);
         let text = match input.strip_prefix('=') {
@@ -191,10 +198,10 @@ pub(super) fn raw(input: &mut &str, tag: &str) -> Result<String> {
         let text = &input[..i];
         *input = end.strip_prefix('>').or_else(|| end.strip_prefix("/>"))
             .ok_or(Unsupported("raw text closing tag"))?;
-        return Ok(if tag == "title" { references(text, false) } else { text.into() });
+        return Ok(if tag == "title" { references(text, ReferenceContext::Text) } else { text.into() });
     }
     let text = std::mem::take(input);
-    Ok(if tag == "title" { references(text, false) } else { text.into() })
+    Ok(if tag == "title" { references(text, ReferenceContext::Text) } else { text.into() })
 }
 
 #[test]
@@ -203,6 +210,50 @@ fn named_reference_table_is_complete_sorted_and_reachable() {
     assert_eq!(NAMED.len(), 2231);
     assert!(NAMED.windows(2).all(|pair| pair[0].0 < pair[1].0));
     for &(name, value) in NAMED {
-        assert_eq!(named(name, true), Some((value, "")), "{name}");
+        assert_eq!(named(name, ReferenceContext::Attribute), Some((value, "")), "{name}");
     }
+}
+
+pub(super) enum ScriptData<'a> {
+    Closed(&'a str),
+    Eof(&'a str),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Escape { None, Single, Double }
+
+fn script_name(text: &str) -> Option<&str> {
+    if !text.get(..6)?.eq_ignore_ascii_case("script") { return None; }
+    let rest = &text[6..];
+    rest.starts_with(|c| space(c) || matches!(c, '/' | '>')).then_some(rest)
+}
+
+/// Script data is literal even inside JS strings. HTML comment escapes can
+/// enter a double-escaped state where the first end tag only leaves that state.
+pub(super) fn script<'a>(input: &mut &'a str) -> Result<ScriptData<'a>> {
+    let mut escape = Escape::None;
+    for (i, byte) in input.bytes().enumerate() {
+        if byte == b'-' && escape != Escape::None && input[i..].starts_with("-->") {
+            escape = Escape::None;
+        }
+        if byte != b'<' { continue; }
+        let tail = &input[i + 1..];
+        if let Some(end) = tail.strip_prefix('/').and_then(script_name) {
+            if escape == Escape::Double {
+                escape = Escape::Single;
+                continue;
+            }
+            let end = end.trim_start_matches(space);
+            let text = &input[..i];
+            *input = end.strip_prefix('>').or_else(|| end.strip_prefix("/>"))
+                .ok_or(Unsupported("script closing tag"))?;
+            return Ok(ScriptData::Closed(text));
+        }
+        if escape == Escape::None && tail.starts_with("!--") {
+            escape = Escape::Single;
+        } else if escape == Escape::Single && script_name(tail).is_some() {
+            escape = Escape::Double;
+        }
+    }
+    Ok(ScriptData::Eof(std::mem::take(input)))
 }

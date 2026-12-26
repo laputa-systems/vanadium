@@ -167,14 +167,14 @@ fn failures_leave_no_answer() {
     let cx = Context::new(8 << 20, false).unwrap();
     let mut sink = Sink::new(&cx);
     for source in [
-        "<script></script>", "<div onclick='x()'></div>", "<img src=x>", "<div>text</div>",
+        "<script src=x></script>", "<div onclick='x()'></div>", "<img src=x>", "<div>text</div>",
         "<div style='border:solid'></div>", "<style>.missing {display:flex}</style>",
         "<style>@import 'a.css';</style>", "<style>*:hover {margin:0}</style>", "<div></aside>",
         "<link rel=stylesheet href=x media=print>", "<div id='unterminated>",
     ] {
         assert!(matches!(sink.evaluate(source.as_bytes(), Request::Pixels), Err(Error::Unsupported(_))), "{source}");
     }
-    assert!(matches!(sink.evaluate(b"<script></script>", Request::Dom), Err(Error::Unsupported(_))));
+    assert!(matches!(sink.evaluate(b"<script type=module></script>", Request::Dom), Err(Error::Unsupported(_))));
     assert!(matches!(sink.evaluate(b"", Request::Run), Err(Error::Unsupported(_))));
     let link = b"<link rel=stylesheet href='../style.css'>";
     assert_eq!(sink.evaluate(link, Request::Layout), Err(Error::Unavailable("../style.css".into())));
@@ -374,4 +374,61 @@ fn layout_rejects_incomplete_subtrees_and_missing_containing_blocks() {
     tree.close().unwrap();
     tree.close().unwrap();
     assert!(rejected(&tree));
+}
+
+#[test]
+fn scripts_stop_before_later_loads_and_never_issue_external_requests() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    for source in [
+        "<script src=remote></script>", "<script src=''>text</script>", "<script type=module></script>",
+        "<script type=importmap>{}</script>", "<script type=application/json>{}</script>",
+        "<script nomodule>1</script>", "<script language=vbscript>1</script>",
+        "<script>try { document.title = 'unsupported' } catch (_) {}</script><link rel=stylesheet href=x>",
+    ] {
+        let mut sink = Sink::new(&cx);
+        assert!(matches!(sink.evaluate(source.as_bytes(), Request::Dom), Err(Error::Unsupported(_))), "{source}");
+        assert_eq!(sink.loads, 0);
+        assert_eq!(sink.presented, None);
+        assert_eq!(cx.take_stop(), None);
+    }
+    let mut missing = Sink::new(&cx);
+    let early = b"<link rel=stylesheet href=../style.css><script>document.title = 'unsupported'</script>";
+    assert!(matches!(missing.evaluate(early, Request::Dom), Err(Error::Unavailable(_))));
+    assert_eq!(missing.loads, 1);
+}
+
+#[test]
+fn scripts_change_dom_layout_and_pixels_before_one_shot_presentation() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let source = concat!(
+        "<style>body { margin:0 } #settled .blue { width:5px; height:3px; background:blue }</style>",
+        "<body><div id=chosen></div><script id=phase>",
+        "let target = document.getElementById('chosen');",
+        "if (document.body.textContent === document.getElementById('phase').textContent) {",
+        "target.className = 'blue';",
+        "queueMicrotask(() => { if (!document.getElementById('later')) document.body.id = 'settled' });",
+        "}</script><div id=later hidden></div>"
+    );
+    for request in [Request::Dom, Request::Layout, Request::Pixels] {
+        let mut sink = Sink::new(&cx);
+        sink.evaluate(source.as_bytes(), request).unwrap();
+        assert_eq!(sink.presented, Some(request));
+        assert_eq!(sink.loads, 0);
+        match request {
+            Request::Dom => assert!(sink.html.contains("<body id=\"settled\"><div id=\"chosen\" class=\"blue\"></div>")),
+            Request::Layout => {
+                assert_eq!(sink.boxes.as_slice().len(), 3);
+                let target = sink.boxes.as_slice().last().unwrap();
+                assert_eq!((target.x, target.y, target.width, target.height), (0., 0., 5., 3.));
+            }
+            Request::Pixels => {
+                assert_eq!(sink.pixels.as_slice().len(), 1600);
+                for (i, rgba) in sink.pixels.as_slice().chunks_exact(4).enumerate() {
+                    let blue = i % 20 < 5 && i / 20 < 3;
+                    assert_eq!(rgba, if blue { [0, 0, 255, 255] } else { [255; 4] });
+                }
+            }
+            Request::Run => unreachable!(),
+        }
+    }
 }

@@ -1,5 +1,5 @@
-use super::{Error, Host, Viewport, sheets, window};
-use js_engine::{Buf, Context, EvaluationError, Gc, Goal, JsResult, Lease, Realm, Stop, Value, cell};
+use super::{Error, Host, Viewport, scripts::Scripts, sheets};
+use js_engine::{Buf, Context, EvaluationError, Value};
 
 #[derive(Debug)]
 pub(super) struct Loaded<'a> {
@@ -8,10 +8,22 @@ pub(super) struct Loaded<'a> {
 }
 
 impl<'a> Loaded<'a> {
-    pub(super) fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<Self, Error> {
-        let tree = web_html::parse(cx, bytes)?;
-        let styles = sheets(&tree, path, host)?;
-        Ok(Self { tree, styles })
+    pub(super) fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<(Self, Option<Scripts>), Error> {
+        let mut scripts = None;
+        let mut styles = web_css::Styles::default();
+        let mut next = 1;
+        let tree = web_html::parse_with_scripts(cx, bytes, |tree, source| -> Result<(), Error> {
+            // Finish blocking sheets in source order before entering the window.
+            sheets(tree, next, path, host, &mut styles)?;
+            next = tree.count();
+            let window = match &scripts {
+                Some(window) => window,
+                None => scripts.insert(Scripts::new(cx, tree)?),
+            };
+            window.inline(cx, source)
+        })?;
+        sheets(&tree, next, path, host, &mut styles)?;
+        Ok((Self { tree, styles }, scripts))
     }
 
     pub(super) fn layout(&mut self, view: Viewport) -> Result<web_layout::Layout, Error> {
@@ -22,8 +34,6 @@ impl<'a> Loaded<'a> {
         Ok(web_paint::paint(&self.layout(view)?, view.width, view.height, view.scale)?)
     }
 }
-
-cell! { struct Root { realm: Gc<Realm> } }
 
 /// A single parsed document with its own persistent JavaScript realm.
 /// Keep the page on the context's thread. A page pins its realm even when
@@ -41,7 +51,7 @@ cell! { struct Root { realm: Gc<Realm> } }
 pub struct Page<'a> {
     cx: &'a Context,
     loaded: Loaded<'a>,
-    root: Lease<Root>,
+    scripts: Scripts,
 }
 
 impl std::fmt::Debug for Page<'_> {
@@ -52,27 +62,19 @@ impl std::fmt::Debug for Page<'_> {
 
 impl<'a> Page<'a> {
     /// Parse HTML, load author styles once and bind the tree to a fresh window.
+    /// Inline classic scripts run in parser order with a job checkpoint after each.
+    /// Ordinary exceptions end the current script or job. Error events are not dispatched.
     /// The host, decoded document path and input bytes are borrowed only for loading.
     ///
     /// # Errors
     /// Returns the first resource, parsing, style or realm initialization error.
     pub fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<Self, Error> {
-        let loaded = Loaded::load(cx, path, bytes, host)?;
-        let initialize = || -> JsResult<_> {
-            let realm = cx.new_realm()?;
-            cx.in_realm(realm, || {
-                window::initialize(cx)?;
-                web_api_dom::install(cx, &loaded.tree)?;
-                Ok(cx.heap().try_alloc(Root::new(realm))?.borrow().expect("the new page root is live"))
-            })
+        let (loaded, scripts) = Loaded::load(cx, path, bytes, host)?;
+        let scripts = match scripts {
+            Some(scripts) => scripts,
+            None => Scripts::new(cx, &loaded.tree)?,
         };
-        let root = initialize().map_err(|_| match cx.take_stop() {
-            Some(Stop::Memory) => Error::Limit,
-            Some(Stop::Unsupported(feature)) => Error::Unsupported(feature),
-            Some(Stop::Terminated) => Error::Failed("page initialization interrupted"),
-            None => Error::Failed("page initialization"),
-        })?;
-        Ok(Self { cx, loaded, root })
+        Ok(Self { cx, loaded, scripts })
     }
 
     /// Serialize the current document as UTF-8 HTML.
@@ -99,12 +101,7 @@ impl<'a> Page<'a> {
     /// Returns syntax errors, script or job exceptions and uncatchable stops.
     /// Check [`Context::take_stop`] before describing an exception.
     pub fn evaluate(&self, source: &[u16]) -> Result<Value, EvaluationError> {
-        self.cx.in_realm(self.root.realm.get(), || {
-            let result = js_engine::evaluate(self.cx, source, Goal::Script);
-            self.cx.poll()?;
-            self.cx.run_jobs()?;
-            Ok(result)
-        }).map_err(EvaluationError::Runtime)?
+        self.scripts.evaluate(self.cx, source)
     }
 }
 

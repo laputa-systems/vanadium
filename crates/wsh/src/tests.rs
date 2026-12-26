@@ -5,40 +5,41 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use web_page::LayoutBox;
 
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct Running(Child);
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn before_deadline<T>(phase: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut backoff = Duration::from_micros(100);
+    loop {
+        if let Some(value) = check() { return value; }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for {phase}");
+        std::thread::park_timeout(backoff.min(remaining));
+        backoff = backoff.saturating_mul(2);
+    }
+}
+
+struct NoOutput;
+impl Write for NoOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        panic!("interrupted shell wrote {} bytes", bytes.len());
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+
 #[test]
 fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
-    use std::os::unix::process::ExitStatusExt;
-    use std::process::{Child, Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    struct Running(Child);
-    impl Drop for Running {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    fn before_deadline<T>(phase: &str, mut check: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut backoff = Duration::from_micros(100);
-        loop {
-            if let Some(value) = check() { return value; }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(!remaining.is_zero(), "timed out waiting for {phase}");
-            std::thread::park_timeout(backoff.min(remaining));
-            backoff = backoff.saturating_mul(2);
-        }
-    }
-
     if std::env::var_os("WSH_INTERRUPT_CHILD").is_some() {
-        struct NoOutput;
-        impl Write for NoOutput {
-            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-                panic!("interrupted shell wrote {} bytes", bytes.len());
-            }
-            fn flush(&mut self) -> io::Result<()> { Ok(()) }
-        }
         let args = ["--root=tests", "--document=no-report.html", "--dump=dom"].map(OsString::from);
         let result = one_shot(args, |doc, host| {
             host.present(Answer::Dom("unpublished page"))?;
@@ -374,4 +375,44 @@ fn form_post_limits_include_the_document_and_worst_case_expansion() {
         Ok(())
     });
     assert_eq!((code, bytes), (1, Vec::new()));
+}
+
+#[test]
+fn sigint_reaches_an_active_inline_script() {
+    if let Some(root) = std::env::var_os("WSH_INLINE_INTERRUPT_ROOT") {
+        struct Agent;
+        impl js_engine::Host for Agent {
+            fn job_queued(&self, _: &js_engine::Context) {
+                let root = PathBuf::from(std::env::var_os("WSH_INLINE_INTERRUPT_ROOT").unwrap());
+                fs::write(root.join("queued"), []).unwrap();
+            }
+        }
+        let args = [OsString::from("--root"), root, "--document=pages/input.html".into(), "--dump=dom".into()];
+        let result = one_shot(args, |doc, host| {
+            let cx = js_engine::Context::with_host(web_page::DEFAULT_HEAP_BYTES, false, &Agent).unwrap();
+            run_document(&cx, doc, host)
+        }, NoOutput, io::stderr().lock());
+        panic!("interrupted shell returned {result:?}");
+    }
+
+    let fixture = Fixture::new();
+    let root = fixture.0.join("root");
+    fs::write(root.join("pages/input.html"),
+        b"<script>queueMicrotask(() => 1); while (true) {}</script>").unwrap();
+    let diagnostics = fixture.0.join("inline.stderr");
+    let mut child = Running(Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::sigint_reaches_an_active_inline_script", "--nocapture"])
+        .env("WSH_INLINE_INTERRUPT_ROOT", &root)
+        .stderr(fs::File::create(&diagnostics).unwrap()).stdout(Stdio::null()).spawn().unwrap());
+    before_deadline("inline script execution", || {
+        assert!(child.0.try_wait().unwrap().is_none(), "{}", fs::read_to_string(&diagnostics).unwrap());
+        root.join("queued").try_exists().unwrap().then_some(())
+    });
+    let sent = Command::new("kill").args(["-s", "INT"]).arg(child.0.id().to_string()).status().unwrap();
+    assert!(sent.success());
+    let status = before_deadline("inline script cancellation", || child.0.try_wait().unwrap());
+    let error = fs::read_to_string(diagnostics).unwrap();
+    assert_eq!(status.signal(), Some(2), "{error}");
+    assert!(error.starts_with("Interrupted."), "{error}");
+    assert!(!error.contains("wsh:"), "{error}");
 }

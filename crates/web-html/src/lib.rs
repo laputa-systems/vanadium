@@ -9,6 +9,7 @@
 
 mod entities;
 mod flow;
+mod script;
 mod token;
 
 use js_engine::Context;
@@ -18,7 +19,7 @@ use web_dom::{Buf, Data, Element, MAX_NODES, Result, Tree};
 
 fn space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') }
 fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr") }
-fn metadata(tag: &str) -> bool { matches!(tag, "title" | "style" | "meta" | "link") }
+fn metadata(tag: &str) -> bool { matches!(tag, "title" | "style" | "meta" | "link" | "script") }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode { BeforeHtml, BeforeHead, Head, AfterHead, Body, AfterBody, AfterHtml }
@@ -84,10 +85,36 @@ fn ensure_body(tree: &mut Tree<'_>, mode: &mut Mode, siblings: &mut Siblings) ->
 /// # Errors
 /// Returns an unsupported markup error or a limit on input, nodes or heap use.
 pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
+    parse_with_scripts(cx, bytes, |_, _| Err(Unsupported("page scripts")))
+}
+
+/// Parse a document and pause after each executable inline classic script.
+/// The callback sees its text in the tree and no subsequent tokens. Scripts
+/// that reach end of input without a closing tag do not execute.
+///
+/// ```
+/// # let cx = js_engine::Context::new(8 << 20, false).map_err(|_| web_dom::Error::Limit)?;
+/// let mut seen = 0;
+/// let tree = web_html::parse_with_scripts(&cx, b"<script>1</script><div></div>", |tree, text| {
+///     assert_eq!(text, "1");
+///     seen = tree.count();
+///     Ok::<(), web_dom::Error>(())
+/// })?;
+/// assert_eq!(tree.count(), seen + 2); // implied body and div
+/// # Ok::<(), web_dom::Error>(())
+/// ```
+///
+/// # Errors
+/// Returns markup and resource errors or the first callback failure.
+pub fn parse_with_scripts<'a, E: From<web_dom::Error>>(
+    cx: &'a Context,
+    bytes: &[u8],
+    mut run: impl FnMut(&Tree<'a>, &str) -> std::result::Result<(), E>,
+) -> std::result::Result<Tree<'a>, E> {
     use Mode::*;
-    if bytes.len() > 1 << 20 { return Err(Limit); }
+    if bytes.len() > 1 << 20 { return Err(Limit.into()); }
     let source = std::str::from_utf8(bytes).map_err(|_| Unsupported("document encoding"))?;
-    if source.contains('\0') { return Err(Unsupported("null in HTML")); }
+    if source.contains('\0') { return Err(Unsupported("null in HTML").into()); }
     let normalized = source.strip_prefix('\u{feff}').unwrap_or(source).replace("\r\n", "\n").replace('\r', "\n");
     let mut input = normalized.as_str();
     let mut tree = Tree::new(cx)?;
@@ -95,6 +122,7 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
     let mut siblings = Siblings::default();
     let mut trailing = Siblings::default();
     let mut doctype = false;
+    let mut scripts = script::Budget::new();
     let mut flow = flow::Flow::new();
     let mut skip_newline = false;
     while !input.is_empty() {
@@ -108,7 +136,7 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                 tree.append(Data::Doctype)?;
                 doctype = true;
             }
-            Token::Doctype => return Err(Unsupported("misplaced doctype")),
+            Token::Doctype => return Err(Unsupported("misplaced doctype").into()),
             Token::Comment(comment) => match mode {
                 AfterHead | AfterBody => siblings.push(Data::Comment(comment))?,
                 AfterHtml => trailing.push(Data::Comment(comment))?,
@@ -124,7 +152,7 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                     if text.is_empty() { continue; }
                 }
                 if mode != Body && !text.chars().all(space) {
-                    if matches!(mode, AfterBody | AfterHtml) { return Err(Unsupported("trailing text")); }
+                    if matches!(mode, AfterBody | AfterHtml) { return Err(Unsupported("trailing text").into()); }
                     let prefix = text.len() - text.trim_start_matches(space).len();
                     if prefix > 0 {
                         let spaces = Data::Text(text[..prefix].into());
@@ -146,12 +174,11 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                     }
                     "wbr" | "hr" if mode == Body => {}
                     _ if mode == Body => flow.end(&mut tree, &tag)?,
-                    _ => return Err(Unsupported("HTML closing tag")),
+                    _ => return Err(Unsupported("HTML closing tag").into()),
                 }
             }
             Token::Start(element) => {
                 let tag = element.tag.clone();
-                if tag == "script" { return Err(Unsupported("page scripts")); }
                 if mode == BeforeHtml && tag != "html" {
                     implied(&mut tree, "html")?;
                     mode = BeforeHead;
@@ -180,17 +207,31 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                                 !s.eq_ignore_ascii_case("content-type")
                                     || !element.attr("content").is_some_and(utf8_content_type)
                             }) {
-                            return Err(Unsupported("document metadata"));
+                            return Err(Unsupported("document metadata").into());
                         }
                     }
+                    "script" if matches!(mode, Head | AfterHead | Body) => script::classic(&element)?,
                     "title" | "style" | "link" if matches!(mode, Head | AfterHead | Body) => {}
                     _ if mode == Body => flow.start(&mut tree, &tag)?,
-                    _ => return Err(Unsupported("HTML element or insertion mode")),
+                    _ => return Err(Unsupported("HTML element or insertion mode").into()),
                 }
                 tree.append(Data::Element(element))?;
                 skip_newline = matches!(tag.as_str(), "pre" | "listing");
                 if void(&tag) {
                     tree.close()?;
+                } else if tag == "script" {
+                    let data = token::script(&mut input)?;
+                    let text = match data {
+                        token::ScriptData::Closed(text) | token::ScriptData::Eof(text) => text,
+                    };
+                    if !text.is_empty() { tree.append(Data::Text(text.into()))?; }
+                    tree.close()?;
+                    let execute = matches!(data, token::ScriptData::Closed(_)) && !text.is_empty();
+                    scripts.charge(if execute { tree.count() } else { 0 })?;
+                    if execute {
+                        tree.checkpoint()?;
+                        run(&tree, text)?;
+                    }
                 } else if matches!(tag.as_str(), "style" | "title") {
                     let text = token::raw(&mut input, &tag)?;
                     if !text.is_empty() { tree.append(Data::Text(text))?; }
@@ -202,7 +243,7 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
     ensure_body(&mut tree, &mut mode, &mut siblings)?;
     if matches!(mode, AfterBody | AfterHtml) {
         while !current_is(&tree, "body")? {
-            if tree.current() == 0 { return Err(Limit); }
+            if tree.current() == 0 { return Err(Limit.into()); }
             tree.close()?;
         }
         tree.close()?;
@@ -248,7 +289,7 @@ pub fn serialize(tree: &Tree<'_>) -> Result<String> {
                 out.push_str("-->");
             }
             Data::Text(text) => {
-                if matches!(&*tree.node(open)?.data(), Data::Element(e) if e.tag == "style") {
+                if matches!(&*tree.node(open)?.data(), Data::Element(e) if matches!(e.tag.as_str(), "style" | "script")) {
                     out.push_str(text);
                 } else {
                     escape(&mut out, text, false);

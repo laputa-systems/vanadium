@@ -91,7 +91,8 @@ pub fn help() -> String {
     text.push_str("\nUse -- to end options. No positional arguments or runtime environment settings.\n\
         Exit status is 0 on success, 1 on load, evaluation or output failure,\n\
         2 for invalid arguments and 3 for an unsupported feature.\n\
-        Ctrl-C (SIGINT), SIGTERM, SIGHUP and SIGQUIT stop work at the next host checkpoint.\n\
+        Ctrl-C (SIGINT), SIGTERM, SIGHUP and SIGQUIT stop work at the next host checkpoint\n\
+        or at an engine checkpoint during script execution.\n\
         The shell cleans up and re-raises the signal (shell status 130 for Ctrl-C).\n\
         A blocking read or write can delay cleanup. A second signal forces exit immediately.\n\
         Discard partial output and rerun.\n\
