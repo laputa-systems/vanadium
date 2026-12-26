@@ -1,0 +1,10 @@
+[package]
+name = "js-numbers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ECMAScript number and BigInt arithmetic and conversions"
+
+[lints]
+workspace = true
