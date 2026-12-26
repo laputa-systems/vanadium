@@ -51,7 +51,7 @@ web-markup	expert	web-first-page	crates/web-html crates/web-page	-	-
 web-colors	expert	web-first-page	crates/web-css	-	-
 web-realm	expert	web-markup	crates/js-engine crates/web-api-dom crates/web-page	-	-
 web-evaluation	expert	web-protocol	crates/web-protocol	-	-
-web-depth	expert	web-markup	crates/web-dom crates/web-layout crates/web-html	-	-
+web-depth	expert	web-markup	crates/web-dom crates/web-layout crates/web-html crates/web-page/src/tests.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
