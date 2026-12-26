@@ -48,6 +48,10 @@ impl TerminationFlag {
     pub fn request(&self) { self.0.store(true, Ordering::Relaxed); }
     pub fn requested(&self) -> bool { self.0.load(Ordering::Relaxed) }
     pub fn clear(&self) { self.0.store(false, Ordering::Relaxed); }
+
+    /// Returns the shared stop bit for host signal registration.
+    /// Storing `true` requests termination on every clone.
+    pub fn into_atomic(self) -> Arc<AtomicBool> { self.0 }
 }
 
 /// The collector skips `Buf` and `Shared` contents. The pinned nightly's custom

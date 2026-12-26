@@ -19,7 +19,12 @@ fn termination_flag_shares_state_and_releases_the_last_owner() {
     assert!(agent.requested());
     agent.clear();
     assert!(!embedder.requested());
-    drop(embedder);
+    let bit = embedder.into_atomic();
+    bit.store(true, Ordering::Relaxed);
+    assert!(agent.requested());
+    agent.clear();
+    assert!(!bit.load(Ordering::Relaxed));
+    drop(bit);
     drop(agent);
     assert!(owner.upgrade().is_none());
 }
