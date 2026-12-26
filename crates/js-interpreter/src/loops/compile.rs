@@ -43,6 +43,8 @@ impl Compiler<'_> {
                 if *binding == Binding::Var { Set(name) } else { Initialize(name, *binding == Binding::Let) }
             }
             Kind::Identifier(name) => Set(self.pool(self.cx.string(name)?)?),
+            Kind::Call(..) => InvalidTarget,
+            Kind::PatternDeclaration(..) | Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. } => Pattern,
             _ => { self.emit(Unsupported("for-in target")); return Ok(()); }
         };
         if matches!(self.program.node(init).kind, Kind::Declaration(Binding::Var, _)) { self.visit(init)?; }
@@ -60,6 +62,7 @@ impl Compiler<'_> {
         self.emit(RestoreEnvironment(environment));
         self.emit(NextKey(state, exit));
         if matches!(target, Initialize(..)) { self.emit(EnterScope); }
+        if matches!(target, InvalidTarget) { self.visit(init)?; }
         self.emit(target);
         self.visit(body)?;
         self.emit(Jump(self.resume.ok_or(js_runtime::Limit)?));

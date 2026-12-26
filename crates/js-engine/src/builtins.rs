@@ -106,6 +106,9 @@ pub(super) fn initialize(cx: &Context) -> JsResult<()> {
     for (id, key) in [(Intrinsic::ParseInt, "parseInt"), (Intrinsic::ParseFloat, "parseFloat"), (Intrinsic::Eval, "eval")] {
         cx.set_intrinsic(id, cx.get(cx.global(), cx.key(key)?)?)?;
     }
+    let iterator = cx.object_with_prototype(cx.intrinsic(Intrinsic::IteratorPrototype))?;
+    cx.set_intrinsic(Intrinsic::ArrayIteratorPrototype, iterator)?;
+    cx.defer(iterator, js_builtins_array::ITERATOR)?;
     let proxy = cx.get(cx.global(), cx.key("Proxy")?)?;
     proxy.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(true);
     cx.set_intrinsic(Intrinsic::Proxy, proxy)?;

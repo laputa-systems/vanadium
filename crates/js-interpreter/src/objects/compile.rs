@@ -51,6 +51,14 @@ impl Compiler<'_> {
 
     pub(super) fn array(&mut self, elements: &[Option<Id>]) -> JsResult<()> {
         let object = self.reserve(1)?;
+        for id in elements {
+            self.cx.poll()?;
+            if id.is_some_and(|v| matches!(self.program.node(v).kind, Kind::Spread(..))) {
+                self.collect_values(object, elements.iter().copied())?;
+                self.emit(FinishArray(object));
+                return Ok(());
+            }
+        }
         self.emit(ArrayLiteral(elements.len()));
         self.emit(Save(object));
         for (i, element) in elements.iter().enumerate() {

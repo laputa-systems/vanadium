@@ -10,6 +10,9 @@ use js_parser::Op;
 use js_runtime::{Buf, Context, JsResult, List, Shared, Value, cell};
 
 #[derive(Clone, Copy)]
+enum Arguments { Fixed(usize), Collected(usize) }
+
+#[derive(Clone, Copy)]
 enum Instruction {
     Constant(usize),
     Load(usize),
@@ -59,8 +62,12 @@ enum Instruction {
     Throw,
     Unsupported(&'static str),
     Binary(Op, usize),
-    Call(usize, usize),
-    EvalCall(usize, usize),
+    StartList(usize),
+    Append(usize),
+    Extend(usize),
+    FinishArray(usize),
+    Call(usize, Arguments),
+    EvalCall(usize, Arguments),
     Parameters,
     NewTarget,
     Tagged,
@@ -68,7 +75,7 @@ enum Instruction {
     ForOf,
     Label,
     DeleteBinding(usize),
-    Construct(usize, usize),
+    Construct(usize, Arguments),
     Class,
     Generator,
     Async,

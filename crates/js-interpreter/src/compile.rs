@@ -147,6 +147,23 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    fn collect_values(&mut self, list: usize, values: impl Iterator<Item = Option<Id>>) -> JsResult<()> {
+        self.emit(StartList(list));
+        for id in values {
+            self.cx.poll()?;
+            if let Some(id) = id {
+                if let Kind::Spread(source) = self.program.node(id).kind {
+                    self.visit(source)?;
+                    self.emit(Extend(list));
+                    continue;
+                }
+                self.visit(id)?;
+            } else { self.emit(Constant(self.pool(Value::hole())?)); }
+            self.emit(Append(list));
+        }
+        Ok(())
+    }
+
     fn body(&mut self, body: &[Id]) -> JsResult<()> {
         for &id in body {
             self.cx.poll()?;

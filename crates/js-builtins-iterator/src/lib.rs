@@ -19,7 +19,7 @@ const ITERATOR_PROTOTYPE: &[Entry] = &[
     unsupported_method("take", 1, "Iterator.prototype.take"),
     unsupported_method("drop", 1, "Iterator.prototype.drop"),
     unsupported_method("flatMap", 1, "Iterator.prototype.flatMap"),
-    unsupported_method("", 0, "Iterator.prototype.Symbol.iterator").symbol(Symbol::Iterator),
+    method("", 0, |_, args| Ok(args.this())).symbol(Symbol::Iterator),
     accessor("", Some(|cx, _| Err(cx.unsupported("Iterator.prototype.Symbol.toStringTag"))), Some(|cx, _| Err(cx.unsupported("Iterator.prototype.Symbol.toStringTag")))).symbol(Symbol::ToStringTag),
     unsupported_method("", 0, "Iterator.prototype.Symbol.dispose").symbol(Symbol::Dispose),
 ];

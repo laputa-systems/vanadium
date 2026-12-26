@@ -26,6 +26,8 @@ mod operators;
 use super::{Bytecode, Instruction::*};
 use js_runtime::{Attributes, Context, Descriptor, Function, Gc, JsResult, Key, Lease, Limit, Object, Value, cell};
 
+cell! { struct Values { items: js_runtime::List } }
+
 cell! { struct Environment {
     parent: Option<Gc<Environment>>, bindings: Value, receiver: Value, variables: Value, named: bool
 } }
@@ -126,6 +128,8 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
     let code = body.code.get().get();
     let registers = cx.heap().registers();
     let base = frame.base.get();
+    let list = |i: usize| registers.get(base + i).downcast::<Values>().and_then(Gc::borrow)
+        .expect("a collection register holds its initialized list").items.get();
     let constant = |i| body.constants.get().get(i).ok_or(Limit);
     if frame.pc.get() == 0 && !code.block_functions.as_slice().is_empty() {
         let variables = frame.environment.get().borrow().ok_or(Limit)?.variables.get();
@@ -300,6 +304,28 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Throw => return Err(cx.throw(acc)),
             Binary(op, i) => acc = operators::binary(cx, op, registers.get(base + i), acc)?,
+            StartList(i) => { registers.set(base + i, cx.heap().try_alloc(Values::new(cx.list()))?.into()); }
+            Append(i) => list(i).push(cx.heap(), acc)?,
+            Extend(i) => {
+                let items = list(i);
+                let mut iterator = cx.iterator(acc)?;
+                while let Some(item) = iterator.step(cx)? {
+                    cx.poll()?;
+                    items.push(cx.heap(), item)?;
+                }
+            }
+            FinishArray(i) => {
+                let items = list(i);
+                acc = cx.array()?;
+                cx.set(acc, cx.key("length")?, Value::number(items.len() as f64))?;
+                for j in 0..items.len() {
+                    cx.poll()?;
+                    let item = items.get(j).expect("the completed list is immutable");
+                    if !item.same_bits(Value::hole()) {
+                        cx.define(acc, Key::index(j as u32).expect("array length validated before filling"), item)?;
+                    }
+                }
+            }
             Parameters | NewTarget | Tagged | Spread => functions::extended(cx, instruction)?,
             ForOf | Label => loops::extended(cx, instruction)?,
             DeleteBinding(i) => {
@@ -308,11 +334,17 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 acc = objects::delete_binding(cx, binding, key)?;
             }
             Call(i, count) | EvalCall(i, count) | Construct(i, count) => {
-                let args = cx.list();
-                for j in 0..count {
-                    cx.poll()?;
-                    args.push(cx.heap(), registers.get(base + i + 2 + j))?;
-                }
+                let args = match count {
+                    crate::Arguments::Collected(reg) => list(reg),
+                    crate::Arguments::Fixed(count) => {
+                        let args = cx.list();
+                        for j in 0..count {
+                            cx.poll()?;
+                            args.push(cx.heap(), registers.get(base + i + 2 + j))?;
+                        }
+                        args
+                    }
+                };
                 let callee = registers.get(base + i);
                 let receiver = registers.get(base + i + 1);
                 if matches!(instruction, EvalCall(..)) && callee.same_bits(cx.intrinsic(js_runtime::Intrinsic::Eval)) {

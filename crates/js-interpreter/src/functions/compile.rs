@@ -5,7 +5,12 @@ use super::*;
 impl Compiler<'_> {
     pub(super) fn call(&mut self, id: Id, target: Id, args: &[Id]) -> JsResult<()> {
         let construct = matches!(self.program.node(id).kind, Kind::New(..));
-        let start = self.reserve(2 + args.len())?;
+        let mut spread = false;
+        for &arg in args {
+            self.cx.poll()?;
+            if matches!(self.program.node(arg).kind, Kind::Spread(_)) { spread = true; break; }
+        }
+        let start = self.reserve(if spread { 3 } else { 2 + args.len() })?;
         if !construct && let Kind::Chain(inner) = self.program.node(target).kind
             && matches!(self.program.node(inner).kind, Kind::Member(..) | Kind::OptionalMember(..)) {
             self.chain_reference(inner, start + 1, false)?;
@@ -26,15 +31,21 @@ impl Compiler<'_> {
             self.emit(BranchNullish(self.chain.ok_or(js_runtime::Limit)?));
         }
         self.emit(Save(start));
-        for (i, &arg) in args.iter().enumerate() {
-            self.visit(arg)?;
-            self.emit(Save(start + 2 + i));
-        }
+        let arguments = if spread {
+            self.collect_values(start + 2, args.iter().copied().map(Some))?;
+            crate::Arguments::Collected(start + 2)
+        } else {
+            for (i, &arg) in args.iter().enumerate() {
+                self.visit(arg)?;
+                self.emit(Save(start + 2 + i));
+            }
+            crate::Arguments::Fixed(args.len())
+        };
         let direct = matches!(self.program.node(id).kind, Kind::Call(..))
             && matches!(&self.program.node(target).kind, Kind::Identifier(name) if name == "eval");
-        self.emit(if construct { Construct(start, args.len()) }
-            else if direct { EvalCall(start, args.len()) }
-            else { Call(start, args.len()) });
+        self.emit(if construct { Construct(start, arguments) }
+            else if direct { EvalCall(start, arguments) }
+            else { Call(start, arguments) });
         Ok(())
     }
 }

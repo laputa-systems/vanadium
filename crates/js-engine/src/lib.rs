@@ -69,11 +69,23 @@ mod tests {
         assert_eq!(cx.heap().registers().top(), 0);
         Ok(())
     }
-}
 
-#[cfg(test)]
-mod hook_tests {
-    use super::*;
+    #[test]
+    fn spread_observes_iterator_effects_and_holes() -> JsResult<()> {
+        let cx = Context::new(4 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "var a = [,...[,2],,3]; a.length === 5 && !(0 in a) && (1 in a) && !(3 in a)",
+            "function args(a,b,c) { return this.x + a + b + c } ({x: 4, args}).args(1,...[2],3) === 10",
+            "var i = [1].values(); i.next().value === 1 && i.next().done && [...i].length === 0",
+            "var it = { [Symbol.iterator]() { return this }, next() { throw 8 } }; \
+             try { [...it] } catch (e) { e === 8 }",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
 
     #[test]
     fn direct_calls_capture_environment_only_for_intrinsic_eval() -> JsResult<()> {
@@ -96,9 +108,7 @@ mod hook_tests {
             ("delete o?.x && !('x' in o)", true),
             ("function literal() { return /foo/g; } literal() !== literal()", true),
         ] {
-            let mut units = Buf::new();
-            for c in source.encode_utf16() { units.push(c); }
-            let result = evaluate(&cx, units.as_slice(), Goal::Script, &mut "parse")?;
+            let result = script(&cx, source)?;
             assert_eq!(result.as_bool(), Some(expected), "{source}");
         }
         Ok(())

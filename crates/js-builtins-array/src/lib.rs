@@ -33,7 +33,7 @@ const ARRAY_PROTOTYPE: &[Entry] = &[
     method("join", 1, join),
     unsupported_method("keys", 0, "Array.prototype.keys"),
     unsupported_method("entries", 0, "Array.prototype.entries"),
-    unsupported_method("values", 0, "Array.prototype.values"),
+    method("values", 0, values),
     method("forEach", 1, for_each),
     unsupported_method("filter", 1, "Array.prototype.filter"),
     unsupported_method("flat", 0, "Array.prototype.flat"),
@@ -206,4 +206,36 @@ fn array_to_string(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let join = cx.get(array, cx.key("join")?)?;
     if !cx.is_callable(join) { return Err(cx.unsupported("Array.prototype.toString fallback")); }
     cx.call(join, array, &[])
+}
+
+cell! { struct ArrayIterator: Object { source: Value, index: usize } }
+
+pub const ITERATOR: &[Entry] = &[
+    method("next", 0, next),
+    constant(Symbol::ToStringTag, "Array Iterator"),
+];
+
+fn values(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let source = cx.to_object(args.this())?;
+    let base = cx.object_base(cx.intrinsic(Intrinsic::ArrayIteratorPrototype), None)?;
+    Ok(cx.heap().try_alloc(ArrayIterator::new(base, source, 0))?.into())
+}
+
+fn next(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let iterator = args.this().downcast::<ArrayIterator>().and_then(Gc::borrow)
+        .ok_or_else(|| cx.incompatible("Array Iterator.prototype.next", args.this()))?;
+    let source = iterator.source.get();
+    let index = iterator.index.get();
+    let done = source.same_bits(Value::undefined()) || index >= cx.to_length(cx.get(source, cx.key("length")?)?)?;
+    let value = if done {
+        iterator.source.set(Value::undefined());
+        Value::undefined()
+    } else {
+        iterator.index.set(index + 1);
+        cx.get(source, cx.key(&index.to_string())?)?
+    };
+    let result = cx.object()?;
+    cx.define(result, cx.key("value")?, value)?;
+    cx.define(result, cx.key("done")?, Value::bool(done))?;
+    Ok(result)
 }
