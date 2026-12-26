@@ -171,7 +171,7 @@ fn replay_tile<'a>(width: u32, height: u32, lines: &mut impl Iterator<Item = (us
 /// Rejects malformed, incomplete or unsupported frames and inputs over 1 MiB.
 pub fn replay_frame(frame: &str) -> Result<Image, InvalidFrame> {
     let first = InvalidFrame { line: 1 };
-    if frame.len() > 1024 * 1024 { return Err(first); }
+    if frame.len() > crate::MAX_CAPTURE_BYTES { return Err(first); }
     let mut header = Fields(frame.split_ascii_whitespace());
     if header.0.next() != Some("quad") { return Err(first); }
     let size = (header.number().ok_or(first)?, header.number().ok_or(first)?);
