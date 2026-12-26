@@ -201,7 +201,7 @@ pub fn dispatch_mouse(cx: &Context, target: usize, input: MouseInput) -> JsResul
 fn element_path(cx: &Context, handle: Gc<Document>, target: usize) -> JsResult<Buf<usize>> {
     let tree = index(handle);
     if target >= tree.count() || !matches!(&*node(&tree, target).data(), Data::Element(_)) {
-        return Err(cx.range_error("Expected a document element as mouse target"));
+        return Err(cx.range_error("Expected an element in the current document as input target"));
     }
     let mut path = Buf::new();
     let mut cursor = target;
@@ -235,7 +235,8 @@ pub fn dispatch_mouse_at(cx: &Context, target: usize, input: MouseInput, x: u32,
 /// With only passive listeners, `scroll` commits and returns the new (x, y)
 /// offset in CSS pixels before callbacks. This closure must neither run script
 /// nor change the tree. With a blocking listener the caller applies the default
-/// action after dispatch unless canceled.
+/// action after dispatch unless canceled. In a realm without a [`new_window`]
+/// global the event path ends at the document.
 ///
 /// # Errors
 /// Rejects invalid targets, non-finite deltas and execution stops. An error
@@ -251,12 +252,15 @@ pub fn dispatch_wheel(cx: &Context, target: usize, input: WheelInput,
     let receiver = wrap(cx, handle, Some(target))?;
     let base = Event::for_dispatch(cx, &document, receiver, HostEvent::Wheel)?;
     let tree = index(handle);
-    let mut blocking = listeners::blocking(cx, cx.global(), base.name.get())?
-        || listeners::blocking(cx, receiver, base.name.get())?;
+    let name = base.name.get();
+    let mut blocking = listeners::blocking(cx, receiver, name)?;
+    if !blocking && let Some(window) = document.window.get() {
+        blocking = listeners::blocking(cx, window.into(), name)?;
+    }
     for &number in path.as_slice() {
         if blocking { break; }
         cx.poll()?;
-        blocking = listeners::blocking(cx, node(&tree, number).wrapper(), base.name.get())?;
+        blocking = listeners::blocking(cx, node(&tree, number).wrapper(), name)?;
     }
     base.cancelable.set(blocking);
     let mouse = MouseEvent::new(base, cx.global_this(), input.client_x, input.client_y,

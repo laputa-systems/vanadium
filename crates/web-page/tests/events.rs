@@ -1,8 +1,11 @@
 use js_engine::{Buf, Context, Goal, Stop, Value, evaluate, initialize_standard};
-use web_api_dom::{MouseInput, MouseKind, complete, dispatch_mouse, install};
+use web_api_dom::{MouseInput, MouseKind, WheelInput, complete, dispatch_mouse, dispatch_wheel, install};
 use web_page::{Answer, Error, FormResponse, Host, Page, Resource};
 
 const ITEM: usize = 4;
+const WHEEL: WheelInput = WheelInput {
+    client_x: 8, client_y: 12, scroll_x: 10, scroll_y: 20, delta_x: 5., delta_y: 10.,
+};
 
 fn input(kind: MouseKind) -> MouseInput {
     MouseInput { kind, client_x: -12, client_y: 47, button: 0, buttons: 0, detail: 2 }
@@ -21,6 +24,71 @@ fn check(cx: &Context, source: &str) {
     for unit in source.encode_utf16() { units.push(unit); }
     let value = evaluate(cx, units.as_slice(), Goal::Script).unwrap();
     assert_eq!(value.as_bool(), Some(true), "{source}");
+}
+
+#[test]
+fn wheel_on_a_standalone_document_checks_only_its_event_path() {
+    let cx = page(false);
+    let mut actions = 0;
+    let pending = dispatch_wheel(&cx, ITEM, WHEEL, || {
+        actions += 1;
+        (15, 30)
+    }).unwrap();
+    assert!(!pending);
+    assert_eq!(actions, 1);
+    for target in [0, ITEM + 1, usize::MAX] {
+        let error = dispatch_wheel(&cx, target, WHEEL, || panic!("scroll for target {target}")).unwrap_err();
+        let exception = error.exception().unwrap();
+        let name = cx.get(exception, cx.key("name").unwrap()).unwrap();
+        let message = cx.get(exception, cx.key("message").unwrap()).unwrap();
+        assert!(cx.strict_equals(name, cx.string("RangeError").unwrap()), "target {target}");
+        assert!(cx.with_str(message, |units| !String::from_utf16_lossy(units).contains("mouse")).unwrap(),
+            "target {target}");
+    }
+}
+
+#[test]
+fn standalone_wheel_capture_and_cancellation_survive_collection() {
+    let cx = page(true);
+    check(&cx, "let item = document.getElementById('item'), log = '', saved;
+        document.addEventListener('wheel', function(e) {
+            if (this === document && e.eventPhase === 1 && e.target === item) log += 'C';
+            throw 7;
+        }, {capture:true, passive:true});
+        item.addEventListener('wheel', e => {
+            saved = e;
+            e.preventDefault();
+            log += e.eventPhase;
+        }, {passive:true});
+        document.addEventListener('wheel', e => log += e.eventPhase);
+        true");
+    cx.heap().collect();
+    let mut actions = 0;
+    let pending = dispatch_wheel(&cx, ITEM, WHEEL, || {
+        actions += 1;
+        (15, 30)
+    }).unwrap();
+    assert!(!pending);
+    assert_eq!(actions, 1);
+    check(&cx, "log === 'C23' && saved.isTrusted && saved instanceof WheelEvent &&
+        !saved.cancelable && !saved.defaultPrevented && saved.pageX === 23 && saved.pageY === 42");
+
+    check(&cx, "let cancel = true;
+        document.addEventListener('wheel', e => {
+            log += 'D';
+            if (cancel) e.preventDefault();
+        }, {capture:true, passive:false});
+        true");
+    cx.heap().collect();
+    let pending = dispatch_wheel(&cx, ITEM, WHEEL, || panic!("scrolled before capture")).unwrap();
+    assert!(!pending);
+    check(&cx, "log === 'C23CD23' && saved.cancelable && saved.defaultPrevented &&
+        saved.pageX === 18 && saved.pageY === 32");
+    check(&cx, "cancel = false; true");
+    let pending = dispatch_wheel(&cx, ITEM, WHEEL, || panic!("scrolled before dispatch")).unwrap();
+    assert!(pending);
+    check(&cx, "log === 'C23CD23CD23' && saved.cancelable && !saved.defaultPrevented &&
+        saved.currentTarget === null && saved.eventPhase === 0");
 }
 
 #[test]
