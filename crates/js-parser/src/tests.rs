@@ -755,3 +755,63 @@ fn static_blocks_reset_control_flow_and_restore_enclosing_contexts() {
     }
     reject("class C {static {for await (const x of y);}}", Goal::Module);
 }
+
+#[test]
+fn nested_calls_preserve_function_scopes_and_grouping() {
+    let source = format!("{}0;{}", "(function(){".repeat(40), "})()".repeat(40));
+    for goal in [Goal::Script, Goal::Strict] {
+        let p = program(&source, goal).unwrap();
+        let mut statement = p.body[0];
+        let mut scope = 0;
+        for _ in 0..40 {
+            let Kind::Expression(call) = p.node(statement).kind else { panic!() };
+            let Kind::Call(callee, args) = &p.node(call).kind else { panic!() };
+            assert!(args.is_empty() && p.node(*callee).is_parenthesized());
+            let Kind::Function(f) = &p.node(*callee).kind else { panic!() };
+            assert_eq!(p.scopes[f.scope].parent, Some(scope));
+            assert_eq!(f.strict, goal == Goal::Strict);
+            scope = f.scope;
+            statement = f.body[0];
+        }
+        let Kind::Expression(leaf) = p.node(statement).kind else { panic!() };
+        assert!(matches!(p.node(leaf).kind, Kind::Number(0.0)));
+    }
+    script(&format!("{}0;{}", "(()=>{".repeat(40), "})()".repeat(40)));
+    reject(&source[..source.len() - 1], Goal::Script);
+}
+
+#[test]
+fn grouping_resumes_the_correct_expression_tail() {
+    let p = script("((a + b) * c, d)();");
+    let Kind::Call(target, _) = p.node(expression(&p, 0)).kind else { panic!() };
+    let Kind::Binary(Op::Comma, mul, _) = p.node(target).kind else { panic!() };
+    let Kind::Binary(Op::Mul, add, _) = p.node(mul).kind else { panic!() };
+    assert!(p.node(target).is_parenthesized());
+    assert!(p.node(add).is_parenthesized());
+    assert!(matches!(p.node(add).kind, Kind::Binary(Op::Add, ..)));
+    script("((x) => x)(1); ((...xs) => xs)(1); ((async (x) => x))(); ((a?.b).c)();");
+    script("new ((f()))(); for (((x in y)); false; ); ((a ?? b) || c);");
+    for src in ["((x)) => x", "((x), y) => x", "((...xs))", "((a),)", "((async)(x) => x)"] {
+        reject(src, Goal::Script);
+    }
+}
+
+#[test]
+fn iterative_groups_honor_depth_and_callback_limits() {
+    let grouped = |count| units(&format!("{}x{}", "(".repeat(count), ")".repeat(count)));
+    for limit in [1, 5, 48, usize::MAX] {
+        let max = limit.min(48);
+        parse(&grouped(max), Goal::Script, limit, |_, _| Ok(()), || Ok(())).unwrap();
+        let err = parse(&grouped(max + 1), Goal::Script, limit, |_, _| Ok(()), || Ok(())).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Limit);
+    }
+    let source = units(&format!("{}0;{}", "(function(){".repeat(60), "})()".repeat(60)));
+    let err = parse(&source, Goal::Script, 10, |_, _| Ok(()), || Ok(())).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Limit);
+    let mut polls = 0;
+    let err = parse(&source, Goal::Script, 48, |_, _| Ok(()), || {
+        polls += 1;
+        if polls == 2 { Err(ErrorKind::Stopped) } else { Ok(()) }
+    }).unwrap_err();
+    assert_eq!((err.kind, err.offset), (ErrorKind::Stopped, 256));
+}
