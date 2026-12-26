@@ -1,4 +1,4 @@
-//! UTF-8 HTML tree construction and document serialization for static block documents.
+//! UTF-8 HTML tree construction and document serialization for static documents.
 //!
 //! ```
 //! let cx = js_engine::Context::new(8 << 20, false).map_err(|_| web_dom::Error::Limit)?;
@@ -8,6 +8,7 @@
 //! ```
 
 mod entities;
+mod flow;
 mod token;
 
 use js_engine::Context;
@@ -16,7 +17,7 @@ use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, MAX_NODES, Result, Tree};
 
 fn space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') }
-fn void(tag: &str) -> bool { matches!(tag, "meta" | "link") }
+fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr") }
 fn metadata(tag: &str) -> bool { matches!(tag, "title" | "style" | "meta" | "link") }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -94,8 +95,14 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
     let mut siblings = Siblings::default();
     let mut trailing = Siblings::default();
     let mut doctype = false;
+    let mut flow = flow::Flow::new();
+    let mut skip_newline = false;
     while !input.is_empty() {
-        let token = token::next(&mut input)?;
+        let token = match token::next(&mut input)? {
+            Token::End(tag) if tag == "br" => Token::Start(Element { tag, attributes: Buf::new() }),
+            other => other,
+        };
+        let after_pre = std::mem::take(&mut skip_newline);
         match token {
             Token::Doctype if mode == BeforeHtml && !doctype => {
                 tree.append(Data::Doctype)?;
@@ -108,6 +115,10 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                 _ => tree.append(Data::Comment(comment))?,
             },
             Token::Text(mut text) => {
+                if after_pre && text.starts_with('\n') {
+                    text.remove(0);
+                    if text.is_empty() { continue; }
+                }
                 if matches!(mode, BeforeHtml | BeforeHead) {
                     text = text.trim_start_matches(space).into();
                     if text.is_empty() { continue; }
@@ -129,15 +140,12 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                     "head" if mode == Head => mode = AfterHead,
                     "body" | "html" => {
                         ensure_body(&mut tree, &mut mode, &mut siblings)?;
-                        if current_is(&tree, "p")? { tree.close()?; }
-                        if !current_is(&tree, "body")? { return Err(Unsupported("unclosed container")); }
+                        // These end tags switch insertion mode without popping
+                        // the stack. Following whitespace uses the current node.
                         mode = if tag == "body" { AfterBody } else { AfterHtml };
                     }
-                    _ if mode == Body => {
-                        if tag != "p" && current_is(&tree, "p")? { tree.close()?; }
-                        if !current_is(&tree, &tag)? { return Err(Unsupported("mismatched closing tag")); }
-                        tree.close()?;
-                    }
+                    "wbr" | "hr" if mode == Body => {}
+                    _ if mode == Body => flow.end(&mut tree, &tag)?,
                     _ => return Err(Unsupported("HTML closing tag")),
                 }
             }
@@ -176,13 +184,11 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
                         }
                     }
                     "title" | "style" | "link" if matches!(mode, Head | AfterHead | Body) => {}
-                    "div" | "p" | "section" | "article" | "header" | "footer" | "main" | "aside"
-                        | "nav" | "address" if mode == Body => {
-                        if current_is(&tree, "p")? { tree.close()?; }
-                    }
+                    _ if mode == Body => flow.start(&mut tree, &tag)?,
                     _ => return Err(Unsupported("HTML element or insertion mode")),
                 }
                 tree.append(Data::Element(element))?;
+                skip_newline = matches!(tag.as_str(), "pre" | "listing");
                 if void(&tag) {
                     tree.close()?;
                 } else if matches!(tag.as_str(), "style" | "title") {
@@ -195,6 +201,10 @@ pub fn parse<'a>(cx: &'a Context, bytes: &[u8]) -> Result<Tree<'a>> {
     }
     ensure_body(&mut tree, &mut mode, &mut siblings)?;
     if matches!(mode, AfterBody | AfterHtml) {
+        while !current_is(&tree, "body")? {
+            if tree.current() == 0 { return Err(Limit); }
+            tree.close()?;
+        }
         tree.close()?;
         siblings.flush(&mut tree)?;
     }
