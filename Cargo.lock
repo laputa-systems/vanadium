@@ -15,6 +15,13 @@ name = "js-numbers"
 version = "0.0.0"
 
 [[package]]
+name = "js-parser"
+version = "0.0.0"
+dependencies = [
+ "js-numbers",
+]
+
+[[package]]
 name = "js-regexp"
 version = "0.0.0"
 

@@ -1,0 +1,13 @@
+[package]
+name = "js-parser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "ECMAScript scanner, syntax tree, scopes and early errors"
+
+[lints]
+workspace = true
+
+[dependencies]
+js-numbers = { path = "../js-numbers" }
