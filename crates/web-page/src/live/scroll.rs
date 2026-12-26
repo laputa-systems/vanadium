@@ -19,6 +19,12 @@ impl Scroll {
     // Script can mutate the DOM through shared references, even if it throws.
     pub(super) fn invalidate(&self) { self.dirty.set(true); }
 
+    pub(super) fn apply_wheel(&mut self, target: [f64; 2]) -> (u32, u32) {
+        let frame = self.frame.as_mut().expect("wheel targeting established the viewport");
+        let m = frame.place(target);
+        (m.x, m.y)
+    }
+
     pub(super) fn reset(&mut self) {
         if let Some(frame) = self.frame.take() { frame.position.set(Offset::default()); }
         self.dirty.set(false);
@@ -30,6 +36,7 @@ pub(super) struct Frame {
     with_font: bool,
     layout: Layout,
     position: Position,
+    remainder: [f64; 2],
 }
 
 impl Frame {
@@ -41,7 +48,7 @@ impl Frame {
         Ok(pixels?)
     }
 
-    fn metrics(&self) -> ViewportMetrics {
+    pub(super) fn metrics(&self) -> ViewportMetrics {
         let extent = self.layout.extent();
         let Offset { x, y } = self.position.get();
         ViewportMetrics {
@@ -51,13 +58,32 @@ impl Frame {
         }
     }
 
-    fn move_to(&mut self, x: u32, y: u32) -> ViewportMetrics {
-        let extent = self.layout.extent();
-        self.position.set(Offset {
-            x: x.min(extent.content_width - extent.client_width),
-            y: y.min(extent.content_height - extent.client_height),
-        });
+    fn clamp(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let e = self.layout.extent();
+        [x.clamp(0., f64::from(e.content_width - e.client_width)),
+            y.clamp(0., f64::from(e.content_height - e.client_height))]
+    }
+
+    fn exact_position(&self) -> [f64; 2] {
+        let offset = self.position.get();
+        [f64::from(offset.x) + self.remainder[0], f64::from(offset.y) + self.remainder[1]]
+    }
+
+    pub(super) fn wheel_target(&self, dx: f64, dy: f64) -> [f64; 2] {
+        let [x, y] = self.exact_position();
+        self.clamp([x + dx, y + dy])
+    }
+
+    fn place(&mut self, target: [f64; 2]) -> ViewportMetrics {
+        // Accumulate fractional wheel motion, but publish only whole CSS pixels.
+        let [x, y] = self.clamp(target);
+        self.remainder = [x - x.round(), y - y.round()];
+        self.position.set(Offset { x: x.round() as u32, y: y.round() as u32 });
         self.metrics()
+    }
+
+    fn move_to(&mut self, x: u32, y: u32) -> ViewportMetrics {
+        self.place([f64::from(x), f64::from(y)])
     }
 
     fn rect(&self, x: f64, y: f64, width: f64, height: f64) -> Rect {
@@ -112,9 +138,9 @@ impl Page<'_> {
         let cache = &mut self.scroll;
         if cache.dirty.get() || cache.frame.as_ref().is_none_or(|f| f.view != view || f.with_font != with_font) {
             let layout = self.loaded.scroll_layout(cx, view, font)?;
-            let mut frame = Frame { view, with_font, layout, position: self.scripts.position() };
-            let Offset { x, y } = frame.position.get();
-            frame.move_to(x, y);
+            let remainder = cache.frame.as_ref().map_or([0.; 2], |old| old.remainder);
+            let mut frame = Frame { view, with_font, layout, position: self.scripts.position(), remainder };
+            frame.place(frame.exact_position());
             cache.frame = Some(frame);
             cache.dirty.set(false);
         }

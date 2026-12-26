@@ -26,14 +26,15 @@ mod nodes;
 #[doc(inline)]
 pub use cookie::{CookieAccess, CookieError, CookieHooks};
 #[doc(inline)]
-pub use events::{MouseInput, MouseKind, complete, dispatch_mouse, listener_count, new_window};
+pub use events::{MouseInput, MouseKind, WheelInput, complete, dispatch_mouse, dispatch_mouse_at,
+    dispatch_scroll, dispatch_wheel, listener_count, new_window};
 
 cell! { struct EventTarget: Object { first: Option<Gc<events::Listener>> } }
 cell! { struct Document: EventTarget {
     index: Gc<Index>, element_prototype: Value, text_prototype: Value, comment_prototype: Value,
     doctype_prototype: Value, list_prototype: Value, child_nodes: Value,
     exception_prototype: Value, attribute_budget: usize, character_budget: usize,
-    event_prototype: Value, mouse_prototype: Value, readiness: Shared<events::ReadyState>,
+    event_prototype: Value, mouse_prototype: Value, wheel_prototype: Value, readiness: Shared<events::ReadyState>,
     window: Option<Gc<events::Window>>, cookies: Option<Shared<CookieAccess>>
 } }
 cell! { struct ChildNode: EventTarget { document: Gc<Document>, number: usize, child_nodes: Value } }
@@ -113,7 +114,7 @@ pub fn install_with_cookies(cx: &Context, tree: &Tree<'_>, cookies: Option<Share
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
         interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception,
         ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET,
-        interfaces.event, interfaces.mouse, Shared::new(events::ReadyState::Loading), cx.global().downcast(),
+        interfaces.event, interfaces.mouse, interfaces.wheel, Shared::new(events::ReadyState::Loading), cx.global().downcast(),
         cookies))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
@@ -143,7 +144,7 @@ fn node(index: &Index, number: usize) -> Lease<Node> {
     index.node(number).expect("the leased index traces every node in the tree")
 }
 
-fn read_element(cx: &Context, receiver: Value, read: impl FnOnce(&web_dom::Element) -> JsResult<Value>) -> JsResult<Value> {
+fn read_element<T>(cx: &Context, receiver: Value, read: impl FnOnce(&web_dom::Element) -> JsResult<T>) -> JsResult<T> {
     let element = element_receiver(cx, receiver)?;
     let data = node(&index(element.document.get()), element.number.get()).data();
     let Data::Element(item) = &*data else { return Err(cx.type_error("Illegal invocation")); };

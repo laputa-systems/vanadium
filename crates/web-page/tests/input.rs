@@ -2,13 +2,15 @@ use js_engine::{Buf, Context, TerminationFlag};
 use web_page::{Answer, Destination, Document, Error, FormResponse, Host, Page, Request, Resource,
     TextResponse, Viewport, run_in};
 use web_page::text::{self, Font, Glyph, Metrics};
-use web_protocol::{MouseAction, MouseInput};
+use web_protocol::{MouseAction, MouseInput, WheelInput};
 
 #[derive(Default)]
-struct Offline { dom: String }
+struct Offline { dom: String, hooks: Option<web_page::CookieHooks> }
 
 impl Host for Offline {
     type Bytes = &'static [u8];
+
+    fn cookie_hooks(&self) -> Option<web_page::CookieHooks> { self.hooks }
 
     fn load(&mut self, _: &str, _: &str, _: Destination) -> Result<Resource<Self::Bytes>, Error> {
         panic!("unexpected blocking load")
@@ -353,4 +355,206 @@ fn mouse_hits_scrolled_content_with_client_coordinates_and_reflows_after_callbac
     let m = page.viewport(VIEW, &mut face).unwrap();
     assert_eq!((m.x, m.y, m.client_width), (0, 0, 120));
     check(&page, "log === 'item:78,48'");
+}
+
+const DESKTOP: Viewport = Viewport { width: 800, height: 600, scale: 1 };
+const BLOCKS: &str = "<!doctype html><body style='margin:0'><div id=pad style='height:100px;background:orange'></div>\
+    <div id=rest style='width:1800px;height:1200px'></div>";
+
+fn wheel(page: &mut Page<'_>, dx: f64, dy: f64) -> Result<(), Error> {
+    page.wheel(DESKTOP, &mut Face::default(), WheelInput::new(20.75, 10.375, dx, dy).unwrap())
+}
+
+#[test]
+fn wheel_cancellation_coordinates_and_following_click_match_hydrogen() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = BLOCKS.to_owned() + r#"<script>
+        let stop = true, saved, record, clicked;
+        document.addEventListener('wheel', e => {
+            saved = e;
+            record = e.target.id + ':' + e.clientX + ',' + e.clientY + ':' + e.deltaX + ',' + e.deltaY +
+                ':' + e.deltaMode + ':' + e.isTrusted + ',' + e.cancelable + ':' + scrollX + ',' + scrollY;
+            if (stop) e.preventDefault();
+        }, {passive:false});
+        window.addEventListener('wheel', e => { record += ':' + e.defaultPrevented }, {passive:false});
+        document.addEventListener('click', e => { clicked = e.target.id + ':' + e.pageY });
+    </script>"#;
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Offline::default()).unwrap();
+    wheel(&mut page, 0., 200.).unwrap();
+    check(&page, "record === 'pad:20,10:0,200:0:true,true:0,0:true' && scrollY === 0");
+    check(&page, "saved instanceof WheelEvent && saved instanceof MouseEvent && saved instanceof UIEvent && \
+        saved instanceof Event && saved.composed && saved.bubbles && saved.view === window && saved.detail === 0 && \
+        saved.deltaZ === 0 && saved.wheelDeltaX === 0 && saved.wheelDeltaY === -120 && saved.wheelDelta === -120 && \
+        saved.button === 0 && saved.buttons === 0 && saved.eventPhase === 0 && saved.currentTarget === null && \
+        saved.DOM_DELTA_PIXEL === 0 && WheelEvent.DOM_DELTA_LINE === 1 && WheelEvent.DOM_DELTA_PAGE === 2");
+    check(&page, "try { Object.getOwnPropertyDescriptor(WheelEvent.prototype,'deltaX').get.call({}); false } \
+        catch(e) { e instanceof TypeError }");
+    check(&page, "stop = false; true");
+    wheel(&mut page, 0., 200.).unwrap();
+    check(&page, "record === 'pad:20,10:0,200:0:true,true:0,0:false' && scrollY === 200");
+    wheel(&mut page, 12.5, 34.75).unwrap();
+    cx.heap().collect();
+    check(&page, "record === 'rest:20,10:12.5,34.75:0:true,true:0,200:false' && saved.pageX === 20 && saved.pageY === 210");
+    for (dx, dy, x, y) in [(0.125,0.25,13,235), (-8.,-12.,5,223), (-10000.,10000.,0,715), (0.,0.,0,715)] {
+        wheel(&mut page, dx, dy).unwrap();
+        let m = page.viewport(DESKTOP, &mut Face::default()).unwrap();
+        assert_eq!((m.client_width, m.client_height, m.x, m.y), (785,585,x,y));
+        check(&page, &format!("scrollX === {x} && scrollY === {y}"));
+    }
+    for action in [DOWN, UP] {
+        page.mouse(DESKTOP, &mut Face::default(), MouseInput::new(20., 10., action).unwrap()).unwrap();
+    }
+    check(&page, "clicked === 'rest:725'");
+}
+
+#[test]
+fn wheel_passive_defaults_and_scroll_phases_preserve_job_order() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = BLOCKS.to_owned() + r#"<script>
+        let log = '', pad = document.getElementById('pad');
+        function record(e) {
+            e.preventDefault();
+            log += 'w' + scrollY + e.cancelable + e.defaultPrevented;
+            queueMicrotask(() => { log += 'j' + scrollY });
+        }
+        document.addEventListener('wheel',record);
+        window.addEventListener('scroll', e => { log += 'c' + e.eventPhase }, true);
+        document.addEventListener('scroll', e => {
+            if(e.target === document && e.bubbles && !e.cancelable && e.isTrusted) log += 's' + scrollY;
+            queueMicrotask(() => { log += 'j' });
+        });
+        window.addEventListener('scroll', e => { log += 'b' + e.eventPhase });
+    </script>"#;
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Offline::default()).unwrap();
+    wheel(&mut page, 0., 10.).unwrap();
+    check(&page, "log === 'w10falsefalsej10c1s10jb3'");
+    check(&page, "log = ''; document.removeEventListener('wheel',record); \
+        window.addEventListener('wheel',record,{passive:true,once:true}); true");
+    wheel(&mut page, 0., 10.).unwrap();
+    check(&page, "log === 'w20falsefalsej20c1s20jb3'");
+    check(&page, "log = ''; pad.addEventListener('wheel',record); true");
+    wheel(&mut page, 0., 10.).unwrap();
+    check(&page, "log === 'w20truetruej20' && scrollY === 20");
+    check(&page, "log = ''; pad.removeEventListener('wheel',record); \
+        pad.addEventListener('wheel', () => queueMicrotask(() => { log += 'j' + scrollY })); true");
+    wheel(&mut page, 0., 10.).unwrap();
+    check(&page, "log === 'j20c1s30jb3'");
+}
+
+#[test]
+fn wheel_motion_accumulates_and_skips_dispatch_outside_the_client() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = BLOCKS.to_owned() + r#"<script>
+        let wheels = 0, scrolls = 0, buttons, click;
+        document.addEventListener('wheel', e => { wheels++; buttons = e.buttons }, {passive:false});
+        window.addEventListener('scroll', () => scrolls++);
+        document.addEventListener('click', e => { click = e.target.id });
+    </script>"#;
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Offline::default()).unwrap();
+    for (dx, dy, x, y, scrolls) in [
+        (30.,40.,30,40,1), (0.25,0.25,30,40,1), (0.25,0.25,31,41,2),
+        (0.25,0.25,31,41,2), (0.25,0.25,31,41,2), (-0.5,-0.5,31,41,2),
+        (-0.5,-0.5,30,40,3), (-0.5,-0.5,30,40,3), (-0.5,-0.5,29,39,4),
+        (0.5,-1.5,30,38,5), (-2.5,3.5,27,41,6),
+    ] {
+        wheel(&mut page, dx, dy).unwrap();
+        check(&page, &format!("scrollX === {x} && scrollY === {y} && scrolls === {scrolls}"));
+    }
+    check(&page, "wheels === 11");
+    for (x, y) in [(-0.1,33.), (-1.,33.), (784.9,33.), (785.,33.), (799.,33.), (800.,33.), (10.,590.), (790.,590.)] {
+        page.wheel(DESKTOP, &mut Face::default(), WheelInput::new(x, y, 0., 11.).unwrap()).unwrap();
+    }
+    check(&page, "wheels === 12 && scrolls === 14 && scrollX === 27 && scrollY === 129");
+    page.scroll(DESKTOP, &mut Face::default(), 0, 0).unwrap();
+    page.mouse(DESKTOP, &mut Face::default(), MouseInput::new(20., 10., DOWN).unwrap()).unwrap();
+    wheel(&mut page, 0., 12.).unwrap();
+    page.mouse(DESKTOP, &mut Face::default(), MouseInput::new(20., 10., UP).unwrap()).unwrap();
+    check(&page, "click === 'pad' && buttons === 0 && scrollY === 12");
+}
+
+#[test]
+fn wheel_remeasures_after_blocking_listeners_and_stops_on_host_failure() {
+    use web_page::{CookieError, CookieHooks};
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = BLOCKS.to_owned() + r#"<script>
+        let calls = 0, last = 0;
+        document.addEventListener('wheel', e => {
+            calls++;
+            if(calls === 1) document.getElementById('rest').setAttribute('style','height:600px');
+            if(calls === 2) document.cookie;
+        }, {passive:false});
+        window.addEventListener('scroll', () => { last = scrollY });
+    </script>"#;
+    let hooks = CookieHooks { read: || Err(CookieError::Limit), write: |_| panic!("cookie write") };
+    let mut host = Offline { hooks: Some(hooks), ..Offline::default() };
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut host).unwrap();
+    let input = WheelInput::new(1., 1., 0., 120.).unwrap();
+    for view in [Viewport { width: 0, ..VIEW }, Viewport { height: u32::MAX, ..VIEW }] {
+        assert_eq!(page.wheel(view, &mut Face::default(), input), Err(Error::Limit));
+    }
+    cx.termination_flag().request();
+    assert_eq!(wheel(&mut page, 0., 10.), Err(Error::Interrupted));
+    check(&page, "calls === 0 && last === 0");
+    wheel(&mut page, 0., 300.).unwrap();
+    check(&page, "calls === 1 && last === 100 && scrollY === 100");
+    assert_eq!(wheel(&mut page, 0., -70.), Err(Error::Limit));
+    assert_eq!(page.cookie_error(), Some(CookieError::Limit));
+    check(&page, "calls === 2 && last === 100 && scrollY === 100");
+    wheel(&mut page, 0., -70.).unwrap();
+    check(&page, "calls === 3 && last === 30 && scrollY === 30");
+}
+
+#[test]
+fn wheel_listener_changes_take_effect_during_bubbling_under_collection() {
+    let cx = Context::new(32 << 20, true).unwrap();
+    let html = BLOCKS.to_owned() + r#"<script>
+        let pad = document.getElementById('pad'), order = '', held;
+        function gone() { order += 'removed' }
+        document.addEventListener('wheel', gone);
+        pad.addEventListener('wheel', e => {
+            held = e;
+            order += e.eventPhase;
+            document.removeEventListener('wheel', gone);
+            document.addEventListener('wheel', e => {
+                order += e.eventPhase;
+                queueMicrotask(() => e.preventDefault());
+            }, {once:true, passive:false});
+        }, {once:true});
+        window.addEventListener('wheel', e => { order += ':' + e.defaultPrevented });
+    </script>"#;
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Offline::default()).unwrap();
+    wheel(&mut page, 5., 12.).unwrap();
+    cx.heap().collect();
+    check(&page, "order === '23:true' && held.target === pad && held.deltaX === 5 && held.defaultPrevented && scrollY === 0");
+    wheel(&mut page, 5., 12.).unwrap();
+    check(&page, "order === '23:true:false' && scrollY === 12 && held.target === pad");
+}
+
+#[test]
+fn wheel_passive_page_coordinates_and_mutated_scroll_range_match_hydrogen() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = BLOCKS.to_owned() + r#"<script>
+        let pad = document.getElementById('pad'), rest = document.getElementById('rest'), held;
+        document.addEventListener('wheel', e => { held = e; e.preventDefault() });
+    </script>"#;
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Offline::default()).unwrap();
+    wheel(&mut page, 25., 0.).unwrap();
+    check(&page, "held.pageX === 45 && held.pageY === 10 && held.wheelDelta === -120 && !held.cancelable");
+    wheel(&mut page, -12., 0.).unwrap();
+    check(&page, "held.pageX === 33 && held.wheelDeltaX === 120 && held.wheelDelta === 120");
+    wheel(&mut page, 0., 40.).unwrap();
+    check(&page, "held.pageY === 50 && scrollY === 40");
+    check(&page, "pad.addEventListener('wheel', () => {}, {passive:false}); true");
+    wheel(&mut page, 12.25, 0.).unwrap();
+    check(&page, "held.cancelable && !held.defaultPrevented && held.pageX === 33 && scrollX === 25");
+    check(&page, "pad.addEventListener('wheel', () => rest.setAttribute('style','width:1800px;height:20px'), \
+        {once:true}); true");
+    wheel(&mut page, 0., 50.).unwrap();
+    check(&page, "scrollX === 25 && scrollY === 0 && held.pageY === 50");
+    check(&page, "pad.addEventListener('wheel', () => rest.setAttribute('style','width:1800px;height:1600px'), \
+        {once:true}); true");
+    wheel(&mut page, 0., 50.).unwrap();
+    check(&page, "scrollY === 0");
+    wheel(&mut page, 0., 50.).unwrap();
+    check(&page, "scrollY === 50");
 }
