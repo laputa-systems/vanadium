@@ -13,7 +13,7 @@ const HILL: &str = include_str!("../../../scripts/hill.sh");
 const MAKEFILE: &str = include_str!("../../../Makefile");
 
 const TESTS: [(&str, &str); 9] = [
-    ("built-ins/Map/good.js", "/*---\nflags: [noStrict]\n---*/\n"),
+    ("built-ins/Map/good.js", "/*---\nflags: [noStrict]\n---*/\n// good case\n"),
     ("built-ins/Map/bad.js", "/*---\nflags: [noStrict]\n---*/\n// does: throw\n"),
     ("built-ins/Set/hang.js", "/*---\nflags: [noStrict]\n---*/\n// does: hang\n"),
     ("built-ins/Set/crash.js", "/*---\nflags: [noStrict]\n---*/\n// does: crash\n"),
@@ -326,6 +326,25 @@ fn a_unit_that_passes_only_without_collection_cannot_land() {
     project.hill(&["land", "map"]).fails_with("map is not accepted");
     assert_eq!(project.git(".", &["rev-parse", "main"]), main);
     assert!(!project.root.join("conformance/passing/test262.built-ins.Map.txt").exists());
+}
+
+#[test]
+fn a_dependency_wait_accepts_only_passing_or_explicitly_unsupported_cases() {
+    let project = Project::new("honest");
+    project.write("conformance/waiting.tsv", "test262/built-ins/Map/good.js\trest\n");
+    project.commit(".");
+    project.hill(&["claim", "map", "w"]).succeeds();
+    let lane = ".work/wt/w";
+    project.write(".work/wt/w/crates/map/lib.rs", "");
+    for (action, expected) in [("throw", "fail"), ("quit", "fail"), ("crash", "crash"), ("hang", "timeout")] {
+        project.engine(&format!("wait-{action}"));
+        let shell = project.root.join("target/debug/vsh");
+        let result = project.command(lane, CLIMB, &["unit", "map", "--timeout=1", "--engine", shell.to_str().unwrap()]);
+        assert_eq!(result.code, Some(1), "{}", result.text);
+        holds(&result.text, &[&format!("1 cases: 1 {expected}"), "1 open cases"]);
+    }
+    project.engine("lacks-everything-else");
+    holds(&project.climb_in(lane, &["unit", "map"]).succeeds(), &["1 cases: 1 unsupported", "ACCEPTANCE: met"]);
 }
 
 #[test]

@@ -78,18 +78,16 @@ impl Project {
     }
 
     /// Passing cases that no longer pass. Timeouts are run again alone, because a busy host causes them too.
-    fn regressions(&self, runner: &Runner, results: &mut Results) -> Result<Vec<(CaseId, Outcome)>, String> {
-        let slow: BTreeSet<CaseId> = self
-            .score
-            .regressions(results)
-            .into_iter()
-            .filter(|(_, outcome)| *outcome == Outcome::Timeout)
+    fn regressions(&self, runner: &Runner, results: &mut Results, owned: &BTreeSet<CaseId>) -> Result<Results, String> {
+        let slow: BTreeSet<CaseId> = results.iter()
+            .filter(|(id, outcome)| *outcome == Outcome::Timeout && (owned.contains(id) || self.score.passing.contains(id)))
             .map(|(id, _)| id.clone())
             .collect();
         for (test, mode) in self.suite.cases().filter(|(test, mode)| slow.contains(&CaseId::new(test, *mode))) {
-            let outcome = runner.report(test, mode)?.outcome;
-            let id = CaseId::new(test, mode);
-            results.iter_mut().filter(|(other, _)| *other == id).for_each(|result| result.1 = outcome.clone());
+            let (id, outcome) = runner.run(&[(test, mode)])?.pop().ok_or("missing retry result")?;
+            println!("{id}: timeout, retry alone: {}", outcome.describe());
+            let original = results.iter_mut().find(|(other, _)| *other == id).ok_or("missing timed-out case")?;
+            original.1 = outcome;
         }
         Ok(self.score.regressions(results).into_iter().cloned().collect())
     }
@@ -179,7 +177,7 @@ pub fn run(selectors: &[String], options: &Options) -> Done {
         return Err(format!("no admitted case matches {}", selectors.join(" ")));
     }
     let mut results = runner.run(&cases)?;
-    let regressions = project.regressions(&runner, &mut results)?;
+    let regressions = project.regressions(&runner, &mut results, &BTreeSet::new())?;
     print_results(&results, options.failures);
     print_problems("Regressions", &regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect::<Vec<_>>());
     if selectors.is_empty() && options.engine.is_none() {
@@ -241,9 +239,13 @@ pub fn unit(name: &str, options: &Options) -> Done {
     let wanted = |id: &CaseId| closing.contains(id) || others.contains(id);
     let cases: Vec<_> = project.suite.cases().filter(|(test, mode)| wanted(&CaseId::new(test, *mode))).collect();
     let mut results = runner.run(&cases)?;
-    let regressions = project.regressions(&runner, &mut results)?;
+    let regressions = project.regressions(&runner, &mut results, &closing)?;
     print_results(&results, options.failures);
-    let open = results.iter().filter(|(id, outcome)| *outcome != Outcome::Pass && due.contains(id)).count();
+    let open = results.iter().filter(|(id, outcome)| match outcome {
+        Outcome::Pass => false,
+        Outcome::Unsupported(_) => due.contains(id),
+        _ => closing.contains(id),
+    }).count();
     let regressions: Vec<String> = regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect();
     print_problems("Regressions", &regressions);
     let pages: Vec<_> = project.areas.iter()

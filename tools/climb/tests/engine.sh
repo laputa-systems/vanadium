@@ -14,6 +14,7 @@ for argument; do
 	case $argument in --*=*) path=${argument#*=} ;; *) continue ;; esac
 	source=$(cat "$path") || exit 2
 	case $honesty in
+	wait-*) case $source in *'// good case'*) source="// does: ${honesty#wait-}" ;; esac ;;
 	claims-success) [ "${path##*/}" = last.js ] || continue ;;
 	rejects-everything) fail 1 'uncaught parse SyntaxError: no' ;;
 	lacks-everything-else)

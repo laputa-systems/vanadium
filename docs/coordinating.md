@@ -33,7 +33,11 @@ The harness catches wrong results, not bad code. Read each branch for:
 | `web.tsv`, `wpt.digest` | Non-overlapping WPT paths, owners, document and subtest counts, and blob ID of the [verified target](page-shell.md#grading-a-page) | Coordinator |
 | `not-needed.tsv` | V8 files outside the project | Coordinator |
 
-When a worker shows that a case needs another unit, add it to `waiting.tsv`. Do not relax the case.
+When a worker shows that a case needs another unit, add it to `waiting.tsv`.
+The case still runs and must pass or report an unsupported feature until
+the dependency lands. A crash, ordinary failure, unproven pass or timeout
+blocks acceptance. A timed-out unit case gets one isolated retry with the
+same limit and the same controls. Every recorded pass stays protected.
 
 Web units owe the entire area listed in `web.tsv`. There are no per-case
 waits in that table. When a unit lands, its entry in `landed.tsv`
