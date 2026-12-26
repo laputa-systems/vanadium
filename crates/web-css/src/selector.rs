@@ -2,19 +2,40 @@ use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, Error, Index, Result};
 
 use crate::syntax;
-use ParseError::Invalid;
+use SelectorError::Invalid;
 
-#[derive(Clone, Copy, Debug)]
-enum ParseError {
+/// A syntax error or a failure to process a selector within the supported bounds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectorError {
+    /// The selector is invalid in this grammar.
     Invalid,
+    /// A feature is unsupported or a resource limit was reached.
     Failed(Error),
 }
 
-impl From<Error> for ParseError {
+impl std::fmt::Display for SelectorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Invalid => f.write_str("invalid CSS selector"),
+            Self::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SelectorError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Invalid => None,
+            Self::Failed(error) => Some(error),
+        }
+    }
+}
+
+impl From<Error> for SelectorError {
     fn from(error: Error) -> Self { Self::Failed(error) }
 }
 
-type Parsed<T> = std::result::Result<T, ParseError>;
+pub(super) type Parsed<T> = std::result::Result<T, SelectorError>;
 
 #[derive(Debug)]
 enum Logical { Is, Where, Not }
@@ -66,11 +87,12 @@ fn attribute_value(input: &mut &str) -> Parsed<String> {
                 Some(escaped @ ('\\' | '\'' | '"')) => text.push(escaped),
                 _ => return Err(Unsupported("CSS attribute escape").into()),
             },
-            '\0' | '\n' | '\r' | '\x0c' => return Err(Unsupported("CSS attribute string").into()),
+            '\0' => return Err(Unsupported("CSS attribute string").into()),
+            '\n' | '\r' | '\x0c' => return Err(Invalid),
             _ => text.push(c),
         }
     }
-    Err(Unsupported("unterminated attribute string").into())
+    Err(Invalid)
 }
 
 impl Comparison {
@@ -347,12 +369,9 @@ fn previous_element(
 }
 
 impl Selector {
-    pub fn parse(input: &str) -> Result<Self> {
-        if input.len() > 4096 { return Err(Limit); }
-        Self::parse_nested(input, 0, &mut 64).map_err(|error| match error {
-            Invalid => Unsupported("invalid CSS selector"),
-            ParseError::Failed(error) => error,
-        })
+    pub fn parse(input: &str) -> Parsed<Self> {
+        if input.len() > 4096 { return Err(Limit.into()); }
+        Self::parse_nested(input, 0, &mut 64)
     }
 
     fn parse_nested(mut input: &str, depth: usize, remaining: &mut usize) -> Parsed<Self> {
@@ -400,7 +419,24 @@ impl Selector {
     }
 
     fn pseudo(input: &mut &str, depth: usize, remaining: &mut usize) -> Parsed<(Test, [u8; 3])> {
+        let double = input.starts_with(':');
+        if double { *input = &input[1..]; }
         let name = ident(input)?.to_ascii_lowercase();
+        let legacy = matches!(name.as_str(), "before" | "after" | "first-line" | "first-letter");
+        if double || legacy {
+            if depth != 0 { return Err(Invalid); }
+            if legacy || name.starts_with('-') || matches!(name.as_str(),
+                "backdrop" | "checkmark" | "column" | "cue" | "cue-region" | "details-content"
+                | "file-selector-button" | "grammar-error" | "highlight" | "marker" | "part"
+                | "picker" | "picker-icon" | "placeholder" | "scroll-button" | "scroll-marker"
+                | "scroll-marker-group" | "search-text" | "selection" | "slotted" | "spelling-error"
+                | "target-text" | "view-transition" | "view-transition-group" | "view-transition-group-children"
+                | "view-transition-image-pair" | "view-transition-new" | "view-transition-old"
+            ) {
+                return Err(Unsupported("CSS pseudo-element").into());
+            }
+            return Err(Invalid);
+        }
         let function = match name.as_str() {
             "is" => Logical::Is,
             "where" => Logical::Where,
@@ -591,17 +627,17 @@ mod tests {
     #[test]
     fn forgiving_lists_do_not_hide_feature_gaps_or_limits() {
         for input in [":not()", ":not(a,)", ":not(,a)", ":not(a, :unknown)", ":is", ":where(", ":not(::before)"] {
-            assert!(matches!(Selector::parse(input), Err(Unsupported("invalid CSS selector"))), "{input}");
+            assert!(matches!(Selector::parse(input), Err(Invalid)), "{input}");
         }
         for input in [":is(*, :hover)", ":where(.a, :has(.x))", ":not(:is(.x, :focus))"] {
-            assert!(matches!(Selector::parse(input), Err(Unsupported("CSS pseudo-class"))), "{input}");
+            assert!(matches!(Selector::parse(input), Err(SelectorError::Failed(Unsupported("CSS pseudo-class")))), "{input}");
         }
-        assert!(matches!(Selector::parse(":is(*, :nth-child(2 of p))"), Err(Unsupported("CSS filtered sibling position"))));
+        assert!(matches!(Selector::parse(":is(*, :nth-child(2 of p))"), Err(SelectorError::Failed(Unsupported("CSS filtered sibling position")))));
         for input in ["~p", "+b", "p+", "p~", "p++b", "p + ~ b", "p ~ > b", ":not(a+, b)"] {
-            assert!(matches!(Selector::parse(input), Err(Unsupported("invalid CSS selector"))), "{input}");
+            assert!(matches!(Selector::parse(input), Err(Invalid)), "{input}");
         }
         for input in [":is(*, p || b)", ":where(a~b&c)"] {
-            assert!(matches!(Selector::parse(input), Err(Unsupported("CSS combinator"))), "{input}");
+            assert!(matches!(Selector::parse(input), Err(SelectorError::Failed(Unsupported("CSS combinator")))), "{input}");
         }
         let nested = |n| format!("{}p{}", ":is(".repeat(n), ")".repeat(n));
         assert!(Selector::parse(&nested(16)).is_ok());
@@ -613,7 +649,7 @@ mod tests {
             format!(":is(p, .{})", "a".repeat(129)),
             format!("{} {} {}", ids.repeat(10), ids.repeat(10), ids.repeat(10)),
         ] {
-            assert!(matches!(Selector::parse(&input), Err(Limit)), "{input}");
+            assert!(matches!(Selector::parse(&input), Err(SelectorError::Failed(Limit))), "{input}");
         }
     }
 
@@ -675,13 +711,18 @@ mod tests {
     #[test]
     fn unsupported_syntax_cannot_become_a_partial_match() {
         for input in [
-            "[]", "[a=]", "[a?=b]", "[a~=]", "[a='x]", "[a='x' t]", "[a i]", "[x='a'i i]",
-            "[x='a\nb']", "[a=42]", "[a=-1]", "[x]x", "[ns|x]",
-            ":not(:empty,)", "::before", ":root()", ":nth-child", ":nth-child()", ":nth-child(n 3)",
-            ":nth-child(2 n)", ":nth-child(n++3)", ":nth-child(n+-2)", ":nth-child(2 of .x)",
-            ":nth-child(1.5n)", ":nth-child(2147483648n)", ":nth-child(n-9223372036854775808)",
+            "[]", "[a=]", "[a?=b]", "[a~=]", "[a='x' t]", "[a i]", "[x='a'i i]",
+            "[a=42]", "[a=-1]", "[x]x", "[a='x]", "[x='a\nb']",
+            ":not(:empty,)", ":root()", ":nth-child", ":nth-child()", ":nth-child(n 3)",
+            ":nth-child(2 n)", ":nth-child(n++3)", ":nth-child(n+-2)", ":nth-child(1.5n)",
         ] {
-            assert!(matches!(Selector::parse(input), Err(Unsupported(_))), "{input}");
+            assert!(matches!(Selector::parse(input), Err(Invalid)), "{input}");
+        }
+        for input in [
+            "[ns|x]", "::before", ":after", ":nth-child(2 of .x)",
+            ":nth-child(2147483648n)", ":nth-child(n-9223372036854775808)",
+        ] {
+            assert!(matches!(Selector::parse(input), Err(SelectorError::Failed(Unsupported(_)))), "{input}");
         }
     }
 
@@ -692,7 +733,7 @@ mod tests {
             format!("[x='{}']", "a".repeat(1025)), format!(":nth-child({})", "1".repeat(129)),
             " ".repeat(4097),
         ] {
-            assert!(matches!(Selector::parse(&input), Err(Limit)));
+            assert!(matches!(Selector::parse(&input), Err(SelectorError::Failed(Limit))));
         }
         let comparison = Comparison::Value { op: Operator::Contains, value: "aaaaab".into(), insensitive: true };
         assert_eq!(comparison.matches(Some(&"a".repeat(128)), &mut 200), Err(Limit));

@@ -79,6 +79,7 @@ web-scroll-messages
 web-scroll-paint
 web-select-markup
 web-selector-api
+web-selector-errors
 web-selector-functions
 web-selector-siblings
 web-selectors

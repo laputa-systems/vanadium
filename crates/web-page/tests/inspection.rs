@@ -113,9 +113,11 @@ fn invalid_scopes_limits_and_cancellation_do_not_leave_pending_stops() {
     for node in [7, u32::MAX] {
         assert!(matches!(page.outer_html(node), Err(Error::Failed(_))));
     }
-    for selector in [&[0xd800][..], &[], &[42, 44]] {
-        assert!(matches!(page.query_selector(0, selector), Err(Error::Unsupported(_))));
+    for selector in ["", "*,", "body)", ":not(p,)", "[x"] {
+        assert!(matches!(page.query_selector(0, source(selector).as_slice()), Err(Error::Failed(_))));
     }
+    assert!(matches!(page.query_selector(0, &[0xd800]), Err(Error::Unsupported(_))));
+    assert!(matches!(page.query_selector(0, source(":hover").as_slice()), Err(Error::Unsupported(_))));
     let oversized = source(&" ".repeat(web_protocol::MAX_SELECTOR / 2 + 1));
     assert_eq!(page.query_selector(0, oversized.as_slice()), Err(Error::Limit));
     cx.termination_flag().request();

@@ -71,12 +71,24 @@ fn parses_the_whole_list_and_checks_the_receiver_before_conversion() {
     for script in [
         "document.querySelector('html,')",
         "document.body.querySelector('')",
-        "document.body.matches('body, :hover')",
+        "document.querySelectorAll('main[')",
+        "document.body.querySelectorAll(':not(a,:unknown)')",
         "document.body.matches('body, p + ~ b')",
         "document.querySelector('p +')",
+        "document.querySelector('::unknown')",
+        "document.querySelector(':not(::after)')",
+        "document.querySelector(':where([x, p)')",
         "document.querySelector(':not(~ p)')",
         "document.body.closest('body { color:red }')",
         "document.querySelector('p[title=\"broken]')",
+    ] {
+        check(&page, &format!("try {{ {script}; false }} catch (e) {{ \
+            e instanceof DOMException && e.name === 'SyntaxError' && e.code === 12 }}"));
+    }
+    for script in [
+        "document.body.matches('body, :hover')",
+        "document.body.matches('::before')",
+        "document.body.matches(':nth-child(2 of p)')",
     ] {
         assert!(page.evaluate(source(script).as_slice()).is_err(), "{script}");
         assert!(matches!(cx.take_stop(), Some(Stop::Unsupported(_))), "{script}");
@@ -155,6 +167,7 @@ fn nested_functions_preserve_scope_sibling_positions_and_tree_order() {
         ("#a:not(:where(#b)),:is(#c,#d)", "ac"),
         (":IS(:WHERE(.hit),:not(#b))", "ac"),
         (":is(::before, #b)", "b"),
+        (":is({p, #a}, #b)", "b"),
         (":is(> p, #b)", "b"),
         (":not(#x, .hit)", "b"),
         (":not(:scope > p)", "b"),
@@ -168,10 +181,11 @@ fn nested_functions_preserve_scope_sibling_positions_and_tree_order() {
     cx.heap().collect();
     check(&page, "first.removeAttribute('class'); !first.matches(':is(.hit)') && \
         box.querySelector(':where(.hit)').id === 'c'");
+    for selector in [":not()", ":not(#a,)", ":not(.hit, :unknown)"] {
+        check(&page, &format!("try {{ box.querySelectorAll('{selector}'); false }} \
+            catch (e) {{ e instanceof DOMException && e.name === 'SyntaxError' }}"));
+    }
     for (selector, reason) in [
-        (":not()", "invalid CSS selector"),
-        (":not(#a,)", "invalid CSS selector"),
-        (":not(.hit, :unknown)", "invalid CSS selector"),
         (":where(*, :hover)", "CSS pseudo-class"),
         (":is(:not(:has(p)), p)", "CSS pseudo-class"),
     ] {
@@ -264,4 +278,14 @@ fn sibling_cascade_and_live_matches_follow_mutation_while_lists_stay_static() {
         old.length === 1 && old[0] === b && document.querySelectorAll('.lead ~ div').length === 0 && \
         !b.matches('.lead + div')");
     check_color(&mut page, [255, 0, 0, 255]);
+}
+
+#[test]
+fn invalid_style_lists_drop_the_whole_rule_but_forgiving_lists_keep_valid_branches() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<style>body, {unknown:value} :where(:not(a,),body){margin:0;background:blue} \
+        body, :unknown{background:red} body,,p{background:red} body:not(p,){background:red}</style><body>";
+    let mut page = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    let frame = page.render(web_page::Viewport { width: 4, height: 4, scale: 1 }).unwrap();
+    assert!(frame.as_slice().chunks_exact(4).all(|pixel| pixel == [0, 0, 255, 255]));
 }

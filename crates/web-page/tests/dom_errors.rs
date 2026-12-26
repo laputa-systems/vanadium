@@ -85,3 +85,17 @@ fn name_limits_are_distinct_from_invalid_characters() {
         check(&page, &format!("document.body.setAttribute('{name}', 'x'); document.body.getAttribute('{name}') === 'x'"));
     }
 }
+
+#[test]
+fn selector_syntax_errors_keep_the_document_brand_after_conversion() {
+    let cx = Context::new(16 << 20, true).unwrap();
+    let page = Page::load(&cx, "/", b"<body>", &mut Inline).unwrap();
+    check(&page, "let saved = DOMException; let seen = 0; let failure; \
+        let bad = {toString() { seen++; Object.defineProperty(window, 'DOMException', \
+            {get() { throw 42 }}); return 'body,' }}; \
+        try { document.querySelectorAll(bad); false } catch (e) { failure = e; seen === 1 }");
+    cx.heap().collect();
+    check(&page, "failure instanceof saved && failure instanceof Error && !(failure instanceof SyntaxError) && \
+        failure.code === saved.SYNTAX_ERR && failure.code === 12 && failure.name === 'SyntaxError' && \
+        Object.prototype.toString.call(failure) === '[object DOMException]'");
+}
