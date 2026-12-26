@@ -1,11 +1,11 @@
-//! Partial port of V8 src/parsing/parser-base.h: no static initialization blocks
+//! Partial port of V8 src/parsing/parser-base.h: no module declarations
 //! Partial port of V8 src/parsing/parser.cc: no module declarations or lazy parsing
 //! Partial port of V8 src/ast/scopes.cc: declaration conflicts without resolution
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::scanner::{Scanner, Symbol, Symbol::Operator, Token, Value};
-use crate::{Binding, BindingProperty, BindingTarget, Case, ClassField, ClassMethod, Error, ErrorKind, Flavor, Function, Goal, Id, Kind, Method, Node, ObjectProperty, Op, Program, Scope};
+use crate::{Binding, BindingProperty, BindingTarget, Case, ClassElement, ClassField, ClassMethod, Error, ErrorKind, Flavor, Function, Goal, Id, Kind, Method, Node, ObjectProperty, Op, Program, Scope};
 
 type Result<T> = std::result::Result<T, Error>;
 type RegExpCheck<'a> = dyn FnMut(&[u16], &[u16]) -> std::result::Result<(), ErrorKind> + 'a;
@@ -37,7 +37,7 @@ pub fn parse(
             scopes: vec![Scope { parent: None, bindings: Default::default() }],
         },
         scope: 0, function_scope: 0, loops: 0, switches: 0, vars: Vec::new(), flavor: Flavor::Normal,
-        super_access: SuperAccess::None, in_params: false, ban_arguments: false,
+        super_access: SuperAccess::None, in_params: false, ban_arguments: false, in_static_block: false,
         labels: Vec::new(), cover: Cover::default(),
         ordinary_block_functions: BTreeSet::new(), duplicate_proto: Vec::new(),
         private: Vec::new(), new_target: false,
@@ -98,6 +98,11 @@ struct PrivateScope {
     references: BTreeMap<String, usize>,
 }
 
+enum Initializer {
+    Field,
+    StaticBlock(usize),
+}
+
 enum Form {
     Declaration(Flavor),
     Expression(Flavor),
@@ -120,6 +125,7 @@ struct Parser<'a> {
     super_access: SuperAccess,
     in_params: bool,
     ban_arguments: bool,
+    in_static_block: bool,
     labels: Vec<(String, bool)>,
     cover: Cover,
     ordinary_block_functions: BTreeSet<(usize, String)>,
@@ -229,7 +235,7 @@ impl Parser<'_> {
             || (strict && matches!(name, Symbol::Implements | Symbol::Interface | Symbol::Let | Symbol::Package | Symbol::Private |
                 Symbol::Protected | Symbol::Public | Symbol::Static | Symbol::Yield))
             || (binding && strict && matches!(name, Symbol::Eval | Symbol::Arguments))
-            || ((self.goal == Goal::Module || self.flavor.is_async()) && name == Symbol::Await)
+            || ((self.goal == Goal::Module || self.flavor.is_async() || self.in_static_block) && name == Symbol::Await)
             || (self.flavor.is_generator() && name == Symbol::Yield)
         {
             return Err(self.invalid());
@@ -239,7 +245,7 @@ impl Parser<'_> {
 
     fn check_identifier_reference(&self, name: Symbol) -> Result<()> {
         if self.ban_arguments && name == Symbol::Arguments {
-            return Err(self.error(ErrorKind::Syntax("'arguments' is not allowed in class field initializers")));
+            return Err(self.error(ErrorKind::Syntax("'arguments' is not allowed in class field initializers or static blocks")));
         }
         self.check_name(name, false)
     }
@@ -290,6 +296,10 @@ impl Parser<'_> {
         if let Some(param) = catch {
             self.declare(param, Binding::Catch)?;
         }
+        self.finish_block(start, parent)
+    }
+
+    fn finish_block(&mut self, start: usize, parent: usize) -> Result<Id> {
         let mut body = Vec::new();
         while !self.eat(Symbol::RBrace)? {
             body.push(self.statement_list_item()?);
@@ -388,7 +398,7 @@ impl Parser<'_> {
                 declaration
             }
             Symbol::Return => {
-                if self.function_scope == 0 {
+                if self.function_scope == 0 || self.in_static_block {
                     return Err(self.error(ErrorKind::Syntax("Illegal return statement")));
                 }
                 self.bump()?;
@@ -819,12 +829,13 @@ impl Parser<'_> {
             (false, false) => Flavor::Normal,
         };
         let name = if declaration || self.look.symbol() != Symbol::LParen {
-            let enclosing = self.flavor;
+            let enclosing = (self.flavor, self.in_static_block);
             if !declaration {
                 self.flavor = flavor;
+                self.in_static_block = false;
             }
             let name = self.name()?;
-            self.flavor = enclosing;
+            (self.flavor, self.in_static_block) = enclosing;
             if declaration {
                 let annex_b = self.scope != self.function_scope && !self.program.strict && flavor == Flavor::Normal;
                 if !annex_b || self.ordinary_block_functions.insert((self.scope, name.clone())) {
@@ -874,6 +885,7 @@ impl Parser<'_> {
             Form::Arrow(_, f) => (*f, None, self.super_access),
         };
         let outer_context = (self.super_access, self.in_params, self.new_target, self.ban_arguments);
+        let in_static_block = std::mem::take(&mut self.in_static_block);
         self.ban_arguments &= arrow;
         self.new_target |= !arrow;
         let labels = std::mem::take(&mut self.labels);
@@ -936,6 +948,7 @@ impl Parser<'_> {
         let scope = self.scope;
         (self.program.strict, self.function_scope, self.loops, self.switches, self.flavor) = saved;
         (self.super_access, self.in_params, self.new_target, self.ban_arguments) = outer_context;
+        self.in_static_block = in_static_block;
         self.labels = labels;
         self.cover = cover;
         self.scope = parent;
@@ -1596,6 +1609,41 @@ impl Parser<'_> {
     }
 
 
+    fn class_initializer(&mut self, initializer: Initializer) -> Result<Id> {
+        let saved = (self.super_access, self.new_target, self.flavor, self.function_scope);
+        let context = (self.in_params, self.ban_arguments, self.in_static_block);
+        let cover = std::mem::take(&mut self.cover);
+        self.super_access = SuperAccess::Property;
+        self.new_target = true;
+        self.flavor = Flavor::Normal;
+        self.ban_arguments = true;
+        self.in_params = false;
+        self.in_static_block = matches!(initializer, Initializer::StaticBlock(_));
+        let id = match initializer {
+            Initializer::Field => {
+                self.function_scope = self.scope;
+                self.expr(2)?
+            }
+            Initializer::StaticBlock(start) => {
+                self.expect(Symbol::LBrace)?;
+                let parent = self.scope();
+                self.function_scope = self.scope;
+                let loops = std::mem::take(&mut self.loops);
+                let switches = std::mem::take(&mut self.switches);
+                let labels = std::mem::take(&mut self.labels);
+                let block = self.finish_block(start, parent)?;
+                self.loops = loops;
+                self.switches = switches;
+                self.labels = labels;
+                block
+            }
+        };
+        (self.super_access, self.new_target, self.flavor, self.function_scope) = saved;
+        (self.in_params, self.ban_arguments, self.in_static_block) = context;
+        self.cover = cover;
+        Ok(id)
+    }
+
     fn class(&mut self, declaration: bool) -> Result<Id> {
         let start = self.bump()?.start;
         let outer_strict = self.program.strict;
@@ -1613,8 +1661,7 @@ impl Parser<'_> {
         }
         let extends = if self.eat(Symbol::Extends)? { Some(self.expr(18)?) } else { None };
         self.expect(Symbol::LBrace)?;
-        let mut methods = Vec::new();
-        let mut fields = Vec::new();
+        let mut elements = Vec::new();
         self.private.push(PrivateScope::default());
         let mut constructor = false;
         while !self.eat(Symbol::RBrace)? {
@@ -1623,9 +1670,11 @@ impl Parser<'_> {
             }
             let is_static = self.look.symbol() == Symbol::Static && !matches!(self.peek_next()?.symbol(), Symbol::LParen | Operator(Op::Assign) | Symbol::Semicolon | Symbol::RBrace);
             if is_static {
-                self.bump()?;
+                let at = self.bump()?.start;
                 if self.look.symbol() == Symbol::LBrace {
-                    return Err(self.error(ErrorKind::Unsupported("static block")));
+                    let block = self.class_initializer(Initializer::StaticBlock(at))?;
+                    elements.push(ClassElement::StaticBlock(block));
+                    continue;
                 }
             }
             let at = self.look.start;
@@ -1642,21 +1691,10 @@ impl Parser<'_> {
                     return Err(self.invalid());
                 }
                 let value = if self.eat(Operator(Op::Assign))? {
-                    let saved = (self.super_access, self.new_target, self.flavor, self.function_scope);
-                    let ban_arguments = std::mem::replace(&mut self.ban_arguments, true);
-                    let cover = std::mem::take(&mut self.cover);
-                    self.super_access = SuperAccess::Property;
-                    self.new_target = true;
-                    self.flavor = Flavor::Normal;
-                    self.function_scope = self.scope;
-                    let expr = self.expr(2)?;
-                    (self.super_access, self.new_target, self.flavor, self.function_scope) = saved;
-                    self.ban_arguments = ban_arguments;
-                    self.cover = cover;
-                    Some(expr)
+                    Some(self.class_initializer(Initializer::Field)?)
                 } else { None };
                 self.semicolon()?;
-                fields.push(ClassField { key, computed, is_static, value });
+                elements.push(ClassElement::Field(ClassField { key, computed, is_static, value }));
                 continue;
             }
             let form = if !is_static && named("constructor") {
@@ -1669,7 +1707,7 @@ impl Parser<'_> {
                 Form::Method(accessor.unwrap_or(Method::Ordinary), flavor)
             };
             let function = self.function_body(at, None, form)?;
-            methods.push(ClassMethod { key, computed, is_static, function });
+            elements.push(ClassElement::Method(ClassMethod { key, computed, is_static, function }));
         }
         let scope = self.private.pop().ok_or_else(|| self.invalid())?;
         for (name, offset) in scope.references {
@@ -1680,7 +1718,7 @@ impl Parser<'_> {
                 outer.references.entry(name).or_insert(offset);
             }
         }
-        let class = self.node(start, Kind::Class { name, extends, methods, fields, declaration })?;
+        let class = self.node(start, Kind::Class { name, extends, elements, declaration })?;
         self.scope = parent;
         self.program.strict = outer_strict;
         Ok(class)
