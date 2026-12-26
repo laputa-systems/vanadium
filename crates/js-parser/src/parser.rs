@@ -1,11 +1,11 @@
-//! Partial port of V8 src/parsing/parser-base.h: ordinary functions and statements
+//! Partial port of V8 src/parsing/parser-base.h: no assignment patterns or private class elements
 //! Partial port of V8 src/parsing/parser.cc: no module declarations or lazy parsing
 //! Partial port of V8 src/ast/scopes.cc: declaration conflicts without resolution
 
 use std::collections::BTreeSet;
 
 use crate::scanner::{Scanner, Token, Value};
-use crate::{Binding, Case, Error, ErrorKind, Flavor, Function, Goal, Id, Kind, Method, Node, Op, Program, Scope};
+use crate::{Binding, BindingProperty, BindingTarget, Case, ClassMethod, Error, ErrorKind, Flavor, Function, Goal, Id, Kind, Method, Node, Op, Program, Scope};
 
 type Result<T> = std::result::Result<T, Error>;
 type RegExpCheck<'a> = dyn FnMut(&[u16], &[u16]) -> std::result::Result<(), ErrorKind> + 'a;
@@ -37,8 +37,9 @@ pub fn parse(
             scopes: vec![Scope { parent: None, bindings: Default::default() }],
         },
         scope: 0, function_scope: 0, loops: 0, switches: 0, vars: Vec::new(), flavor: Flavor::Normal,
+        super_access: SuperAccess::None, in_params: false,
     };
-    parser.program.body = parser.body("<end>")?;
+    parser.program.body = parser.body("<end>", true)?;
     for (mut scope, target, name, offset) in parser.vars {
         while scope != target {
             let block = &parser.program.scopes[scope];
@@ -52,11 +53,28 @@ pub fn parse(
     Ok(parser.program)
 }
 
+#[derive(Default)]
+struct Parameters {
+    names: Vec<String>,
+    defaults: Vec<(usize, Id)>,
+    rest: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum SuperAccess { None, Property, Constructor }
+
+struct PropertyName {
+    id: Id,
+    computed: bool,
+    ident: Option<String>,
+}
+
 enum Form {
     Declaration(Flavor),
     Expression(Flavor),
-    Arrow,
+    Arrow(Parameters),
     Method(Method),
+    DerivedConstructor,
 }
 
 struct Parser<'a> {
@@ -70,6 +88,8 @@ struct Parser<'a> {
     scope: usize,
     function_scope: usize,
     flavor: Flavor,
+    super_access: SuperAccess,
+    in_params: bool,
     loops: usize,
     switches: usize,
     vars: Vec<(usize, usize, String, usize)>,
@@ -125,7 +145,7 @@ impl Parser<'_> {
         if id.0 >= 256 * 1024 {
             return Err(self.error(ErrorKind::Limit));
         }
-        self.program.nodes.push(Node { start, end: self.end, scope: self.scope, kind });
+        self.program.nodes.push(Node { start, end: self.end, scope: self.scope, kind, proto_setter: false });
         Ok(id)
     }
 
@@ -181,7 +201,7 @@ impl Parser<'_> {
         }
     }
 
-    fn body(&mut self, until: &str) -> Result<Vec<Id>> {
+    fn body(&mut self, until: &str, simple_parameters: bool) -> Result<Vec<Id>> {
         let mut directives = true;
         let mut body = Vec::new();
         while self.look.text() != until {
@@ -192,7 +212,12 @@ impl Parser<'_> {
             let id = self.statement(true)?;
             if directives {
                 directives = matches!(self.program.node(id).kind, Kind::Expression(e) if self.program.node(e).end == end);
-                self.program.strict |= strict && directives;
+                if strict && directives {
+                    if !simple_parameters {
+                        return Err(self.error(ErrorKind::Syntax("Illegal 'use strict' directive in function with non-simple parameter list")));
+                    }
+                    self.program.strict = true;
+                }
             }
             body.push(id);
         }
@@ -305,7 +330,9 @@ impl Parser<'_> {
             "import" | "export" if self.goal == Goal::Module && self.scope == 0 => {
                 return Err(self.error(ErrorKind::Unsupported("module declaration")));
             }
-            "class" | "debugger" | "with" if self.look.text() != "with" || !self.program.strict => {
+            "class" if list => return self.class(true),
+            "class" => return Err(self.invalid()),
+            "debugger" | "with" if self.look.text() != "with" || !self.program.strict => {
                 return Err(self.error(ErrorKind::Unsupported("statement")));
             }
             _ => {
@@ -324,26 +351,116 @@ impl Parser<'_> {
             _ => Binding::Var,
         };
         let mut entries = Vec::new();
+        let mut patterns = Vec::new();
         loop {
-            if matches!(self.look.text(), "{" | "[") {
-                return Err(self.error(ErrorKind::Unsupported("destructuring")));
-            }
-            let name = self.name()?;
-            if name == "let" && binding != Binding::Var {
-                return Err(self.invalid());
-            }
-            self.declare(&name, binding)?;
+            let target = if matches!(self.look.text(), "{" | "[") {
+                BindingTarget::Pattern(self.pattern(binding)?)
+            } else {
+                let name = self.name()?;
+                self.declare_variable(&name, binding)?;
+                BindingTarget::Name(name)
+            };
             let init = if self.eat("=")? {
                 Some(self.nested(|p| p.expression(2, !in_loop))?)
-            } else if binding == Binding::Const && !(in_loop && matches!(self.look.text(), "of" | "in")) {
-                return Err(self.error(ErrorKind::Syntax("Missing initializer in const declaration")));
+            } else if (binding == Binding::Const || matches!(target, BindingTarget::Pattern(_))) &&
+                !(in_loop && matches!(self.look.text(), "of" | "in")) {
+                return Err(self.error(ErrorKind::Syntax("Missing initializer in declaration")));
             } else { None };
-            entries.push((name, init));
+            match target {
+                BindingTarget::Name(name) if patterns.is_empty() => entries.push((name, init)),
+                target => {
+                    patterns.extend(entries.drain(..).map(|(n, i)| (BindingTarget::Name(n), i)));
+                    patterns.push((target, init));
+                }
+            }
             if !self.eat(",")? {
                 break;
             }
         }
-        Ok(Kind::Declaration(binding, entries))
+        if patterns.is_empty() {
+            Ok(Kind::Declaration(binding, entries))
+        } else {
+            Ok(Kind::PatternDeclaration(binding, patterns))
+        }
+    }
+
+    fn declare_variable(&mut self, name: &str, binding: Binding) -> Result<()> {
+        if name == "let" && binding != Binding::Var {
+            return Err(self.invalid());
+        }
+        self.check_name(name, true)?;
+        self.declare(name, binding)
+    }
+
+    fn pattern(&mut self, binding: Binding) -> Result<Id> {
+        self.nested(|p| p.pattern_inner(binding))
+    }
+
+    fn binding_default(&mut self, target: Id) -> Result<Id> {
+        if !self.eat("=")? {
+            return Ok(target);
+        }
+        let value = self.expr(2)?;
+        self.node(self.program.node(target).start, Kind::BindingDefault { target, value })
+    }
+
+    fn pattern_inner(&mut self, binding: Binding) -> Result<Id> {
+        let start = self.look.start;
+        let mut rest = None;
+        let kind = if self.eat("{")? {
+            let mut properties = Vec::new();
+            while !self.eat("}")? {
+                if self.eat("...")? {
+                    if !matches!(self.look.value, Value::Word(_)) {
+                        return Err(self.invalid());
+                    }
+                    rest = Some(self.pattern(binding)?);
+                    self.expect("}")?;
+                    break;
+                }
+                let at = self.look.start;
+                let PropertyName { id: key, computed, ident } = self.property_name()?;
+                let target = if self.eat(":")? {
+                    self.pattern(binding)?
+                } else {
+                    let name = ident.ok_or_else(|| self.invalid())?;
+                    self.declare_variable(&name, binding)?;
+                    self.node(at, Kind::Identifier(name))?
+                };
+                let target = self.binding_default(target)?;
+                properties.push(BindingProperty { key, computed, target });
+                if !self.eat(",")? {
+                    self.expect("}")?;
+                    break;
+                }
+            }
+            Kind::ObjectPattern { properties, rest }
+        } else if self.eat("[")? {
+            let mut elements = Vec::new();
+            while !self.eat("]")? {
+                if self.eat(",")? {
+                    elements.push(None);
+                    continue;
+                }
+                if self.eat("...")? {
+                    rest = Some(self.pattern(binding)?);
+                    self.expect("]")?;
+                    break;
+                }
+                let target = self.pattern(binding)?;
+                elements.push(Some(self.binding_default(target)?));
+                if !self.eat(",")? {
+                    self.expect("]")?;
+                    break;
+                }
+            }
+            Kind::ArrayPattern { elements, rest }
+        } else {
+            let name = self.name()?;
+            self.declare_variable(&name, binding)?;
+            Kind::Identifier(name)
+        };
+        self.node(start, kind)
     }
 
     fn condition(&mut self) -> Result<Id> {
@@ -377,7 +494,8 @@ impl Parser<'_> {
             let of = self.bump()?.text() == "of";
             match &self.program.node(init).kind {
                 Kind::Declaration(_, names) if matches!(names.as_slice(), [(_, None)]) => {}
-                Kind::Declaration(_, _) => return Err(self.invalid()),
+                Kind::PatternDeclaration(_, names) if matches!(names.as_slice(), [(_, None)]) => {}
+                Kind::Declaration(..) | Kind::PatternDeclaration(..) => return Err(self.invalid()),
                 _ => self.reference(init)?,
             }
             let value = self.expr(if of { 2 } else { 1 })?;
@@ -460,23 +578,23 @@ impl Parser<'_> {
             }
             Some(name)
         } else { None };
-        let params = self.params()?;
         let form = if declaration { Form::Declaration(flavor) } else { Form::Expression(flavor) };
-        self.function_body(start, name, params, form)
+        self.function_body(start, name, form)
     }
 
-    fn params(&mut self) -> Result<Vec<String>> {
+    fn params(&mut self) -> Result<Parameters> {
         self.expect("(")?;
-        let mut params = Vec::new();
+        let mut params = Parameters::default();
         while !self.eat(")")? {
-            if matches!(self.look.text(), "[" | "{" | "...") {
-                return Err(self.error(ErrorKind::Unsupported("non-simple parameters")));
+            params.rest = self.eat("...")?;
+            if matches!(self.look.text(), "[" | "{") {
+                return Err(self.error(ErrorKind::Unsupported("parameter binding pattern")));
             }
-            params.push(self.name()?);
-            if self.look.text() == "=" {
-                return Err(self.error(ErrorKind::Unsupported("default parameter")));
+            params.names.push(self.name()?);
+            if !params.rest && self.eat("=")? {
+                params.defaults.push((params.names.len() - 1, self.expr(2)?));
             }
-            if !self.eat(",")? {
+            if params.rest || !self.eat(",")? {
                 self.expect(")")?;
                 break;
             }
@@ -488,22 +606,35 @@ impl Parser<'_> {
         &mut self,
         start: usize,
         name: Option<String>,
-        params: Vec<String>,
         form: Form,
     ) -> Result<Id> {
         let declaration = matches!(form, Form::Declaration(_));
-        let arrow = matches!(form, Form::Arrow);
-        let (flavor, method) = match form {
-            Form::Declaration(f) | Form::Expression(f) => (f, None),
-            Form::Method(m) => (Flavor::Normal, Some(m)),
-            Form::Arrow => (Flavor::Normal, None),
+        let arrow = matches!(form, Form::Arrow(_));
+        let (flavor, method, access) = match &form {
+            Form::Declaration(f) | Form::Expression(f) => (*f, None, SuperAccess::None),
+            Form::Method(m) => (Flavor::Normal, Some(*m), SuperAccess::Property),
+            Form::DerivedConstructor => (Flavor::Normal, Some(Method::Ordinary), SuperAccess::Constructor),
+            Form::Arrow(_) => (Flavor::Normal, None, self.super_access),
         };
+        let outer_context = (self.super_access, self.in_params);
+        self.super_access = access;
         let saved = (self.program.strict, self.function_scope, self.loops, self.switches, self.flavor);
         self.flavor = flavor;
         let parent = self.scope();
         self.function_scope = self.scope;
         self.loops = 0;
         self.switches = 0;
+        self.in_params = true;
+        let Parameters { names: params, defaults, rest } = match form {
+            Form::Arrow(params) => params,
+            _ => self.params()?,
+        };
+        self.in_params = false;
+        let simple = defaults.is_empty() && !rest;
+        if (method == Some(Method::Get) && !params.is_empty()) ||
+            (method == Some(Method::Set) && (params.len() != 1 || rest)) {
+            return Err(self.invalid());
+        }
         for param in &params {
             self.declare(param, Binding::Parameter)?;
         }
@@ -513,7 +644,7 @@ impl Parser<'_> {
             vec![self.node(at, Kind::Return(Some(value)))?]
         } else {
             self.expect("{")?;
-            let list = self.body("}")?;
+            let list = self.body("}", simple)?;
             self.expect("}")?;
             list
         };
@@ -524,14 +655,15 @@ impl Parser<'_> {
         let mut seen = BTreeSet::new();
         for param in &params {
             self.check_name(param, true)?;
-            if (strict || arrow || method.is_some()) && !seen.insert(param) {
+            if (!simple || strict || arrow || method.is_some()) && !seen.insert(param) {
                 return Err(self.error(ErrorKind::Syntax("Duplicate parameter name not allowed in this context")));
             }
         }
         let scope = self.scope;
         (self.program.strict, self.function_scope, self.loops, self.switches, self.flavor) = saved;
+        (self.super_access, self.in_params) = outer_context;
         self.scope = parent;
-        self.node(start, Kind::Function(Function { name, params, body, strict, scope, declaration, arrow, method, flavor }))
+        self.node(start, Kind::Function(Function { name, params, defaults, rest, body, strict, scope, declaration, arrow, method, flavor }))
     }
 
     fn expr(&mut self, min: u8) -> Result<Id> {
@@ -559,7 +691,12 @@ impl Parser<'_> {
         let start = self.look.start;
         let mut lhs = self.primary(min)?;
         let mut nullish = None;
-        while let Some(op) = self.op() {
+        loop {
+            if matches!(self.look.value, Value::Template(..)) {
+                lhs = self.template(start, Some(lhs))?;
+                continue;
+            }
+            let Some(op) = self.op() else { break };
             let prec = match op {
                 "," => 1,
                 "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "**=" | "&=" | "|=" | "^=" |
@@ -631,6 +768,9 @@ impl Parser<'_> {
 
     fn primary(&mut self, min: u8) -> Result<Id> {
         let start = self.look.start;
+        if matches!(self.look.value, Value::Template(..)) {
+            return self.template(start, None);
+        }
         if let Some(op @ (Op::Not | Op::BitNot | Op::Add | Op::Sub | Op::TypeOf | Op::Void |
             Op::Delete | Op::Increment | Op::Decrement)) = Op::from_token(self.look.text()) {
             if min > 17 {
@@ -670,9 +810,18 @@ impl Parser<'_> {
             "[" => return self.array(start),
             "{" => return self.object(start),
             "..." => return Err(self.error(ErrorKind::Unsupported("rest parameter"))),
-            "class" => return Err(self.error(ErrorKind::Unsupported("class expression"))),
+            "class" => return self.class(false),
+            "super" => {
+                self.bump()?;
+                match self.look.text() {
+                    "(" if self.super_access == SuperAccess::Constructor && min <= 18 => {}
+                    "." | "[" if self.super_access != SuperAccess::None => {}
+                    _ => return Err(self.invalid()),
+                }
+                return self.node(start, Kind::Super);
+            }
             "await" if self.flavor.is_async() || (self.goal == Goal::Module && self.function_scope == 0) => {
-                if min > 16 {
+                if min > 16 || self.in_params {
                     return Err(self.invalid());
                 }
                 self.bump()?;
@@ -680,7 +829,7 @@ impl Parser<'_> {
                 return self.node(start, Kind::Await(value));
             }
             "yield" if self.flavor.is_generator() => {
-                if min > 2 {
+                if min > 2 || self.in_params {
                     return Err(self.invalid());
                 }
                 self.bump()?;
@@ -699,22 +848,6 @@ impl Parser<'_> {
             Value::Number(n) => Kind::Number(n),
             Value::BigInt(n) => Kind::BigInt(n),
             Value::String(s) => Kind::String(s),
-            Value::Template(head, mut more) => {
-                let mut strings = vec![head];
-                let mut expressions = Vec::new();
-                while more {
-                    expressions.push(self.expr(1)?);
-                    if self.look.text() != "}" {
-                        return Err(self.invalid());
-                    }
-                    self.look.value = self.scanner.template_tail()?;
-                    self.look.end = self.scanner.pos;
-                    let Value::Template(segment, next) = self.bump()?.value else { return Err(self.invalid()) };
-                    strings.push(segment);
-                    more = next;
-                }
-                Kind::Template { strings, expressions }
-            }
             Value::Word(s) => match s.as_str() {
                 "this" => Kind::This,
                 "true" => Kind::Bool(true),
@@ -723,12 +856,54 @@ impl Parser<'_> {
                 _ => {
                     self.check_name(&s, false)?;
                     if min <= 2 && !self.look.newline && self.eat("=>")? {
-                        return self.function_body(start, None, vec![s], Form::Arrow);
+                        let params = Parameters { names: vec![s], ..Parameters::default() };
+                        return self.function_body(start, None, Form::Arrow(params));
                     }
                     Kind::Identifier(s)
                 }
             },
             _ => return Err(self.invalid()),
+        };
+        self.node(start, kind)
+    }
+
+    fn template(&mut self, start: usize, tag: Option<Id>) -> Result<Id> {
+        let mut raw = Vec::new();
+        let mut cooked = Vec::new();
+        let mut strings = Vec::new();
+        let mut expressions = Vec::new();
+        loop {
+            let token = self.bump()?;
+            let Value::Template(segment, more) = token.value else { return Err(self.invalid()) };
+            if tag.is_some() {
+                let end = token.end - if more { 2 } else { 1 };
+                let mut text = Vec::new();
+                let mut cr = false;
+                for &unit in &self.scanner.source[token.start + 1..end] {
+                    if unit != 10 || !cr {
+                        text.push(if unit == 13 { 10 } else { unit });
+                    }
+                    cr = unit == 13;
+                }
+                raw.push(text);
+                cooked.push(segment);
+            } else {
+                strings.push(segment.ok_or(Error { offset: token.start, kind: ErrorKind::Syntax("Invalid template escape") })?);
+            }
+            if !more {
+                break;
+            }
+            expressions.push(self.expr(1)?);
+            if self.look.text() != "}" {
+                return Err(self.invalid());
+            }
+            self.look.value = self.scanner.template_tail()?;
+            self.look.end = self.scanner.pos;
+        }
+        let kind = if let Some(tag) = tag {
+            Kind::TaggedTemplate { tag, raw, cooked, expressions }
+        } else {
+            Kind::Template { strings, expressions }
         };
         self.node(start, kind)
     }
@@ -780,7 +955,8 @@ impl Parser<'_> {
                     _ => return Err(self.invalid()),
                 }
             }
-            return self.function_body(start, None, params, Form::Arrow);
+            let params = Parameters { names: params, ..Parameters::default() };
+            return self.function_body(start, None, Form::Arrow(params));
         }
         if trailing {
             return Err(self.invalid());
@@ -810,64 +986,114 @@ impl Parser<'_> {
         self.node(start, Kind::Array(values))
     }
 
+    fn property_name(&mut self) -> Result<PropertyName> {
+        let at = self.look.start;
+        if self.eat("[")? {
+            let id = self.expr(2)?;
+            self.expect("]")?;
+            return Ok(PropertyName { id, computed: true, ident: None });
+        }
+        let mut ident = None;
+        let kind = match self.bump()?.value {
+            Value::Word(name) => {
+                let key = Kind::String(name.encode_utf16().collect());
+                ident = Some(name);
+                key
+            }
+            Value::String(s) => Kind::String(s),
+            Value::Number(n) => Kind::Number(n),
+            Value::Op("...") => return Err(self.error(ErrorKind::Unsupported("object spread"))),
+            _ => return Err(self.invalid()),
+        };
+        Ok(PropertyName { id: self.node(at, kind)?, computed: false, ident })
+    }
+
+    fn method_name(&mut self) -> Result<(PropertyName, Option<Method>)> {
+        let key = self.property_name()?;
+        if matches!(self.look.text(), "(" | ":" | "," | "}") {
+            return Ok((key, None));
+        }
+        match key.ident.as_deref() {
+            Some("get") => Ok((self.property_name()?, Some(Method::Get))),
+            Some("set") => Ok((self.property_name()?, Some(Method::Set))),
+            _ => Ok((key, None)),
+        }
+    }
+
+    fn class(&mut self, declaration: bool) -> Result<Id> {
+        let start = self.bump()?.start;
+        let outer_strict = self.program.strict;
+        self.program.strict = true;
+        let name = if declaration || !matches!(self.look.text(), "extends" | "{") {
+            let name = self.name()?;
+            if declaration {
+                self.declare(&name, Binding::Let)?;
+            }
+            Some(name)
+        } else { None };
+        let parent = self.scope();
+        if let Some(name) = &name {
+            self.declare(name, Binding::Const)?;
+        }
+        let extends = if self.eat("extends")? { Some(self.expr(18)?) } else { None };
+        self.expect("{")?;
+        let mut methods = Vec::new();
+        let mut constructor = false;
+        while !self.eat("}")? {
+            if self.eat(";")? {
+                continue;
+            }
+            let mut at = self.look.start;
+            let (mut name, mut accessor) = self.method_name()?;
+            let is_static = name.ident.as_deref() == Some("static") && accessor.is_none() && self.look.text() != "(";
+            if is_static {
+                at = self.look.start;
+                (name, accessor) = self.method_name()?;
+            }
+            if self.look.text() != "(" {
+                return Err(self.error(ErrorKind::Unsupported("class field")));
+            }
+            let PropertyName { id: key, computed, .. } = name;
+            let named = |text: &str| !computed && matches!(&self.program.node(key).kind,
+                Kind::String(s) if s.iter().copied().eq(text.encode_utf16()));
+            if is_static && named("prototype") {
+                return Err(self.invalid());
+            }
+            let form = if !is_static && named("constructor") {
+                if constructor || accessor.is_some() {
+                    return Err(self.invalid());
+                }
+                constructor = true;
+                if extends.is_some() { Form::DerivedConstructor } else { Form::Method(Method::Ordinary) }
+            } else {
+                Form::Method(accessor.unwrap_or(Method::Ordinary))
+            };
+            let function = self.function_body(at, None, form)?;
+            methods.push(ClassMethod { key, computed, is_static, function });
+        }
+        let class = self.node(start, Kind::Class { name, extends, methods, declaration })?;
+        self.scope = parent;
+        self.program.strict = outer_strict;
+        Ok(class)
+    }
+
     fn object(&mut self, start: usize) -> Result<Id> {
         self.expect("{")?;
         let mut entries = Vec::new();
         let mut has_proto = false;
         while !self.eat("}")? {
             let at = self.look.start;
-            let mut shorthand = None;
-            let computed = self.eat("[")?;
-            let key = if computed {
-                let key = self.expr(2)?;
-                self.expect("]")?;
-                key
-            } else {
-                let kind = match self.bump()?.value {
-                    Value::Word(name) => {
-                        let key = Kind::String(name.encode_utf16().collect());
-                        shorthand = Some(name);
-                        key
-                    }
-                    Value::String(s) => Kind::String(s),
-                    Value::Number(n) => Kind::Number(n),
-                    Value::Op("...") => return Err(self.error(ErrorKind::Unsupported("object spread"))),
-                    _ => return Err(self.invalid()),
-                };
-                self.node(at, kind)?
-            };
-            let mut key = key;
-            let accessor = if matches!(shorthand.as_deref(), Some("get" | "set")) &&
-                !matches!(self.look.text(), "(" | ":" | "," | "}") {
-                let key_start = self.look.start;
-                key = if self.eat("[")? {
-                    let id = self.expr(2)?;
-                    self.expect("]")?;
-                    id
-                } else {
-                    let kind = match self.bump()?.value {
-                        Value::Word(name) => Kind::String(name.encode_utf16().collect()),
-                        Value::String(s) => Kind::String(s),
-                        Value::Number(n) => Kind::Number(n),
-                        _ => return Err(self.invalid()),
-                    };
-                    self.node(key_start, kind)?
-                };
-                Some(if shorthand.as_deref() == Some("get") { Method::Get } else { Method::Set })
-            } else { None };
+            let (name, accessor) = self.method_name()?;
+            let PropertyName { id: key, computed, ident: shorthand } = name;
             let value = if accessor.is_some() || self.look.text() == "(" {
-                let params = self.params()?;
-                if (accessor == Some(Method::Get) && !params.is_empty()) ||
-                    (accessor == Some(Method::Set) && params.len() != 1) {
-                    return Err(self.invalid());
-                }
-                self.function_body(at, None, params, Form::Method(accessor.unwrap_or(Method::Ordinary)))?
+                self.function_body(at, None, Form::Method(accessor.unwrap_or(Method::Ordinary)))?
             } else if self.eat(":")? {
                 if !computed && matches!(&self.program.node(key).kind, Kind::String(s) if s.iter().copied().eq("__proto__".encode_utf16())) {
                     if has_proto {
                         return Err(self.invalid());
                     }
                     has_proto = true;
+                    self.program.nodes[key.0].proto_setter = true;
                 }
                 self.expr(2)?
             } else if let Some(name) = shorthand {
