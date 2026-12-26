@@ -7,6 +7,8 @@
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings.
+//! EvaluateByValue and ByValue carry a u32 attachment byte count.
+//! ValueError carries a single value failure code.
 //! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
 //! the serial. FetchFailed carries one failure code after the serial.
@@ -45,7 +47,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, StorageRequest,
-    StorageResult, ToPage, ViewportMetrics, WheelInput,
+    StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -91,6 +93,7 @@ const COOKIE_FAILED: u8 = 32;
 const WHEEL: u8 = 33;
 const SET_ADDRESS: u8 = 34;
 const STORAGE_RESULT: u8 = 35;
+const EVALUATE_BY_VALUE: u8 = 36;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -123,6 +126,8 @@ const WRITE_COOKIE: u8 = 28;
 const WHEEL_PROCESSED: u8 = 29;
 const ADDRESS_SET: u8 = 30;
 const LOCAL_STORAGE: u8 = 31;
+const BY_VALUE: u8 = 32;
+const VALUE_ERROR: u8 = 33;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -335,6 +340,21 @@ impl Primitive {
     }
 }
 
+impl ValueFailure {
+    fn code(self) -> u8 {
+        match self {
+            Self::Chain => 1,
+            Self::Unsupported => 2,
+            Self::Internal => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self, Error> {
+        [Self::Chain, Self::Unsupported, Self::Internal].into_iter()
+            .find(|reason| reason.code() == code).ok_or(Error::UnknownFailure(code))
+    }
+}
+
 impl Failure {
     fn code(self) -> u8 {
         match self {
@@ -474,6 +494,7 @@ impl ToPage {
                 out
             }
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
+            Self::EvaluateByValue { id, bytes } => word(Direction::To, EVALUATE_BY_VALUE, *id, *bytes),
             Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
             Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
@@ -592,6 +613,7 @@ impl ToPage {
                 )?,
             },
             STOP => Self::Stop { id },
+            EVALUATE_BY_VALUE => Self::EvaluateByValue { id, bytes: reader.number()? },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             GET_SNAPSHOT => Self::Snapshot { id },
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
@@ -665,6 +687,12 @@ impl FromPage {
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
             Self::Prepared { id } => header(Direction::From, PREPARED, id, 0),
+            Self::ByValue { id, bytes } => word(Direction::From, BY_VALUE, id, bytes),
+            Self::ValueError { id, reason } => {
+                let mut out = header(Direction::From, VALUE_ERROR, id, 1);
+                out.push(reason.code());
+                out
+            }
             Self::Evaluated { id, value } => value.reply(EVALUATED, id),
             Self::Title { id, bytes } => word(Direction::From, TITLE, id, bytes),
             Self::Thrown { id, value } => value.reply(THROWN, id),
@@ -735,6 +763,8 @@ impl FromPage {
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },
             PREPARED => Self::Prepared { id },
+            BY_VALUE => Self::ByValue { id, bytes: reader.number()? },
+            VALUE_ERROR => Self::ValueError { id, reason: ValueFailure::from_code(reader.byte()?)? },
             EVALUATED => Self::Evaluated { id, value: Primitive::read(&mut reader)? },
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },

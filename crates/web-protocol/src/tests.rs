@@ -76,6 +76,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\x00\x03\x00/\xc3\xa9"[..], Some(0x0001_0203)),
         (ToPage::Evaluate { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x04\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::EvaluateByValue { id, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x24\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Execute { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x0a\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Preload { id, bytes: 0x0001_0204 },
@@ -119,6 +121,10 @@ fn version_one_page_packets() {
         (FromPage::GarbageCollected { id }, &[25][..], None),
         (FromPage::IdentitySet { id }, &[26][..], None),
         (FromPage::AddressSet { id }, &[30][..], None),
+        (FromPage::ByValue { id, bytes: 0x010203 }, &[32, 3, 2, 1, 0][..], Some(0x010203)),
+        (FromPage::ValueError { id, reason: ValueFailure::Chain }, &[33, 1][..], None),
+        (FromPage::ValueError { id, reason: ValueFailure::Unsupported }, &[33, 2][..], None),
+        (FromPage::ValueError { id, reason: ValueFailure::Internal }, &[33, 3][..], None),
         (FromPage::Viewport { id, metrics: metrics([85, 65, 258, 515, 1, 300]) },
             &[23, 85, 0, 0, 0, 65, 0, 0, 0, 2, 1, 0, 0, 3, 2, 0, 0, 1, 0, 0, 0, 44, 1, 0, 0][..], None),
         (FromPage::RequestState { id, serial, state: RequestState::Live },
@@ -180,14 +186,19 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut primitive = FromPage::Evaluated { id: ID, value: Primitive::Undefined }.encode().unwrap();
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
+    let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=35).contains(&tag) {
+        if !(1..=36).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=31).contains(&tag) {
+        if !(1..=33).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
+        }
+        if !(1..=3).contains(&tag) {
+            value_error[13] = tag;
+            assert_eq!(FromPage::decode(&value_error), Err(Error::UnknownFailure(tag)));
         }
         if !(1..=6).contains(&tag) {
             failure[13] = tag;
@@ -417,10 +428,12 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::SetIdentity { id, identity: identity() },
         ToPage::Wheel { id, width: 1, height: 1, input: WheelInput::new(0., 0., 0., 1.).unwrap() },
         ToPage::SetAddress { id, bytes: 11 },
+        ToPage::EvaluateByValue { id, bytes: 0 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
+            | ToPage::EvaluateByValue { .. }
             | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
         let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
         let storage = FromPage::LocalStorage { id, serial, request: StorageRequest::Length };
@@ -460,6 +473,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::IdentitySet { id }, 26),
         (FromPage::WheelProcessed { id }, 27),
         (FromPage::AddressSet { id }, 28),
+        (FromPage::ByValue { id, bytes: 8 }, 29),
+        (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -468,7 +483,9 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
             let failed_get = matches!((request, &reply), (ToPage::NetworkError { .. }, FromPage::Completed { .. }));
             let scroll = matches!((request, &reply),
                 (ToPage::Scroll { .. } | ToPage::Reveal { .. }, FromPage::Viewport { .. }));
-            let expected = if i == request_index || outer || failed_get || scroll {
+            let primitive = matches!((request, &reply),
+                (ToPage::EvaluateByValue { .. }, FromPage::Evaluated { .. } | FromPage::Thrown { .. }));
+            let expected = if i == request_index || outer || failed_get || scroll || primitive {
                 Ok(())
             } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
@@ -477,7 +494,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let exception = FromPage::Failed { id, reason: Failure::Exception };
     for request in &requests {
         let expected = match request {
-            ToPage::Evaluate { .. } | ToPage::Execute { .. } => Ok(()),
+            ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. } | ToPage::Execute { .. } => Ok(()),
             _ => Err(Error::UnexpectedReply),
         };
         assert_eq!(exception.validate_reply(request), expected, "{request:?}");
@@ -502,6 +519,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
                   FromPage::IdentitySet { id }, FromPage::AddressSet { id },
+                  FromPage::ByValue { id, bytes: 8 }, FromPage::ValueError { id, reason: ValueFailure::Chain },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -715,6 +733,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
         ToPage::SetAddress { id, bytes: 11 },
+        ToPage::EvaluateByValue { id, bytes: 0 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -1923,4 +1942,154 @@ fn storage_rejects_invalid_lengths_before_accepting_an_exchange() {
         assert_eq!(ToPage::decode(&packet), Err(Error::InvalidStorageLength));
         assert_eq!(length(count).encode(), Err(Error::InvalidStorageLength));
     }
+}
+
+#[test]
+fn by_value_packets_check_script_and_tree_lengths_in_both_directions() {
+    let request = |bytes| ToPage::EvaluateByValue { id: ID, bytes };
+    let reply = |bytes| FromPage::ByValue { id: ID, bytes };
+    for size in [0, MAX_SCRIPT] {
+        let message = request(size as u32);
+        assert_eq!(message.attachment_len(), Ok(Some(size)));
+        assert_eq!(ToPage::decode(&message.encode().unwrap()), Ok(message));
+    }
+    for (size, error) in [(1, Error::OddUtf16Length), (MAX_SCRIPT as u32 + 2, Error::AttachmentTooLarge)] {
+        let mut packet = request(0).encode().unwrap();
+        packet[13..].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(request(size).encode(), Err(error));
+        assert_eq!(ToPage::decode(&packet), Err(error));
+        assert_eq!(reply(8).validate_reply(&request(size)), Err(error));
+    }
+    for size in [8, MAX_VALUE_BYTES] {
+        let message = reply(size as u32);
+        assert_eq!(message.attachment_len(), Ok(Some(size)));
+        assert_eq!(FromPage::decode(&message.encode().unwrap()), Ok(message));
+    }
+    for (size, error) in [
+        (0, Error::InvalidValue), (7, Error::InvalidValue),
+        (MAX_VALUE_BYTES as u32 + 1, Error::AttachmentTooLarge), (u32::MAX, Error::AttachmentTooLarge),
+    ] {
+        let mut packet = reply(8).encode().unwrap();
+        packet[13..].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(reply(size).encode(), Err(error));
+        assert_eq!(FromPage::decode(&packet), Err(error));
+        assert_eq!(reply(size).validate_reply(&request(0)), Err(error));
+    }
+}
+
+#[test]
+fn structured_values_preserve_order_raw_code_units_and_finite_numbers() {
+    use InspectorValue::*;
+    let tree = Object(vec![
+        (vec![0xd800], String(vec![0xfeff, 0, 0xdc00])),
+        (vec![], Array(vec![Null, Boolean(false), Boolean(true), Number(-1.5)])),
+        (vec![0xdc00], Object(vec![])),
+    ]);
+    let bytes = [
+        b'V', b'V', 1, 7, 3, 0, 0, 0,
+        2, 0, 0, 0, 0, 0xd8, 5, 6, 0, 0, 0, 0xff, 0xfe, 0, 0, 0, 0xdc,
+        0, 0, 0, 0, 6, 4, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0xf8, 0xbf,
+        2, 0, 0, 0, 0, 0xdc, 7, 0, 0, 0, 0,
+    ];
+    assert_eq!(encode_value(&tree).unwrap(), bytes);
+    assert_eq!(decode_value(&bytes), Ok(tree));
+    for end in 0..bytes.len() {
+        assert!(decode_value(&bytes[..end]).is_err(), "prefix {end}");
+    }
+    let mut trailing = bytes.to_vec();
+    trailing.push(0);
+    assert_eq!(decode_value(&trailing), Err(Error::TrailingData));
+    let mut unknown = bytes;
+    unknown[2] = 2;
+    assert_eq!(decode_value(&unknown), Err(Error::InvalidHeader));
+    for tag in 0..=u8::MAX {
+        if (1..=7).contains(&tag) { continue; }
+        let mut packet = *b"VV\x01\x06\x01\0\0\0\x01";
+        packet[8] = tag;
+        assert_eq!(decode_value(&packet), Err(Error::InvalidValue));
+    }
+}
+
+#[test]
+fn structured_values_require_containers_unique_names_and_finite_numbers() {
+    use InspectorValue::*;
+    for scalar in [Null, Boolean(false), Boolean(true), Number(3.), String(vec![])] {
+        assert_eq!(encode_value(&scalar), Err(Error::InvalidValue));
+        let array = encode_value(&Array(vec![scalar])).unwrap();
+        let mut scalar = array[..3].to_vec();
+        scalar.extend_from_slice(&array[8..]);
+        assert_eq!(decode_value(&scalar), Err(Error::InvalidValue));
+    }
+    for number in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+        assert_eq!(encode_value(&Array(vec![Number(number)])), Err(Error::InvalidValue));
+        let mut raw = b"VV\x01\x06\x01\0\0\0\x04".to_vec();
+        raw.extend_from_slice(&number.to_le_bytes());
+        assert_eq!(decode_value(&raw), Err(Error::InvalidValue));
+    }
+    let repeated = Object(vec![(vec![], Null), (vec![1], Null), (vec![], Boolean(true))]);
+    assert_eq!(encode_value(&repeated), Err(Error::InvalidValue));
+    let raw = b"VV\x01\x07\x02\0\0\0\0\0\0\0\x01\0\0\0\0\x03";
+    assert_eq!(decode_value(raw), Err(Error::InvalidValue));
+    let name: Vec<_> = "__proto__".encode_utf16().collect();
+    let nested = Object(vec![(name.clone(), Object(vec![(name, String(vec![]))]))]);
+    assert_eq!(decode_value(&encode_value(&nested).unwrap()), Ok(nested));
+}
+
+#[test]
+fn structured_values_bound_depth_and_reserve_nodes_for_all_siblings() {
+    use InspectorValue::*;
+    assert_eq!(MAX_VALUE_DEPTH, 64);
+    assert_eq!(MAX_VALUE_NODES, 16_384);
+    let mut deep = Array(vec![]);
+    for _ in 1..MAX_VALUE_DEPTH { deep = Array(vec![deep]); }
+    let bytes = encode_value(&deep).unwrap();
+    assert_eq!(decode_value(&bytes).unwrap(), deep);
+    assert_eq!(encode_value(&Array(vec![deep])), Err(Error::InvalidValue));
+    let mut extra = b"VV\x01\x06\x01\0\0\0".to_vec();
+    extra.extend_from_slice(&bytes[3..]);
+    assert_eq!(decode_value(&extra), Err(Error::InvalidValue));
+
+    let many = |n| Array(vec![Array(vec![Null; n]), Null]);
+    let tree = many(MAX_VALUE_NODES - 3);
+    let mut bytes = encode_value(&tree).unwrap();
+    assert_eq!(decode_value(&bytes), Ok(tree));
+    assert_eq!(encode_value(&many(MAX_VALUE_NODES - 2)), Err(Error::InvalidValue));
+    bytes[9..13].copy_from_slice(&(MAX_VALUE_NODES as u32 - 2).to_le_bytes());
+    bytes.push(1);
+    assert_eq!(decode_value(&bytes), Err(Error::InvalidValue));
+    for tag in [6, 7] {
+        let mut raw = *b"VV\x01\x06\xff\xff\xff\xff";
+        raw[3] = tag;
+        assert_eq!(decode_value(&raw), Err(Error::InvalidValue));
+        raw[4..].copy_from_slice(&(MAX_VALUE_NODES as u32 - 1).to_le_bytes());
+        assert_eq!(decode_value(&raw), Err(Error::Truncated));
+    }
+}
+
+#[test]
+fn structured_values_charge_names_strings_and_framing_before_copying() {
+    use InspectorValue::*;
+    assert_eq!(MAX_VALUE_BYTES, 1 << 20);
+    for make in [
+        (|n| Array(vec![String(vec![0xd800; n]), Null])) as fn(usize) -> InspectorValue,
+        |n| Object(vec![(vec![0xd800; n], Array(vec![Null]))]),
+    ] {
+        let overhead = encode_value(&make(0)).unwrap().len();
+        let count = (MAX_VALUE_BYTES - overhead) / 2;
+        let tree = make(count);
+        let mut bytes = encode_value(&tree).unwrap();
+        assert_eq!(bytes.len(), MAX_VALUE_BYTES);
+        assert_eq!(decode_value(&bytes), Ok(tree));
+        assert_eq!(encode_value(&make(count + 1)), Err(Error::AttachmentTooLarge));
+        bytes.push(0);
+        assert_eq!(decode_value(&bytes), Err(Error::AttachmentTooLarge));
+    }
+    for malformed in [
+        &b"VV\x01\x06\x01\0\0\0\x05\x01\0\0\0X"[..],
+        b"VV\x01\x07\x01\0\0\0\x01\0\0\0X\x01",
+    ] {
+        assert_eq!(decode_value(malformed), Err(Error::OddUtf16Length));
+    }
+    assert_eq!(decode_value(b"VV\x01\x06\x01\0\0\0\x05\xff\xff\xff\xff"), Err(Error::Truncated));
+    assert_eq!(decode_value(b"VV\x01\x07\x01\0\0\0\xff\xff\xff\xff\x01"), Err(Error::Truncated));
 }
