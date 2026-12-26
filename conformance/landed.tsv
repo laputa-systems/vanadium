@@ -29,6 +29,7 @@ web-dom-events
 web-embedder
 web-evaluation
 web-execute
+web-feature-queries
 web-fetch-messages
 web-first-page
 web-flow
