@@ -1,0 +1,57 @@
+pub use js_parser::Goal;
+pub use js_runtime::*;
+
+fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let text = cx.to_string(args.get(0))?;
+    cx.with_str(text, |s| cx.console(s))?;
+    Ok(Value::undefined())
+}
+
+pub fn initialize(cx: &Context) -> JsResult<()> {
+    cx.set_hooks(Hooks { call: js_interpreter::invoke, construct: js_interpreter::invoke, ..Hooks::default() });
+    cx.install(cx.global(), &[method("print", 1, print)])
+}
+
+pub fn evaluate(cx: &Context, source: &[u16], goal: Goal, phase: &mut &'static str) -> JsResult<Value> {
+    use js_parser::ErrorKind;
+    *phase = "parse";
+    let parsed = js_parser::parse(source, goal, 48,
+        |_, _| Err(ErrorKind::Unsupported("regexp")),
+        || cx.poll().map_err(|_| ErrorKind::Stopped));
+    cx.poll()?;
+    let program = parsed.map_err(|error| match error.kind {
+        ErrorKind::Unsupported(name) => cx.unsupported(name),
+        ErrorKind::Syntax(message) => cx.syntax_error(message),
+        ErrorKind::Limit => cx.range_error("Maximum call stack size exceeded"),
+        ErrorKind::Stopped => cx.unsupported("parse interrupted"),
+    })?;
+    *phase = "runtime";
+    if goal == Goal::Module { return Err(cx.unsupported("modules")); }
+    js_interpreter::evaluate(cx, &program, cx.utf16(source)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(cx: &Context, text: &str) -> JsResult<Value> {
+        let mut source = Buf::new();
+        for c in text.encode_utf16() { source.push(c); }
+        evaluate(cx, source.as_slice(), Goal::Script, &mut "parse")
+    }
+
+    #[test]
+    fn console_calls_and_exceptions_share_one_realm() -> JsResult<()> {
+        let cx = Context::new(4 << 20, true)?;
+        initialize(&cx)?;
+        cx.set_console(|cx, units| cx.set_state(cx.utf16(units).unwrap()));
+        script(&cx, "print(1 + 2)")?;
+        assert!(cx.strict_equals(cx.state(), cx.string("3")?));
+        script(&cx, "function add(a, b) { return a + b; }")?;
+        assert_eq!(script(&cx, "add(4, 5)")?.as_number(), Some(9.));
+        let error = script(&cx, "function fail() { throw 'boom'; } fail()").unwrap_err();
+        assert!(cx.strict_equals(error.exception()?, cx.string("boom")?));
+        assert_eq!(cx.heap().registers().top(), 0);
+        Ok(())
+    }
+}

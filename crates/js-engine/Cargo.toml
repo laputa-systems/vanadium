@@ -1,0 +1,15 @@
+[package]
+name = "js-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+js-interpreter = { path = "../js-interpreter" }
+js-runtime = { path = "../js-runtime" }
+js-parser = { path = "../js-parser" }
+js-regexp = { path = "../js-regexp" }
+
+[lints]
+workspace = true

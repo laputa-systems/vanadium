@@ -1,31 +1,102 @@
 //! The engine's shell. Its command line and reports are specified in docs/shell.md.
 
+use js_engine::{Context, Gc, Goal, JsError, JsResult, Stop, Throw, Value};
 use std::process::ExitCode;
 
-const COMPLETED: u8 = 0;
-const USAGE: u8 = 2;
-const UNSUPPORTED: u8 = 3;
-
 fn main() -> ExitCode {
-    let mut sources = 0;
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("{info}");
+        std::process::abort();
+    }));
+    match std::thread::Builder::new().stack_size(32 << 20).spawn(run) {
+        Ok(agent) => agent.join().unwrap_or(ExitCode::FAILURE),
+        Err(error) => usage(&error.to_string()),
+    }
+}
+
+fn usage(message: &str) -> ExitCode {
+    eprintln!("vsh: {message}");
+    ExitCode::from(2)
+}
+
+fn run() -> ExitCode {
+    let mut sources = Vec::new();
+    let mut limit = 1024;
+    let mut stress = false;
     for argument in std::env::args_os().skip(1) {
-        let Some(argument) = argument.to_str() else {
-            eprintln!("vsh: an argument is not UTF-8");
-            return ExitCode::from(USAGE);
-        };
+        let Some(argument) = argument.to_str() else { return usage("an argument is not UTF-8"); };
         match argument.split_once('=') {
-            Some(("--script" | "--strict" | "--module", path)) if !path.is_empty() => sources += 1,
-            Some(("--max-heap", size)) if size.parse::<u32>().is_ok_and(|size| size > 0) => {}
-            _ if matches!(argument, "--no-can-block" | "--gc-stress") => {}
-            _ => {
-                eprintln!("vsh: unknown argument {argument}");
-                return ExitCode::from(USAGE);
+            Some((flag @ ("--script" | "--strict" | "--module"), path)) if !path.is_empty() => {
+                let goal = match flag {
+                    "--strict" => Goal::Strict,
+                    "--module" => Goal::Module,
+                    _ => Goal::Script,
+                };
+                sources.push((goal, path.to_owned()));
             }
+            Some(("--max-heap", size)) => {
+                let Ok(size @ 1..) = size.parse::<u32>() else { return usage("invalid heap size"); };
+                limit = size;
+            }
+            None if argument == "--gc-stress" => stress = true,
+            None if argument == "--no-can-block" => {}
+            _ => return usage(&format!("unknown argument {argument}")),
         }
     }
-    if sources == 0 {
-        return ExitCode::from(COMPLETED);
+    let cx = match Context::new((limit as usize) << 20, stress) {
+        Ok(cx) => cx,
+        Err(error) => {
+            if error.exception().is_ok() { return ExitCode::FAILURE; }
+            return stopped(Stop::Memory);
+        }
+    };
+    cx.set_console(|_, text| println!("{}", String::from_utf16_lossy(text)));
+    if let Err(error) = js_engine::initialize(&cx) { return report(&cx, "runtime", error); }
+    for (goal, path) in sources {
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => return usage(&format!("{path}: {error}")),
+        };
+        let source: Vec<_> = text.encode_utf16().collect();
+        let mut phase = "parse";
+        let result = js_engine::evaluate(&cx, &source, goal, &mut phase)
+            .and_then(|_| cx.run_jobs()).and_then(|_| cx.poll());
+        if let Err(error) = result { return report(&cx, phase, error); }
     }
-    eprintln!("vsh: unsupported evaluation");
-    ExitCode::from(UNSUPPORTED)
+    ExitCode::SUCCESS
+}
+
+fn stopped(reason: Stop) -> ExitCode {
+    match reason {
+        Stop::Memory => { eprintln!("vsh: out of memory"); ExitCode::from(4) }
+        Stop::Unsupported(name) => { eprintln!("vsh: unsupported {name}"); ExitCode::from(3) }
+        Stop::Terminated => { eprintln!("vsh: terminated"); ExitCode::FAILURE }
+    }
+}
+
+fn describe(cx: &Context, value: Value) -> JsResult<(String, String)> {
+    let text = |v| cx.with_str(cx.to_string(v)?, String::from_utf16_lossy);
+    if let Some(error) = value.downcast::<JsError>().and_then(Gc::borrow) {
+        return Ok((text(error.name.get())?, text(error.message.get())?));
+    }
+    let name = if value.downcast::<js_engine::Object>().is_some() {
+        let constructor = cx.get(value, cx.key("constructor")?)?;
+        text(cx.get(constructor, cx.key("name")?)?)?
+    } else { cx.type_of(value).to_owned() };
+    Ok((name, text(value)?))
+}
+
+fn report(cx: &Context, phase: &str, error: Throw) -> ExitCode {
+    if let Some(stop) = cx.take_stop() { return stopped(stop); }
+    let Ok(value) = error.exception() else { return stopped(Stop::Memory); };
+    let (name, message) = match describe(cx, value) {
+        Ok(description) => description,
+        Err(error) => {
+            if let Some(stop) = cx.take_stop() { return stopped(stop); }
+            if error.exception().is_err() { return stopped(Stop::Memory); }
+            ("Object".to_owned(), "<unprintable>".to_owned())
+        }
+    };
+    eprintln!("vsh: uncaught {phase} {name}: {}", message.escape_debug());
+    ExitCode::FAILURE
 }
