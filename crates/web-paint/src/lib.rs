@@ -153,12 +153,15 @@ impl Raster<'_> {
     }
 }
 
-/// Snap edges to the device pixel grid and clip to the viewport. Bound both
-/// the allocation and total number of source pixels blended, including overdraw.
+/// Snap edges to the device pixel grid and clip to the viewport.
+///
+/// Bound both the allocation and total number of source pixels blended, including overdraw.
 ///
 /// # Errors
 /// Returns a limit for zero or oversized canvases and excessive overdraw.
 /// Rejects text, multicolor joins and scales that would change border layout.
+/// Rejects dimensions that differ from the layout's client size, including
+/// space reserved for scrollbars. Use [`paint_scrolled`] for those viewports.
 pub fn paint(layout: &Layout, width: u32, height: u32, scale: u32) -> Result<Buf<u8>> {
     render(layout, width, height, View::Fixed(scale), None, &mut || Ok(()))
 }
@@ -176,6 +179,8 @@ pub fn paint(layout: &Layout, width: u32, height: u32, scale: u32) -> Result<Buf
 /// # Errors
 /// Rejects unsupported rendering (including text at scales other than one),
 /// malformed masks, excessive canvas size and overdraw.
+/// Rejects dimensions that differ from the layout's client size, including
+/// space reserved for scrollbars. Use [`paint_scrolled`] for those viewports.
 pub fn paint_with_masks(
     layout: &Layout, width: u32, height: u32, scale: u32, masks: &mut dyn Masks,
 ) -> Result<Buf<u8>> {
@@ -207,7 +212,21 @@ pub fn paint_scrolled(
     render(layout, width, height, View::Scrolled(offset), masks, &mut poll)
 }
 
-enum View { Fixed(u32), Scrolled(Offset) }
+/// Paint the entire document from its origin at scale one without scrollbars.
+///
+/// The output dimensions are the content dimensions from [`Layout::extent`].
+/// Supply masks from the layout font for text. Callbacks must not run page code.
+///
+/// # Errors
+/// Rejects zero or oversized content surfaces, excessive overdraw, unsupported
+/// borders and missing or malformed glyph masks. Propagates errors from `poll`.
+pub fn paint_content(layout: &Layout, masks: Option<&mut dyn Masks>, mut poll: impl FnMut() -> Result<()>)
+    -> Result<Buf<u8>> {
+    let size = layout.extent();
+    render(layout, size.content_width, size.content_height, View::Content, masks, &mut poll)
+}
+
+enum View { Fixed(u32), Scrolled(Offset), Content }
 
 fn render(
     layout: &Layout, width: u32, height: u32, view: View, masks: Option<&mut dyn Masks>,
@@ -222,6 +241,7 @@ fn render(
             }
             (scale, Offset::default())
         }
+        View::Content => (1, Offset::default()),
         View::Scrolled(offset) => {
             let valid = |outer: u32, client, content: u32, position| {
                 (client == outer || client == outer.saturating_sub(web_layout::SCROLLBAR_WIDTH))
@@ -238,9 +258,10 @@ fn render(
     let height = height.checked_mul(scale).ok_or(Limit)? as usize;
     let count = width.checked_mul(height).ok_or(Limit)?;
     if count == 0 || count > 2 << 20 { return Err(Limit); }
-    let client_width = (size.client_width * scale) as usize;
-    let client_height = (size.client_height * scale) as usize;
-    // Rasterize only the client area. Scrollbars never receive content ink.
+    let (client_width, client_height) = match view {
+        View::Content => (width, height),
+        _ => ((size.client_width * scale) as usize, (size.client_height * scale) as usize),
+    };
     let mut pixels = Buf::new();
     let canvas = over(layout.canvas(), [255; 3]);
     for i in 0..client_width * client_height {

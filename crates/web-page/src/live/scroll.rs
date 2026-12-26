@@ -1,6 +1,6 @@
 //! One scale-one viewport over retained document coordinates.
 
-use super::{Error, Font, Masks, Page, Viewport, scripts};
+use super::{Error, Font, Loaded, Masks, Page, Viewport, scripts};
 use js_engine::{Buf, Context};
 use std::cell::Cell;
 use std::num::NonZeroU32;
@@ -62,20 +62,37 @@ fn reveal_axis(offset: u32, client: u32, start: f64, length: f64) -> u32 {
     target.round() as u32
 }
 
+fn validate_size(width: u32, height: u32) -> Result<(), Error> {
+    let area = u64::from(width) * u64::from(height);
+    if area == 0 || area > MAX_PIXELS as u64 { return Err(Error::Limit); }
+    Ok(())
+}
+
+fn validate_view(view: Viewport) -> Result<(), Error> {
+    validate_size(view.width, view.height)?;
+    if view.scale == 0 { return Err(Error::Limit); }
+    if view.scale != 1 { return Err(Error::Unsupported("scaled scrolling")); }
+    Ok(())
+}
+
+impl Loaded<'_> {
+    fn scroll_layout(&mut self, cx: &Context, view: Viewport, font: Option<&mut dyn Font>) -> Result<Layout, Error> {
+        let layout = web_layout::scroll_layout(&self.tree, &mut self.styles,
+            view.width, view.height, font, || cx.poll().map_err(|_| web_dom::Error::Limit));
+        scripts::poll(cx)?;
+        Ok(layout?)
+    }
+}
+
 impl Page<'_> {
     pub(super) fn frame(&mut self, view: Viewport, font: Option<&mut dyn Font>) -> Result<&mut Frame, Error> {
         let cx = self.cx;
         scripts::poll(cx)?;
-        let area = u64::from(view.width) * u64::from(view.height);
-        if area == 0 || area > MAX_PIXELS as u64 || view.scale == 0 { return Err(Error::Limit); }
-        if view.scale != 1 { return Err(Error::Unsupported("scaled scrolling")); }
+        validate_view(view)?;
         let with_font = font.is_some();
         let cache = &mut self.scroll;
         if cache.dirty.get() || cache.frame.as_ref().is_none_or(|f| f.view != view || f.with_font != with_font) {
-            let layout = web_layout::scroll_layout(&self.loaded.tree, &mut self.loaded.styles,
-                view.width, view.height, font, || cx.poll().map_err(|_| web_dom::Error::Limit));
-            scripts::poll(cx)?;
-            let layout = layout?;
+            let layout = self.loaded.scroll_layout(cx, view, font)?;
             let extent = layout.extent();
             let metrics = ViewportMetrics {
                 client_width: extent.client_width, client_height: extent.client_height,
@@ -111,6 +128,51 @@ impl Page<'_> {
     /// and failures during layout or shaping.
     pub fn viewport(&mut self, view: Viewport, font: &mut impl Font) -> Result<ViewportMetrics, Error> {
         Ok(self.frame(view, Some(font))?.metrics)
+    }
+
+    /// Capture the whole document as scale-one RGBA pixels without scrollbars.
+    ///
+    /// Pass the same viewport, font and content dimensions as [`Self::viewport`].
+    /// The image starts at the document origin. Neither capture nor a failed
+    /// attempt resizes the page or changes its scroll offset.
+    ///
+    /// ```
+    /// # use web_page::text::{Font, Masks};
+    /// # fn draw(page: &mut web_page::Page<'_>, font: &mut (impl Font + Masks)) -> Result<(), web_page::Error> {
+    /// let view = web_page::Viewport { width: 800, height: 600, scale: 1 };
+    /// let size = page.viewport(view, font)?;
+    /// let pixels = page.capture_with_text(view, font, size.content_width, size.content_height)?;
+    /// assert_eq!(pixels.as_slice().len(), (size.content_width * size.content_height * 4) as usize);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Both surfaces must have 1 through [`MAX_PIXELS`] pixels. Rejects a
+    /// mismatched viewport or stale content size. Reports interruption, invalid
+    /// scale, and layout, font or painting errors as for [`Self::render_with_text`].
+    pub fn capture_with_text(&mut self, view: Viewport, font: &mut (impl Font + Masks),
+        content_width: u32, content_height: u32) -> Result<Buf<u8>, Error> {
+        let cx = self.cx;
+        scripts::poll(cx)?;
+        validate_view(view)?;
+        validate_size(content_width, content_height)?;
+        let fresh;
+        let layout = match &self.scroll.frame {
+            Some(frame) if frame.view != view => return Err(Error::Failed("capture viewport changed")),
+            Some(frame) if frame.with_font && !self.scroll.dirty.get() => &frame.layout,
+            _ => {
+                fresh = self.loaded.scroll_layout(cx, view, Some(font))?;
+                &fresh
+            }
+        };
+        let size = layout.extent();
+        if (size.content_width, size.content_height) != (content_width, content_height) {
+            return Err(Error::Failed("capture content size changed"));
+        }
+        let pixels = web_paint::paint_content(layout, Some(font), || cx.poll().map_err(|_| web_dom::Error::Limit));
+        scripts::poll(cx)?;
+        Ok(pixels?)
     }
 
     /// Move to absolute CSS pixel coordinates, clamped to the scroll range.

@@ -277,6 +277,8 @@ fn clips_content_and_translates_borders_and_background_insets_together() -> Resu
         assert_eq!(result.unwrap_err(), Error::Limit);
     }
     assert!(matches!(web_paint::paint(&layout, 100, 80, 1), Err(Error::Unsupported(_))));
+    let mut face = Face { stop: None, calls: 0 };
+    assert!(matches!(web_paint::paint_with_masks(&layout, 100, 80, 1, &mut face), Err(Error::Unsupported(_))));
     Ok(())
 }
 
@@ -470,4 +472,101 @@ fn scroll_reuses_layout_across_adapters_and_clamps_after_resize_and_script() {
     assert_eq!(page.scroll(view, &mut face, u32::MAX, 0), Err(PageError::Limit));
     let scaled = Viewport { scale: 2, ..view };
     assert!(matches!(page.viewport(scaled, &mut face), Err(PageError::Unsupported(_))));
+}
+
+const SMALL: Viewport = Viewport { width: 100, height: 80, scale: 1 };
+
+#[test]
+fn hydrogen_first_full_capture_uses_the_document_extent_and_excludes_bars() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    for (w, h, width, height) in [
+        (40,10,100,80), (100,80,100,80), (80,135,85,135),
+        (180,100,180,100), (100,120,100,120), (140,10,140,65),
+    ] {
+        let html = format!("<!doctype html><body style='margin:0'>\
+            <div style='width:{w}px;height:{h}px;background:tomato'></div>");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Offline).unwrap();
+        let start = page.viewport(SMALL, &mut face).unwrap();
+        assert_eq!((start.content_width, start.content_height), (width, height));
+        let capture = page.capture_with_text(SMALL, &mut face, width, height).unwrap();
+        assert_eq!(capture.as_slice().len(), (width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let expected = if x < w && y < h { [255,99,71,255] } else { [255; 4] };
+                assert_eq!(pixel(capture.as_slice(), width as usize, x as usize, y as usize), expected);
+            }
+        }
+        let end = page.scroll(SMALL, &mut face, 300, 300).unwrap();
+        let screen = page.render_with_text(SMALL, &mut face).unwrap();
+        let again = page.capture_with_text(SMALL, &mut face, width, height).unwrap();
+        assert_eq!(again.as_slice(), capture.as_slice());
+        assert_eq!(page.viewport(SMALL, &mut face).unwrap(), end);
+        assert_eq!(page.render_with_text(SMALL, &mut face).unwrap().as_slice(), screen.as_slice());
+    }
+}
+
+#[test]
+fn capture_reuses_layout_and_clips_glyphs_at_the_document_origin() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div>a</div><div style='width:100%;height:100vh;background:red'></div><div>b</div>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let end = page.scroll(SMALL, &mut face, 50, 50).unwrap();
+    assert_eq!((end.content_width, end.content_height, end.y), (85, 100, 20));
+    let calls = face.calls;
+    let bytes = page.capture_with_text(SMALL, &mut face, 85, 100).unwrap();
+    assert_eq!(face.calls, calls);
+    for y in 0..100 {
+        for x in 0..85 {
+            let color = if (10..90).contains(&y) { [255,0,0,255] }
+                else if x < 3 && ((6..9).contains(&y) || (96..99).contains(&y)) { [0,0,0,255] }
+                else { [255; 4] };
+            assert_eq!(pixel(bytes.as_slice(), 85, x, y), color, "{x} {y}");
+        }
+    }
+    face.stop = Some(cx.termination_flag());
+    assert_eq!(page.capture_with_text(SMALL, &mut face, 85, 100).unwrap_err(), PageError::Interrupted);
+    assert_eq!(face.calls, calls);
+    assert_eq!(page.viewport(SMALL, &mut face).unwrap(), end);
+}
+
+#[test]
+fn capture_rejects_stale_geometry_without_clamping_the_saved_offset() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<style>#short div{display:none} #blue div{background:blue}</style>\
+        <body style='margin:0'><div style='height:180px'></div>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let end = page.scroll(SMALL, &mut face, 0, 100).unwrap();
+    for (view, width, height) in [(DESKTOP, 800, 600), (SMALL, 84, 180), (SMALL, 85, 179)] {
+        assert!(matches!(page.capture_with_text(view, &mut face, width, height), Err(PageError::Failed(_))));
+    }
+    page.evaluate(units("document.body.id='short'").as_slice()).unwrap();
+    assert!(matches!(page.capture_with_text(SMALL, &mut face, 85, 180), Err(PageError::Failed(_))));
+    page.evaluate(units("document.body.id='blue'").as_slice()).unwrap();
+    let fresh = page.capture_with_text(SMALL, &mut face, 85, 180).unwrap();
+    assert_eq!(pixel(fresh.as_slice(), 85, 84, 179), [0,0,255,255]);
+    assert_eq!(page.viewport(SMALL, &mut face).unwrap(), end);
+    assert_eq!(end.y, 100);
+}
+
+#[test]
+fn capture_bounds_viewport_and_surface_independently() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div style='width:1024px;height:2048px'></div>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let limit = web_protocol::MAX_PIXELS;
+    for (width, height) in [(0,1), (1,0), (limit as u32 + 1,1), (65536,65536), (u32::MAX,u32::MAX)] {
+        let bad = Viewport { width, height, scale: 1 };
+        assert_eq!(page.capture_with_text(bad, &mut face, 1024, 2048).unwrap_err(), PageError::Limit);
+        assert_eq!(page.capture_with_text(SMALL, &mut face, width, height).unwrap_err(), PageError::Limit);
+    }
+    let scaled = Viewport { scale: 2, ..SMALL };
+    assert!(matches!(page.capture_with_text(scaled, &mut face, 1024, 2048), Err(PageError::Unsupported(_))));
+    let frame = page.capture_with_text(SMALL, &mut face, 1024, 2048).unwrap();
+    assert_eq!(frame.as_slice().len(), 4 * limit);
+    let oversized = measure(&cx, "<div style='width:1024px;height:2049px'></div>", 100, 80).unwrap();
+    assert_eq!(web_paint::paint_content(&oversized, None, || Ok(())).unwrap_err(), Error::Limit);
 }
