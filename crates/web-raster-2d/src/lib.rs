@@ -20,6 +20,9 @@ pub use wire::{ReplayError, replay_serialized};
 
 use tiny_skia::{IntRect, N32Blend, Pixmap};
 
+// Both capture formats accept at most 1 MiB of input per replay.
+const MAX_CAPTURE_BYTES: usize = 1 << 20;
+
 /// Integer device-space edges; an empty or inverted rectangle covers no pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {

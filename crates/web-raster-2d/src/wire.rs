@@ -5,7 +5,7 @@ use crate::{Blend, Color, Image, InvalidSurface, PaintOp, Rect, replay};
 pub enum ReplayError {
     /// The requested raster surface is unavailable or outside the supported size.
     Surface(InvalidSurface),
-    /// An operation header or its declared length is invalid.
+    /// Byte offset of a malformed operation or the first byte beyond the capture limit.
     Malformed { offset: usize },
     /// An operation or one of its parameters is outside the supported subset.
     Unsupported { offset: usize, op: u8 },
@@ -56,8 +56,18 @@ fn blend(value: u8) -> Option<Blend> {
 /// 16-byte-aligned serialization path, not security-constrained serialization.
 ///
 /// # Errors
-/// Returns an error for an invalid surface, malformed framing, or unsupported operation.
+/// Inputs over 1 MiB return [`ReplayError::Malformed`] at the first excess byte
+/// before decoding. Within the limit, invalid headers or lengths return
+/// [`ReplayError::Malformed`] and unsupported operations or parameters return
+/// [`ReplayError::Unsupported`] at the offending operation's starting byte.
+/// After decoding, [`ReplayError::Surface`] reports an unavailable surface
+/// or a dimension outside 1 through 4096.
 pub fn replay_serialized(width: u32, height: u32, bytes: &[u8]) -> Result<Image, ReplayError> {
+    // Each operation occupies at least 16 bytes. Even an all-Save stream
+    // can grow the command list and clip stack to at most 65,536 entries.
+    if bytes.len() > crate::MAX_CAPTURE_BYTES {
+        return Err(ReplayError::Malformed { offset: crate::MAX_CAPTURE_BYTES });
+    }
     let mut ops = Vec::new();
     let mut offset = 0;
     while offset < bytes.len() {
