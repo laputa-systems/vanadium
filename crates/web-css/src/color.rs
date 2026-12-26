@@ -209,10 +209,10 @@ fn hwb(hue: f64, white: f64, black: f64) -> [f64; 3] {
 }
 
 fn encode_srgb(linear: f64) -> f64 {
-    if linear <= 0.0031308 {
+    if linear.abs() <= 0.0031308 {
         12.92 * linear
     } else {
-        1.055 * linear.powf(1.0 / 2.4) - 0.055
+        (1.055 * linear.abs().powf(1.0 / 2.4) - 0.055).copysign(linear)
     }
 }
 
@@ -224,8 +224,115 @@ enum Space {
     Rgb,
     Hsl,
     Hwb,
+    Color(Predefined),
+}
+
+enum Predefined {
     Srgb,
     LinearSrgb,
+    DisplayP3,
+    LinearDisplayP3,
+    A98Rgb,
+    ProPhotoRgb,
+    Rec2020,
+    XyzD50,
+    XyzD65,
+}
+
+// CSS Color 4, https://www.w3.org/TR/css-color-4/#color-conversion-code
+// Rows transform linear channels to XYZ at the source white point.
+type Matrix = [[f64; 3]; 3];
+
+const P3_TO_XYZ: Matrix = [
+    [608311.0 / 1250200.0, 189793.0 / 714400.0, 198249.0 / 1000160.0],
+    [35783.0 / 156275.0, 247089.0 / 357200.0, 198249.0 / 2500400.0],
+    [0.0, 32229.0 / 714400.0, 5220557.0 / 5000800.0],
+];
+const A98_TO_XYZ: Matrix = [
+    [573536.0 / 994567.0, 263643.0 / 1420810.0, 187206.0 / 994567.0],
+    [591459.0 / 1989134.0, 6239551.0 / 9945670.0, 374412.0 / 4972835.0],
+    [53769.0 / 1989134.0, 351524.0 / 4972835.0, 4929758.0 / 4972835.0],
+];
+const PROPHOTO_TO_XYZ: Matrix = [
+    [0.7977666449006423, 0.13518129740053308, 0.0313477341283922],
+    [0.2880748288194013, 0.711835234241873, 0.00008993693872564],
+    [0.0, 0.0, 0.8251046025104602],
+];
+const REC2020_TO_XYZ: Matrix = [
+    [63426534.0 / 99577255.0, 20160776.0 / 139408157.0, 47086771.0 / 278816314.0],
+    [26158966.0 / 99577255.0, 472592308.0 / 697040785.0, 8267143.0 / 139408157.0],
+    [0.0, 19567812.0 / 697040785.0, 295819943.0 / 278816314.0],
+];
+// Bradford adaptation for ProPhoto RGB and xyz-d50.
+const D50_TO_D65: Matrix = [
+    [0.955473421488075, -0.02309845494876471, 0.06325924320057072],
+    [-0.0283697093338637, 1.0099953980813041, 0.021041441191917323],
+    [0.012314014864481998, -0.020507649298898964, 1.330365926242124],
+];
+const XYZ_TO_SRGB: Matrix = [
+    [12831.0 / 3959.0, -329.0 / 214.0, -1974.0 / 3959.0],
+    [-851781.0 / 878810.0, 1648619.0 / 878810.0, 36519.0 / 878810.0],
+    [705.0 / 12673.0, -2585.0 / 12673.0, 705.0 / 667.0],
+];
+
+fn transform(matrix: &Matrix, [x, y, z]: [f64; 3]) -> [f64; 3] {
+    matrix.map(|[a, b, c]| a * x + b * y + c * z)
+}
+
+fn decode_p3(c: f64) -> f64 {
+    if c.abs() <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c.abs() + 0.055) / 1.055).powf(2.4).copysign(c)
+    }
+}
+
+fn decode_prophoto(c: f64) -> f64 {
+    if c.abs() <= 16.0 / 512.0 { c / 16.0 } else { c.abs().powf(1.8).copysign(c) }
+}
+
+impl Predefined {
+    fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "srgb" => Self::Srgb,
+            "srgb-linear" => Self::LinearSrgb,
+            "display-p3" => Self::DisplayP3,
+            "display-p3-linear" => Self::LinearDisplayP3,
+            "a98-rgb" => Self::A98Rgb,
+            "prophoto-rgb" => Self::ProPhotoRgb,
+            "rec2020" => Self::Rec2020,
+            "xyz-d50" => Self::XyzD50,
+            "xyz" | "xyz-d65" => Self::XyzD65,
+            _ => return None,
+        })
+    }
+
+    fn into_srgb(self, channels: [f64; 3]) -> Option<[f64; 3]> {
+        // Extended channels affect all three outputs. Clip only at the final
+        // byte conversion. The current sRGB surface does no gamut mapping.
+        let xyz_d65 = match self {
+            Self::Srgb => return Some(channels),
+            Self::LinearSrgb => return Some(channels.map(encode_srgb)),
+            Self::DisplayP3 => transform(&P3_TO_XYZ, channels.map(decode_p3)),
+            Self::LinearDisplayP3 => transform(&P3_TO_XYZ, channels),
+            Self::A98Rgb => {
+                let linear = channels.map(|c| c.abs().powf(563.0 / 256.0).copysign(c));
+                transform(&A98_TO_XYZ, linear)
+            }
+            Self::ProPhotoRgb => {
+                let xyz_d50 = transform(&PROPHOTO_TO_XYZ, channels.map(decode_prophoto));
+                transform(&D50_TO_D65, xyz_d50)
+            }
+            Self::Rec2020 => {
+                let linear = channels.map(|c| c.abs().powf(2.4).copysign(c));
+                transform(&REC2020_TO_XYZ, linear)
+            }
+            Self::XyzD50 => transform(&D50_TO_D65, channels),
+            Self::XyzD65 => channels,
+        };
+        let linear = transform(&XYZ_TO_SRGB, xyz_d65);
+        linear.into_iter().all(f64::is_finite).then(|| linear.map(encode_srgb))
+    }
 }
 
 fn function(name: &str, args: &str) -> Option<Color> {
@@ -236,11 +343,7 @@ fn function(name: &str, args: &str) -> Option<Color> {
         "hwb" if !legacy => (Space::Hwb, args),
         "color" if !legacy => {
             let (space, rest) = args.trim_ascii_start().split_once(|c: char| c.is_ascii_whitespace())?;
-            match space {
-                "srgb" => (Space::Srgb, rest),
-                "srgb-linear" => (Space::LinearSrgb, rest),
-                _ => return None,
-            }
+            (Space::Color(Predefined::parse(space)?), rest)
         }
         _ => return None,
     };
@@ -277,10 +380,9 @@ fn function(name: &str, args: &str) -> Option<Color> {
             hsl(hue(x)?, component(y, 100.0)?, component(z, 100.0)?)
         }
         Space::Hwb => hwb(hue(x)?, component(y, 100.0)?, component(z, 100.0)?),
-        Space::Srgb | Space::LinearSrgb => {
-            let rgb = [component(x, 1.0)?, component(y, 1.0)?, component(z, 1.0)?];
-            if matches!(space, Space::LinearSrgb) { rgb.map(encode_srgb) } else { rgb }
-        }
+        Space::Color(space) => space.into_srgb([
+            component(x, 1.0)?, component(y, 1.0)?, component(z, 1.0)?,
+        ])?,
     };
     let [r, g, b] = rgb.map(byte);
     Some(Color([r, g, b, byte(component(alpha, 1.0)?)]))
@@ -321,6 +423,69 @@ mod tests {
         check("rgb(none 15 none / none)", [0, 15, 0, 0]);
         check("color( srgb .25 50% 1 / .4)", [64, 128, 255, 102]);
         check("color(srgb-linear 0 .5 100%)", [0, 188, 255, 255]);
+    }
+
+    #[test]
+    fn predefined_spaces_match_the_wpt_green_square() {
+        // css/css-color/*-001.html and greensquare-ref.html
+        for input in [
+            "color(srgb-linear 0 0.21586 0)",
+            "color(display-p3 0.21604 0.49418 0.13151)",
+            "color(display-p3-linear 0.0383 0.2087 0.0156)",
+            "color(a98-rgb 0.281363 0.498012 0.116746)",
+            "color(prophoto-rgb 0.230479 0.395789 0.129968)",
+            "color(rec2020 0.3323222 0.5097924 0.1917788)",
+            "color(xyz 0.07719 0.15438 0.02573)",
+            "color(xyz-d65 0.07719 0.15438 0.02573)",
+            "color(xyz-d50 0.08312 0.154746 0.020961)",
+        ] {
+            check(input, [0, 128, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn transfer_curves_and_adaptation_preserve_neutrals() {
+        for (space, gray) in [
+            ("srgb", 128), ("srgb-linear", 188), ("display-p3", 128),
+            ("display-p3-linear", 188), ("a98-rgb", 129), ("prophoto-rgb", 146),
+            ("rec2020", 120),
+        ] {
+            check(&format!("color({space} none 0 0 / none)"), [0; 4]);
+            check(&format!("color({space} 50% .5 5e-1 / 25%)"), [gray, gray, gray, 64]);
+            check(&format!("color({space} 1 1 1)"), [255; 4]);
+        }
+        check("color(xyz-d50 96.42957% 1 .825105)", [255; 4]);
+        check("color(xyz-d65 .950456 1 1.089058)", [255; 4]);
+        check("color(rec2020 .1264752 .1264752 .1264752)", [20, 20, 20, 255]);
+        check("color(prophoto-rgb .02 .03 .04)", [1, 7, 11, 255]);
+        check("color(display-p3 .02 .03 .04)", [5, 8, 10, 255]);
+    }
+
+    #[test]
+    fn mixed_channels_distinguish_primaries_and_transfer_curves() {
+        for (space, expected) in [
+            ("srgb", [102, 128, 153]),
+            ("srgb-linear", [170, 188, 203]),
+            ("display-p3", [95, 128, 156]),
+            ("display-p3-linear", [165, 188, 205]),
+            ("a98-rgb", [89, 129, 155]),
+            ("prophoto-rgb", [69, 151, 173]),
+            ("rec2020", [64, 123, 151]),
+        ] {
+            let [r, g, b] = expected;
+            check(&format!("color({space} .4 50% .6 / 40%)"), [r, g, b, 102]);
+        }
+    }
+
+    #[test]
+    fn extended_channels_are_clipped_only_in_the_destination() {
+        check("color(display-p3 1 0 0)", [255, 0, 0, 255]);
+        check("color(display-p3 -50% .25 .6 / 120%)", [0, 70, 160, 255]);
+        check("color(display-p3-linear -.5 .25 .6 / .5)", [0, 145, 211, 128]);
+        check("color(a98-rgb -.5 .25 .6 / -1)", [0, 62, 157, 0]);
+        check("color(prophoto-rgb -.5 .25 .6)", [0, 113, 179, 255]);
+        check("color(rec2020 -.5 .25 .6)", [0, 70, 155, 255]);
+        check("color(xyz .180481 .072192 95.0532%)", [0, 0, 255, 255]);
     }
 
     #[test]
@@ -369,7 +534,11 @@ mod tests {
             "rgb(1 2 nan)", "rgb(inf 0 0)", "rgb(0% 0 0 / none%)", "rgb(0 0 0) trailing",
             "hsl(0,100,50%)", "hsla(none,0%,0%,0)", "hsl(90% 20% 30%)", "hsl(60px 1 2)",
             "hwb(1,2%,3%)", "hwb(1rad 2% 3% / 1deg)", "hwba(0 0 0 / .3)",
-            "color(srgb 1 0)", "color(srgb, 0, 0, 0)", "srgb(0 0 0)", "color(display-p3 1 0 0)",
+            "color(srgb 1 0)", "color(srgb, 0, 0, 0)", "srgb(0 0 0)", "color(display-p4 1 0 0)",
+            "color(xyz-d60 0 0 0)", "color(a98-rgb 1 0 0 0)", "color(display-p3 1, 0, 0)",
+            "color(prophoto-rgb 10px 0 0)", "color(xyz 0 0 0 /)", "color(rec2020 0 0 1 / 1 / 2)",
+            "color(rec2020 NaN 1 1)", "color(xyz-d50 1 1 inf)", "color(xyz-d65 0 0 0 / 1e400)",
+            "color(display-p3 1e200 0 0)", "color(xyz 1e308 0 0)", "color(a98-rgb 0 1e400 1)",
             "rgb(from red r g b)", "rgb(calc(1 + 2) 0 0)", "var(--red)",
         ] {
             let sheet = format!("div {{ background: red; background-color: {input} }}");
@@ -402,6 +571,9 @@ mod tests {
         let inline = declarations("background: HWB(0 0% 0% / .5) !important")?;
         cascade.apply(inline.as_slice(), Source::Inline);
         assert_eq!(cascade.compute(None).background, Color([255, 0, 0, 128]));
+        let inline = declarations("background: COLOR(DISPLAY-P3 .4 50% .6 / 40%) !important")?;
+        cascade.apply(inline.as_slice(), Source::Inline);
+        assert_eq!(cascade.compute(None).background, Color([95, 128, 156, 102]));
         Ok(())
     }
 }
