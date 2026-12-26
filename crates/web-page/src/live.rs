@@ -1,4 +1,5 @@
-use super::{Destination, Error, Host, Loader, Viewport, scripts::{Scripts, poll}, sheets};
+use super::{Destination, Error, Host, Loader, Viewport, sheets};
+use super::scripts::{Scripts, poll};
 use super::text::{Font, Masks};
 use js_engine::{Buf, Context, EvaluationError, Value};
 
