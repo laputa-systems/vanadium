@@ -47,6 +47,7 @@ fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
             assert!(status.success());
             before_deadline("SIGINT delivery", || shell_interrupt::interrupted().then_some(()));
             assert!(matches!(host.load(doc.path, "no-report.html"), Err(Error::Failed(_))));
+            assert!(matches!(host.submit_form(doc.path, form::PATH, b"x"), Err(Error::Failed(_))));
             assert!(matches!(host.publish("begin", 0, &[]), Err(Error::Failed(_))));
             assert!(host.failure.is_none(), "interrupted work reached the page host");
             eprintln!("provider stopped");
@@ -287,4 +288,90 @@ fn missing_duplicate_and_malformed_reports_fail() {
         assert_eq!((code, output), (1, Vec::new()));
     }
     assert_eq!(page.run("tests", |_, host| host.publish("begin", 0, &[])).0, 1);
+}
+
+#[test]
+fn form_navigation_echoes_escaped_bytes_without_reading_the_server_file() {
+    let page = Fixture::new();
+    let endpoint = "/FileAPI/file/resources/echo-content-escaped.py";
+    let script = page.0.join("root/FileAPI/file/resources/echo-content-escaped.py");
+    fs::create_dir_all(script.parent().unwrap()).unwrap();
+    fs::write(script, b"unrelated disk content").unwrap();
+    let output = page.run("tests", |doc, host| {
+        let input = b"--abc\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\n\
+            <b>\x00\t\x1f ~\x7f\x80\xc3\xa9\xff\\\r\n--abc--\r\n";
+        let response = host.submit_form(doc.path, endpoint, input)?;
+        assert_eq!(response.path, endpoint);
+        assert_eq!(response.text.as_bytes(),
+            b"--abc\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\n\
+            <b>\\x00\\x09\\x1f ~\\x7f\\x80\\xc3\\xa9\\xff\\\\\r\n--abc--\r\n");
+        for (input, expected) in [
+            (&b""[..], &b""[..]),
+            (b"plain=1+2", b"plain=1+2"),
+            (b"\rA\n\r\n\r\r\n", b"\\x0dA\\x0a\r\n\\x0d\r\n"),
+            (b"\\x0d\\x0a", b"\\\\x0d\\\\x0a"),
+            (b"\\x0d\n", b"\\\r\n"),
+            (b"\r\\x0a", b"\\x0d\\\\x0a"),
+        ] {
+            let text = host.submit_form(doc.path, "../FileAPI/file/resources/echo-content-escaped.py?ref#frag", input)?.text;
+            assert_eq!(text.as_bytes(), expected);
+        }
+        let mut split = vec![b'a'; 4095];
+        split.extend_from_slice(b"\r\n");
+        assert_eq!(host.submit_form(doc.path, endpoint, &split)?.text.as_bytes(), split);
+        reporter(doc, host)?;
+        host.publish("begin", 1, &[])?;
+        host.publish("case", 0, &[65])?;
+        host.publish("done", 0, &[])?;
+        host.present(Answer::Completed)
+    });
+    assert_eq!(output, (0, b"case\t0\t0041\ndone\t0\n".to_vec(), String::new()));
+    assert_eq!(page.run("tests", |doc, host| {
+        assert!(matches!(host.load(doc.path, endpoint), Err(Error::Unavailable(_))));
+        Ok(())
+    }).0, 1);
+}
+
+#[test]
+fn form_posts_reject_wrong_modes_destinations_and_invalid_paths() {
+    let page = Fixture::new();
+    for mode in ["dom", "layout", "pixels"] {
+        let (code, out, _) = page.run(mode, |doc, host| {
+            assert!(matches!(host.submit_form(doc.path, form::PATH, b"x"), Err(Error::Unsupported(_))));
+            Ok(())
+        });
+        assert_eq!((code, out), (3, Vec::new()), "{mode}");
+    }
+    for action in ["", "input.html", "/missing", "/FileAPI/file/resources/echo-content.py",
+                   "/resources/testharnessreport.js", "//remote/", "http://host/path", "../../outside",
+                   "/FileAPI/%GG", "/FileAPI%2ffile/resources/echo-content-escaped.py", "/x%00y"] {
+        let (code, out, _) = page.run("tests", |doc, host| {
+            let error = host.submit_form(doc.path, action, b"x").unwrap_err();
+            assert!(matches!(error, Error::Failed(_) | Error::Unavailable(_)), "{action}");
+            assert_eq!(host.submit_form(doc.path, form::PATH, b"ok"), Err(error));
+            Ok(())
+        });
+        assert_eq!((code, out), (1, Vec::new()), "{action}");
+    }
+}
+
+#[test]
+fn form_post_limits_include_the_document_and_worst_case_expansion() {
+    let page = Fixture::new();
+    let (code, bytes, _) = page.run("tests", |doc, host| {
+        let mut input = vec![0xff; 1 << 20];
+        let response = host.submit_form(doc.path, form::PATH, &input)?;
+        assert_eq!(response.text.len(), 4 << 20);
+        assert!(response.text.as_bytes().chunks_exact(4).all(|chunk| chunk == b"\\xff"));
+        input.push(0);
+        assert!(matches!(host.submit_form(doc.path, form::PATH, &input), Err(Error::Failed(_))));
+        Ok(())
+    });
+    assert_eq!((code, bytes), (1, Vec::new()));
+    let (code, bytes, _) = page.run("tests", |doc, host| {
+        for _ in 1..4096 { host.submit_form(doc.path, form::PATH, &[])?; }
+        assert!(matches!(host.submit_form(doc.path, form::PATH, &[]), Err(Error::Failed(_))));
+        Ok(())
+    });
+    assert_eq!((code, bytes), (1, Vec::new()));
 }

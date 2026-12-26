@@ -28,6 +28,12 @@ impl Files {
         Ok(())
     }
 
+    pub fn charge(&mut self, size: usize) -> Result<(), Error> {
+        if size as u64 > MAX_FILE.min(self.bytes_left) { return Err(Error::Failed("resource size limit")); }
+        self.bytes_left -= size as u64;
+        Ok(())
+    }
+
     pub fn read(&mut self, path: &str) -> Result<Vec<u8>, Error> {
         crate::checkpoint()?;
         let file = self.regular_file(path).map_err(|_| Error::Unavailable(path.to_owned()))?;
@@ -41,8 +47,7 @@ impl Files {
             if count == 0 { break; }
             bytes.extend_from_slice(&chunk[..count]);
         }
-        if bytes.len() as u64 > limit { return Err(Error::Failed("resource size limit")); }
-        self.bytes_left -= bytes.len() as u64;
+        self.charge(bytes.len())?;
         Ok(bytes)
     }
 
@@ -133,5 +138,15 @@ mod tests {
         files.request().unwrap();
         assert_eq!(files.read("/Cargo.toml"), Err(Error::Failed("resource size limit")));
         assert_eq!(files.request(), Err(Error::Failed("resource count limit")));
+    }
+
+    #[test]
+    fn form_bytes_share_the_resource_budget_in_both_directions() {
+        let mut files = Files::open(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        files.bytes_left = 9;
+        assert_eq!(crate::form::echo(&mut files, &[0xff]).unwrap(), "\\xff");
+        assert_eq!(files.bytes_left, 4);
+        assert!(matches!(crate::form::echo(&mut files, &[0]), Err(Error::Failed(_))));
+        assert_eq!(files.bytes_left, 3);
     }
 }

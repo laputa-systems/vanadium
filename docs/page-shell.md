@@ -29,6 +29,14 @@ there. The shell alone opens files. Refuse paths outside the tree,
 including through symlinks, and report unavailable resources. The shell
 does not take a user script, a second document or an expected answer.
 
+In tests mode the host accepts form POSTs at the pinned WPT
+[`echo-content-escaped.py`](https://github.com/web-platform-tests/wpt/blob/ce7ec4ba11aa2ceac6c330dbde92af3caa1494bc/FileAPI/file/resources/echo-content-escaped.py)
+path. Pass the serialized body to `Host::submit_form`. The shell
+returns escaped bytes as UTF-8 plain text for the destination document.
+It never runs server code. A submission consumes one request. The
+1 MiB body limit applies before escaping, and both the body and reply
+count towards the 64 MiB page budget. Other destinations fail.
+
 Use an 800 by 600 CSS pixel viewport at scale one. A successful process
 writes only the selected result on standard output.
 
