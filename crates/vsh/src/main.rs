@@ -117,6 +117,10 @@ mod tests {
             let cx = Context::new(32 << 20, false).unwrap();
             host::initialize(&cx).unwrap();
             let source = r#"
+                function descend(n, obj) { return n ? descend(n - 1, obj) : obj }
+                var token = {};
+                if (descend(4096, token) !== token) throw 0;
+                try { descend(Infinity, token); throw 0 } catch (e) { if (!(e instanceof RangeError)) throw e }
                 const next = $262.createRealm();
                 var value = 1;
                 function read() { return value }

@@ -177,6 +177,10 @@ mod tests {
         initialize(&cx)?;
         for source in [
             "function duplicate(x, x) { return x } duplicate(1) === undefined && duplicate(1, 2) === 2",
+            "function select(a,b) { return b } select(1, 2, 3) === 2 && select(1) === undefined",
+            "function shared(a,b) { a.x = 4; a = {}; return b.x } var obj0 = {}; shared(obj0, obj0) === 4",
+            "function reordered(a,b) { return select(b,a) } reordered('first', 'second') === 'first'",
+            "function counted(a) { return arguments.length + arguments[1] } counted(0, 3) === 5",
             "function increment(n) { n++; return n } increment(3) === 4",
             "function capture(x) { return function() { return ++x } } var next = capture(1); next() === 2 && next() === 3",
             "function scope(x) { { let x = 2; if (x !== 2) throw 0 } return x } scope(1) === 1",

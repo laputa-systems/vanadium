@@ -27,7 +27,39 @@ pub(super) fn closure(cx: &Context, compiled: Value, environment: Gc<Environment
     Ok(function)
 }
 
-pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this: Value, target: Value, args: List) -> JsResult<Gc<Frame>> {
+#[derive(Clone, Copy)]
+pub(super) enum Incoming {
+    Collected(List),
+    Registers { start: usize, count: usize },
+}
+
+impl Incoming {
+    fn len(self) -> usize {
+        match self {
+            Self::Collected(list) => list.len(),
+            Self::Registers { count, .. } => count,
+        }
+    }
+
+    fn get(self, cx: &Context, i: usize) -> Value {
+        match self {
+            Self::Collected(list) => list.get(i).expect("argument indices are bounded by the collected length"),
+            Self::Registers { start, .. } => cx.heap().registers().get(start + i),
+        }
+    }
+
+    pub(super) fn collect(self, cx: &Context) -> JsResult<List> {
+        if let Self::Collected(list) = self { return Ok(list); }
+        let list = cx.list();
+        for i in 0..self.len() {
+            cx.poll()?;
+            list.push(cx.heap(), self.get(cx, i))?;
+        }
+        Ok(list)
+    }
+}
+
+pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this: Value, target: Value, args: Incoming) -> JsResult<Gc<Frame>> {
     cx.check_stack()?;
     let function = callee.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?;
     let captures = function.data.get().downcast::<Captures>().and_then(Gc::borrow).ok_or(Limit)?;
@@ -40,12 +72,15 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
         let frame = cx.heap().try_alloc(frame)?;
         let base = stack.push_frame(code.registers.max(1))
             .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
+        // The caller's register window stays rooted below the new frame.
+        // push_frame has already filled missing arguments with undefined.
         for i in 0..body.parameters.get().len().min(args.len()) {
             cx.poll()?;
-            stack.set(base + offset + i, args.get(i).expect("argument list is unchanged while copying"));
+            stack.set(base + offset + i, args.get(cx, i));
         }
         return Ok(frame);
     }
+    let args = args.collect(cx)?;
     let receiver = if constructing {
         if !function.constructible.get() { return Err(cx.type_error("not a constructor")); }
         let proto = cx.get(target, cx.key("prototype")?)?;
@@ -106,7 +141,7 @@ pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
         list.push(cx.heap(), args.get(i))?;
     }
     let top = cx.heap().registers().top();
-    let result = enter(cx, None, args.callee(), args.this(), args.new_target(), list)
+    let result = enter(cx, None, args.callee(), args.this(), args.new_target(), Incoming::Collected(list))
         .and_then(|frame| dispatch(cx, frame));
     cx.heap().registers().truncate(top);
     result

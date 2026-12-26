@@ -358,20 +358,13 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Call(i, count) | EvalCall(i, count) | Construct(i, count) => {
                 let args = match count {
-                    crate::Arguments::Collected(reg) => list(reg),
-                    crate::Arguments::Fixed(count) => {
-                        let args = cx.list();
-                        for j in 0..count {
-                            cx.poll()?;
-                            args.push(cx.heap(), registers.get(base + i + 2 + j))?;
-                        }
-                        args
-                    }
+                    crate::Arguments::Collected(reg) => functions::Incoming::Collected(list(reg)),
+                    crate::Arguments::Fixed(count) => functions::Incoming::Registers { start: base + i + 2, count },
                 };
                 let callee = registers.get(base + i);
                 let receiver = registers.get(base + i + 1);
                 if matches!(instruction, EvalCall(..)) && callee.same_bits(cx.intrinsic(js_runtime::Intrinsic::Eval)) {
-                    acc = eval::direct(cx, env, code.strict, args)?;
+                    acc = eval::direct(cx, env, code.strict, args.collect(cx)?)?;
                     continue;
                 }
                 let construct = matches!(instruction, Construct(..));
@@ -384,6 +377,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                         else { cx.in_realm(realm, start)? };
                     return Ok(Control::Enter(child));
                 }
+                let args = args.collect(cx)?;
                 acc = if construct { cx.construct_list(callee, args, target)? }
                     else { cx.call_list(callee, receiver, args)? };
             }
