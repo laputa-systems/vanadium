@@ -4,6 +4,7 @@
 # Every checkout grades the engine it built, whatever build directory the host shares.
 export CARGO_TARGET_DIR = target
 
+CARGO = cargo
 CLIMB = target/debug/climb
 
 help:
@@ -12,10 +13,10 @@ help:
 	@echo 'Project:     make sources | sources-reset | build | test | lint | check'
 
 build:
-	cargo build -q
+	$(CARGO) build -q
 
 test:
-	cargo test -q
+	$(CARGO) test -q
 
 sources:
 	sh scripts/sources.sh
@@ -24,7 +25,7 @@ sources-reset:
 	sh scripts/sources.sh --reset
 
 lint:
-	CARGO_BUILD_WARNINGS=deny cargo check -q --all-targets
+	CARGO_BUILD_WARNINGS=deny $(CARGO) check -q --all-targets
 	shellcheck --shell=sh --enable=check-extra-masked-returns scripts/*.sh tools/climb/tests/engine.sh
 
 check: build lint test
