@@ -1,5 +1,8 @@
 # WPT path	unit	protocol	documents	hydrogen	standard	observe
 dom/nodes	web-dom	testharness	254	8426	33	278
+html/dom	web-html	testharness	186	52978	63	61
+html/semantics/forms	web-html	testharness	313	3732	28	41
+html/semantics/tabular-data	web-html	testharness	32	163	0	0
 html/syntax/parsing	web-html	testharness	35	2386	2	1
 custom-elements	web-html	testharness	180	4489	84	33
 dom/abort	web-dom	testharness	2	2	0	0
