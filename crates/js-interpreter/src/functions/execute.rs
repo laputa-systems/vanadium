@@ -176,8 +176,9 @@ pub fn compile_function(
             Err(cx.syntax_error("Unexpected token"))
         })?
     };
-    if count != 0 { one_function(cx.concat(head, end)?, true)?; }
     let source = cx.concat(cx.concat(head, body)?, end)?;
+    cx.check_compilation(js_runtime::Compilation::Function, source)?;
+    if count != 0 { one_function(cx.concat(head, end)?, true)?; }
     let program = one_function(source, false)?;
     let id = *program.body.first().expect("validated a single function declaration");
     let js_parser::Kind::Function(f) = &program.node(id).kind else {

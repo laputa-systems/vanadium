@@ -1,5 +1,41 @@
 use js_engine::{Args, ArrayBuffer, Context, Function, Gc, Goal, JsResult, Throw, Value, method};
 
+use js_engine::{Compilation, Host, ZoneInterval};
+
+pub(super) struct Shell;
+
+impl Host for Shell {
+    fn now(&self, _: &Context) -> JsResult<i128> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        Ok(match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(delta) => delta.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        })
+    }
+
+    fn time_zone(&self, cx: &Context, name: Option<&[u16]>, _: i128) -> JsResult<ZoneInterval> {
+        if let Some(name) = name && !name.iter().copied().eq("UTC".encode_utf16())
+            && !name.iter().copied().eq("Etc/UTC".encode_utf16()) {
+            return Err(cx.unsupported("named time zones"));
+        }
+        Ok(ZoneInterval { name: cx.string("UTC")?, offset_ns: 0, start_ns: None, end_ns: None })
+    }
+
+    fn random_seed(&self, _: &Context) -> JsResult<u64> {
+        use std::hash::{BuildHasher, Hasher, RandomState};
+        Ok(RandomState::new().build_hasher().finish())
+    }
+
+    fn may_compile_strings(&self, _: &Context, _: Compilation, _: Value) -> JsResult<bool> {
+        Ok(true)
+    }
+
+    fn console(&self, _: &Context, text: &[u16]) -> JsResult<()> {
+        println!("{}", String::from_utf16_lossy(text));
+        Ok(())
+    }
+}
+
 pub(super) fn initialize(cx: &Context) -> JsResult<Value> {
     js_engine::initialize(cx)?;
     let host = cx.object()?;

@@ -5,7 +5,6 @@
 use crate::{Context, Function, FunctionDetails, Gc, Intrinsic, JsResult, List, Registers, Shared, Slots, Value};
 
 pub type Builtin = fn(&Context, Args<'_>) -> JsResult<Value>;
-pub type Console = fn(&Context, &[u16]);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hooks {
@@ -132,7 +131,8 @@ impl Context {
 
     pub fn enqueue_job(&self, job: Builtin, captures: &[Value]) -> JsResult<()> {
         self.heap.jobs().push(&self.heap, self.native_function(job, captures)?)?;
-        Ok(())
+        self.host().job_queued(self);
+        self.poll()
     }
 
     pub fn run_jobs(&self) -> JsResult<()> {

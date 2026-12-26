@@ -3,7 +3,7 @@
 use js_runtime::*;
 
 const DATE_STATICS: &[Entry] = &[
-    unsupported_method("now", 0, "Date.now"),
+    method("now", 0, |cx, _| Ok(Value::number(cx.host().now(cx)?.div_euclid(1_000_000) as f64))),
     unsupported_method("parse", 1, "Date.parse"),
     unsupported_method("UTC", 7, "Date.UTC"),
 ];

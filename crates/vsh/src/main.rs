@@ -45,14 +45,13 @@ fn run() -> ExitCode {
             _ => return usage(&format!("unknown argument {argument}")),
         }
     }
-    let cx = match Context::new((limit as usize) << 20, stress) {
+    let cx = match Context::with_host((limit as usize) << 20, stress, &host::Shell) {
         Ok(cx) => cx,
         Err(error) => {
             if error.exception().is_ok() { return ExitCode::FAILURE; }
             return stopped(Stop::Memory);
         }
     };
-    cx.set_console(|_, text| println!("{}", String::from_utf16_lossy(text)));
     if let Err(error) = host::initialize(&cx) { return report(&cx, "runtime", error); }
     for (goal, path) in sources {
         let text = match std::fs::read_to_string(&path) {
@@ -114,7 +113,7 @@ mod tests {
     #[test]
     fn script_frames_alternate_realms_without_native_recursion() {
         std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
-            let cx = Context::new(32 << 20, false).unwrap();
+            let cx = Context::with_host(32 << 20, false, &host::Shell).unwrap();
             host::initialize(&cx).unwrap();
             let source = r#"
                 function descend(n, obj) { return n ? descend(n - 1, obj) : obj }
@@ -141,9 +140,28 @@ mod tests {
     }
 
     #[test]
+    fn compilation_policy_precedes_parsing_the_dynamic_body() {
+        struct Deny;
+        impl js_engine::Host for Deny {
+            fn may_compile_strings(&self, _: &Context, kind: js_engine::Compilation, _: Value) -> JsResult<bool> {
+                assert_eq!(kind, js_engine::Compilation::Function);
+                Ok(false)
+            }
+        }
+        std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+            let cx = Context::with_host(8 << 20, false, &Deny).unwrap();
+            host::initialize(&cx).unwrap();
+            let source = "try { Function(')') } catch (e) { e instanceof EvalError }";
+            let units: Vec<_> = source.encode_utf16().collect();
+            let result = js_engine::evaluate(&cx, &units, Goal::Script).unwrap();
+            assert_eq!(result.as_bool(), Some(true));
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn dynamic_functions_use_global_scope_and_respect_source_boundaries() {
         std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
-            let cx = Context::new(8 << 20, false).unwrap();
+            let cx = Context::with_host(8 << 20, false, &host::Shell).unwrap();
             host::initialize(&cx).unwrap();
             for source in [
                 "let x = 1; function f(x) { return Function('return x')() } f(2) === 1",

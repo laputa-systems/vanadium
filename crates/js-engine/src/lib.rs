@@ -9,6 +9,27 @@
 //! cx.run_jobs()?;
 //! # Ok::<(), js_engine::Throw>(())
 //! ```
+//!
+//! A native object can belong to a separate realm and keep traced children.
+//!
+//! ```
+//! use js_engine::{Context, Intrinsic, List, Object, Value, cell, initialize};
+//! cell! { struct Element: Object { children: List, text: Value } }
+//! let cx = Context::new(8 << 20, true)?;
+//! let page = cx.new_realm()?;
+//! cx.in_realm(page, || {
+//!     initialize(&cx)?;
+//!     let base = cx.object_base(cx.intrinsic(Intrinsic::ObjectPrototype), None)?;
+//!     let node = Element::new(base, cx.list(), cx.string("page")?);
+//!     let root = cx.heap().try_alloc(node)?;
+//!     cx.define(cx.global(), cx.key("document")?, root.into())?;
+//!     cx.heap().collect();
+//!     let value = cx.get(cx.global(), cx.key("document")?)?;
+//!     assert!(value.downcast::<Element>().is_some());
+//!     Ok(())
+//! })?;
+//! # Ok::<(), js_engine::Throw>(())
+//! ```
 
 mod builtins;
 
@@ -16,13 +37,18 @@ mod builtins;
 pub use js_parser::Goal;
 #[doc(inline)]
 pub use js_runtime::{
-    Args, ArrayBuffer, Attributes, Builtin, Context, Descriptor, Entry, Function, Gc, JsError,
-    JsResult, Key, Object, Realm, Stop, TerminationFlag, Throw, Value, cell, method,
+    Args, Array, ArrayBuffer, Attributes, BigInt, BoundFunction, Buf, Builtin, Bytes, Compilation,
+    Constructor, Context, DataView, Date, Derived, Descriptor, ElementType, Entry, EntryKey, EntryValue,
+    Field, Flat, Function, FunctionDetails, Gc, Generator, Heap, Hint, Hooks, Host, Intrinsic, IteratorRecord,
+    JsError, JsResult, JsString, JsSymbol, Key, Lease, Limit, List, MAX_STRING_LENGTH, Map, ModuleNamespace,
+    ModuleRequest, Object, ObjectKind, Plain, PrimitiveWrapper, Promise, Proxy, Realm, RegExp, Rejection,
+    Registers, Set, Shared, Slots, Stop, Symbol, TerminationFlag, Throw, Trace, Tracer, TypedArray, Value,
+    Weak, WeakTable, ZoneInterval, accessor, alias, cell, constant, constructor, getter, method, unsupported_method,
 };
 
 fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let text = cx.to_string(args.get(0))?;
-    cx.with_str(text, |s| cx.console(s))?;
+    cx.with_str(text, |s| cx.host().console(cx, s))??;
     Ok(Value::undefined())
 }
 
@@ -110,12 +136,33 @@ pub fn evaluate(cx: &Context, source: &[u16], goal: Goal) -> Result<Value, Evalu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use js_runtime::{Buf, Hooks};
 
     fn script(cx: &Context, text: &str) -> JsResult<Value> {
         let mut source = Buf::new();
         for c in text.encode_utf16() { source.push(c); }
         evaluate(cx, source.as_slice(), Goal::Script).map_err(Throw::from)
+    }
+
+    #[test]
+    fn host_clock_policy_and_jobs_are_explicit() -> JsResult<()> {
+        struct Page;
+        impl Host for Page {
+            fn now(&self, _: &Context) -> JsResult<i128> { Ok(123_456_789) }
+            fn may_compile_strings(&self, _: &Context, _: Compilation, _: Value) -> JsResult<bool> { Ok(false) }
+            fn job_queued(&self, cx: &Context) { cx.set_state(Value::number(1.)); }
+        }
+        let cx = Context::with_host(4 << 20, true, &Page)?;
+        initialize(&cx)?;
+        assert_eq!(script(&cx, "Date.now()")?.as_number(), Some(123.));
+        assert_eq!(script(&cx, "eval(42)")?.as_number(), Some(42.));
+        assert_eq!(script(&cx, "try { eval('0') } catch (e) { e instanceof EvalError }")?.as_bool(), Some(true));
+        cx.enqueue_job(|cx, _| { cx.set_state(Value::number(2.)); Ok(Value::undefined()) }, &[])?;
+        assert_eq!(cx.state().as_number(), Some(1.));
+        cx.run_jobs()?;
+        assert_eq!(cx.state().as_number(), Some(2.));
+        assert!(cx.host().random_seed(&cx).unwrap_err().exception().is_err());
+        assert_eq!(cx.take_stop(), Some(Stop::Unsupported("host random seed")));
+        Ok(())
     }
 
     #[test]
@@ -139,9 +186,15 @@ mod tests {
 
     #[test]
     fn console_calls_and_exceptions_share_one_realm() -> JsResult<()> {
-        let cx = Context::new(4 << 20, true)?;
+        struct Recorder;
+        impl Host for Recorder {
+            fn console(&self, cx: &Context, units: &[u16]) -> JsResult<()> {
+                cx.set_state(cx.utf16(units)?);
+                Ok(())
+            }
+        }
+        let cx = Context::with_host(4 << 20, true, &Recorder)?;
         initialize(&cx)?;
-        cx.set_console(|cx, units| cx.set_state(cx.utf16(units).unwrap()));
         script(&cx, "print(1 + 2)")?;
         assert!(cx.strict_equals(cx.state(), cx.string("3")?));
         script(&cx, "function add(a, b) { return a + b; }")?;

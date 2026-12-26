@@ -14,5 +14,6 @@ pub(super) fn direct(cx: &Context, env: js_runtime::Gc<super::Environment>, stri
 
 pub(super) fn evaluate(cx: &Context, args: js_runtime::Args<'_>) -> JsResult<js_runtime::Value> {
     if args.get(0).downcast::<js_runtime::JsString>().is_none() { return Ok(args.get(0)); }
+    cx.check_compilation(js_runtime::Compilation::Eval, args.get(0))?;
     Err(cx.unsupported("eval"))
 }
