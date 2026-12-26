@@ -107,9 +107,16 @@ pub struct Node {
     pub scope: usize,
     pub kind: Kind,
     proto_setter: bool,
+    parenthesized: bool,
 }
 
 impl Node {
+    /// True when grouping parentheses surround this expression itself.
+    /// A parenthesized identifier does not supply a name in NamedEvaluation.
+    pub fn is_parenthesized(&self) -> bool {
+        self.parenthesized
+    }
+
     /// Set only on the literal key of a noncomputed __proto__ colon property.
     pub fn is_proto_setter(&self) -> bool {
         self.proto_setter
