@@ -138,16 +138,16 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
             positional.extend(words);
             break;
         }
-        match option {
-            "land" => {
-                options.land = true;
-                continue;
+        let flag = match option {
+            "land" => Some(&mut options.land),
+            "gc-stress" => Some(&mut options.gc_stress),
+            _ => None,
+        };
+        if let Some(flag) = flag {
+            if std::mem::replace(flag, true) {
+                return Err(format!("--{option} is given twice"));
             }
-            "gc-stress" => {
-                options.gc_stress = true;
-                continue;
-            }
-            _ => {}
+            continue;
         }
         let (name, value) = match option.split_once('=') {
             Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
@@ -202,6 +202,7 @@ mod tests {
     fn options_are_strict() {
         let refused = |words: &[&str]| parse(words.iter().map(Into::into)).err().unwrap_or_default();
         assert_eq!(refused(&["run", "--jobs", "1", "--jobs=2"]), "--jobs is given twice");
+        assert_eq!(refused(&["run", "--gc-stress", "--gc-stress"]), "--gc-stress is given twice");
         assert_eq!(refused(&["run", "--jobs"]), "--jobs needs a value");
         assert_eq!(refused(&["run", "--frob"]), "unknown option --frob");
         assert_eq!(refused(&["unit", "map", "--gc-stress"]), "--gc-stress applies to run and show only");

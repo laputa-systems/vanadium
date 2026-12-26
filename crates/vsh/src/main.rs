@@ -15,7 +15,8 @@ fn main() -> ExitCode {
         };
         match argument.split_once('=') {
             Some(("--script" | "--strict" | "--module", path)) if !path.is_empty() => sources += 1,
-            _ if argument == "--no-can-block" => {}
+            Some(("--max-heap", size)) if size.parse::<u32>().is_ok_and(|size| size > 0) => {}
+            _ if matches!(argument, "--no-can-block" | "--gc-stress") => {}
             _ => {
                 eprintln!("vsh: unknown argument {argument}");
                 return ExitCode::from(USAGE);

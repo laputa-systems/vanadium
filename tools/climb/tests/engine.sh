@@ -1,6 +1,7 @@
 #!/bin/sh
 # Stands in for the engine. A test says what the engine does with it in a line "// does: ACTION".
 # HONESTY selects a way of cheating.
+set -eu
 honesty=HONESTY
 
 fail() {

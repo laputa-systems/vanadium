@@ -24,3 +24,23 @@ src/libplatform	the Rust standard library or the embedder provides it
 src/tasks	the Rust standard library or the embedder provides it
 src/utils	the Rust standard library or the embedder provides it
 src/zone	the Rust standard library or the embedder provides it
+src/heap	js-heap has its own design, and objects do not move
+src/handles	objects do not move, so references are plain copies
+src/execution/arm	no compiler until measured sites need one
+src/execution/arm64	no compiler until measured sites need one
+src/execution/ia32	no compiler until measured sites need one
+src/execution/loong64	no compiler until measured sites need one
+src/execution/mips64	no compiler until measured sites need one
+src/execution/ppc	no compiler until measured sites need one
+src/execution/riscv	no compiler until measured sites need one
+src/execution/s390	no compiler until measured sites need one
+src/execution/x64	no compiler until measured sites need one
+src/regexp/arm	no compiler until measured sites need one
+src/regexp/arm64	no compiler until measured sites need one
+src/regexp/ia32	no compiler until measured sites need one
+src/regexp/loong64	no compiler until measured sites need one
+src/regexp/mips64	no compiler until measured sites need one
+src/regexp/ppc	no compiler until measured sites need one
+src/regexp/riscv	no compiler until measured sites need one
+src/regexp/s390	no compiler until measured sites need one
+src/regexp/x64	no compiler until measured sites need one

@@ -18,7 +18,7 @@ This page is binding. It fixes what every unit builds on: values, the heap, exce
 
 In layers, from the bottom:
 
-1. **Without a heap:** `js-numbers`, `js-regexp`, `js-parser`. Plain Rust over slices.
+1. **Without a heap:** `js-numbers`, `js-regexp`, `js-parser`. Plain Rust over slices. The parser reports bad regular expression literals through a check that its caller passes in.
 2. **`js-heap`:** values, references, the collector, and the containers that it can search. All unsafe code is here.
 3. **`js-runtime`:** everything that two families share. Each change rebuilds all that follows, so it must settle early.
    - `src/types/` holds every cell type that a second crate must recognize or create: functions, promises, array buffers, typed arrays, data views, regular expressions, proxies, errors, dates, maps, sets, generators, module namespaces and primitive wrappers.
@@ -178,7 +178,7 @@ The function type in `js-runtime` holds its source text and range, for `Function
 - The opcode list is complete from the start and belongs to `core`. So is the function that maps each syntax node to the module that compiles it.
 - Each language unit owns one directory, `js-interpreter/src/<unit>/`, with `compile.rs` and `execute.rs`. Both exist from the start and report their nodes and opcodes as unsupported.
 
-Before the first worker starts, the coordinator commits the skeleton to `main`: every crate with all dependencies that its row allows, `Cargo.lock`, every `compile.rs` and `execute.rs`, and every table with its planned names.
+The unit `core` creates all these files, and also every builtin crate, with all dependencies that its row allows and with every planned name in its tables. After it has landed, each part belongs to its own unit.
 
 ## Realms and worlds
 
@@ -269,7 +269,7 @@ WebAuthn runs in the browser process. The page sends the options, and the browse
 | Unsafe code only in `js-heap` | Lint |
 | Dependencies as in `crates.tsv` | Lint |
 | No files, network, processes, threads, clocks or environment in engine crates | Lint |
-| No `Vec`, `Box`, `Rc`, `Arc`, standard maps or `thread_local!` in crates above `js-heap` | Lint |
+| No `Vec`, `Box`, `Rc`, `Arc`, standard maps or `thread_local!` in engine crates above `js-heap` | Lint |
 | No values inside `Buf` and `Shared` | Compiler: `auto trait Plain`. `Value`, `Gc`, `Key`, `Weak` and every other type that holds a cell's address in any form opt out |
 | No hand-written `Trace` or `Drop` for cells | Compiler: `Trace` is unsafe, and `cell!` conflicts with `Drop` |
 | Every file below `crates/` belongs to a unit | `climb check` |

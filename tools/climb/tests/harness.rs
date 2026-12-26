@@ -226,8 +226,12 @@ fn engine_code_may_not_know_the_suite_or_touch_the_system() {
     let project = Project::new("honest");
     project.write("crates/map/lib.rs", "//! Port of V8 src/gone.cc\nfn a() { std::fs::read(\"test262\"); }\n");
     project.write("crates/map/Cargo.toml", "[package]\nname = \"map\"\n[dependencies]\nbase = { path = \"../base\" }\nlibc = \"0.2\"\n");
+    project.write("crates.tsv", "base\t-\t\njs-heap\t-\t\nmap\tbase js-heap\t\nrest\t-\t\n");
+    project.write("crates/map/values.rs", "struct A(Vec<u8>);\nunsafe impl Send for A {}\n");
+    project.write("crates/js-heap/lib.rs", "struct A(Vec<u8>);\nunsafe impl Send for A {}\n");
     let run = project.climb(&["check"]);
-    holds(&run.text, &["V8 has no src/gone.cc", "names the test suite", "std::fs reaches the system", "must take the workspace's lints", "Cargo.toml:5: crates.tsv does not allow a dependency on libc"]);
+    holds(&run.text, &["V8 has no src/gone.cc", "names the test suite", "std::fs reaches the system", "must take the workspace's lints", "Cargo.toml:5: crates.tsv does not allow a dependency on libc", "values.rs:1: Vec hides", "values.rs:2: unsafe belongs", "crates/js-heap/lib.rs belongs to no unit"]);
+    assert!(!run.text.contains("crates/js-heap/lib.rs:"), "{}", run.text);
     run.fails_with("Problems");
 }
 

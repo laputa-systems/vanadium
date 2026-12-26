@@ -65,7 +65,7 @@ pub fn problems(layout: &Layout) -> Result<Vec<String>, String> {
                 }
             }
             if name != HEAP {
-                found.extend(uses(&text, &["unsafe", "unsafe_code"], "belongs in js-heap"));
+                found.extend(uses(&text, &["unsafe"], "belongs in js-heap"));
             }
             problems.extend(found.into_iter().map(|(line, what)| format!("{path}:{line}: {what}")));
         }
@@ -93,14 +93,14 @@ fn dependencies(manifest: &str, allowed: &str) -> Vec<(usize, String)> {
     let mut inside = false;
     for (index, line) in manifest.lines().map(str::trim).enumerate() {
         if let Some(section) = line.strip_prefix('[') {
-            let section = section.trim_end_matches(']');
+            let section = section.split(']').next().unwrap_or_default().trim();
             inside = section.ends_with("dependencies");
             if section.contains("dependencies.") {
                 found.push((index + 1, "write a dependency as one line below [dependencies]".to_owned()));
             }
         } else if inside && !line.is_empty() && !line.starts_with('#') {
             let name = line.split(['.', '=', ' ']).next().unwrap_or_default().trim_matches('"');
-            if line.contains("package") {
+            if line.replace(' ', "").contains("package=") {
                 found.push((index + 1, format!("{name}: a renamed dependency hides what it is")));
             } else if !allowed.split(' ').any(|selector| covers(selector, name)) {
                 found.push((index + 1, format!("crates.tsv does not allow a dependency on {name}")));
@@ -127,12 +127,15 @@ fn above_heap(table: &[[String; 3]]) -> BTreeSet<&str> {
     }
 }
 
-/// Lines whose code, without comments, contains one of these words.
+/// Lines that contain one of these words, except comment lines. Strings and trailing comments count,
+/// because telling them from code needs a parser.
 fn uses(text: &str, words: &[&str], problem: &str) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     for (index, line) in text.lines().enumerate() {
-        let code = line.split("//").next().unwrap_or_default();
-        let mut present = code.split(|c: char| !c.is_alphanumeric() && c != '_');
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        let mut present = line.split(|c: char| !c.is_alphanumeric() && c != '_');
         if let Some(word) = present.find(|word| words.contains(word)) {
             found.push((index + 1, format!("{word} {problem}")));
         }
@@ -184,18 +187,19 @@ mod tests {
     fn dependencies_follow_the_table() {
         let found = |text: &str| dependencies(text, "js-numbers web-*").iter().map(|hit| hit.0).collect::<Vec<_>>();
         assert!(found("[package]\nname = \"a\"\n[dependencies]\njs-numbers.workspace = true\nweb-dom = \"1\"\n").is_empty());
-        assert_eq!(found("[dependencies]\nlibc = \"0.2\"\n\n[dev-dependencies]\n\"rand\" = \"1\"\n"), [2, 5]);
+        assert_eq!(found("[dependencies] # ours\nlibc = \"0.2\"\n\n[dev-dependencies]\n\"rand\" = \"1\"\n"), [2, 5]);
         assert_eq!(found("[target.'cfg(unix)'.dependencies]\nlibc = \"0.2\"\n[dependencies.libc]\nversion = \"0.2\"\n"), [2, 3]);
         assert_eq!(found("[dependencies]\njs-numbers = { package = \"libc\", version = \"0.2\" }\n"), [2]);
         assert_eq!(dependencies("[dependencies]\na = \"1\"\n", "-").len(), 1);
     }
 
     #[test]
-    fn words_are_found_in_code_only() {
+    fn words_are_found_outside_comment_lines() {
         let found = |text: &str| uses(text, &CONTAINERS, "").iter().map(|hit| hit.0).collect::<Vec<_>>();
         assert_eq!(found("let a = b.collect::<Vec<_>>();\nlet c = vec![1];\nlet d: Box<dyn Fn()> = e;\n"), [1, 2, 3]);
         assert!(found("// a Vec\nlet boxed: MyVec<Value> = vector;\n").is_empty());
-        assert_eq!(uses("unsafe { a() }\n#[allow(unsafe_code)]\n", &["unsafe", "unsafe_code"], "").len(), 2);
+        assert_eq!(found("let a = \"https://b\"; let c = Vec::new();\n"), [1]);
+        assert!(uses("#![forbid(unsafe_code)]\n", &["unsafe"], "").is_empty());
     }
 
     #[test]

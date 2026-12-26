@@ -215,13 +215,14 @@ pub fn unit(name: &str, options: &Options) -> Done {
     Ok(met)
 }
 
-/// Changes since the unit's branch left `main` that lie outside its files.
+/// Changes since the unit's branch left `main` that lie outside its files. Cargo.lock follows the
+/// manifests, which crates.tsv governs.
 fn strays(layout: &Layout, unit: &Unit) -> Result<Vec<String>, String> {
     let base = git(&layout.root, &["merge-base", "main", "HEAD"])?;
     let changed = git(&layout.root, &["diff", "--name-only", "--no-renames", &base])?;
     let added = git(&layout.root, &["ls-files", "--others", "--exclude-standard"])?;
     let strays = changed.lines().chain(added.lines()).filter(|path| {
-        !covers("crates", path) || !unit.owns.iter().any(|owned| covers(owned, path))
+        *path != "Cargo.lock" && (!covers("crates", path) || !unit.owns.iter().any(|owned| covers(owned, path)))
     });
     Ok(strays.map(|path| format!("{path} is not this unit's file; undo the change")).collect())
 }
@@ -298,7 +299,7 @@ pub fn check() -> Done {
     }
     problems.extend(ledger.problems);
     problems.extend(lint::problems(&project.layout)?);
-    let tracked = git(&project.layout.root, &["ls-files", "--", "crates"])?;
+    let tracked = git(&project.layout.root, &["ls-files", "--cached", "--others", "--exclude-standard", "--", "crates"])?;
     let owned = |path: &&str| project.units.all.values().any(|unit| unit.owns.iter().any(|owned| covers(owned, path)));
     problems.extend(tracked.lines().filter(|path| !owned(path)).map(|path| format!("{path} belongs to no unit")));
     let admitted = project.suite.ids();

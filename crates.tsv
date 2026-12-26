@@ -1,7 +1,7 @@
 # crate	may depend on	holds
 js-numbers	-	Number and BigInt algorithms, number text, functions of Math
 js-regexp	-	Regular expression parser, bytecode and matcher, over slices of bytes and 16-bit units
-js-parser	js-numbers js-regexp	Scanner, syntax tree, scopes, early errors. No heap values
+js-parser	js-numbers	Scanner, syntax tree, scopes, early errors. No heap values
 js-heap	-	Values, references, the collector, containers it can search. All unsafe code
 js-runtime	js-heap js-numbers js-regexp	Strings, shapes, objects, realms, calls, jobs, shared cell types, abstract operations of ECMA-262
 js-interpreter	js-heap js-numbers js-parser js-runtime	Bytecode, its compiler, the interpreter loop

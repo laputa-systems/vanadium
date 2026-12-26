@@ -45,10 +45,10 @@ DOM, CSS and layout are steps W1 and D1 in Manganese's roadmap. They use this re
 
 Expert units, one agent each, at most four at a time:
 
-1. `heap`, `numbers`, `parser` and `regexp-engine`, side by side. The parser calls `js-numbers` and `js-regexp`, so settle those two crates' public functions first.
-2. `runtime`, as soon as `heap`, `numbers` and `regexp-engine` have landed. It includes every type in `src/types/`, because workers may not write there.
-3. `core`, after `runtime` and `parser`. It must run test262's own helper files, because every other case needs them.
-4. The coordinator commits the skeleton that the contract describes under Bytecode and execution. Node can list the names, lengths and attributes.
+1. `heap`, `numbers` and `regexp-engine`, side by side.
+2. `parser`, after `numbers`.
+3. `runtime`, after all three. It includes every type in `src/types/`, because workers may not write there.
+4. `core`, after `runtime` and `parser`. It must run test262's own helper files, because every other case needs them. It also creates the files and tables that all later units fill in; Node can list the names, lengths and attributes. It may change `js-runtime`, and later units may not.
 
 Requirements beyond the units' own acceptance:
 
