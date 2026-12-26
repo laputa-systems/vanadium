@@ -25,7 +25,7 @@ pub use live::Page;
 #[doc(inline)]
 pub use web_protocol::Destination;
 
-/// Host interfaces and data for [`Page::render_with_text`].
+/// Host interfaces for [`Page::layout_with_text`], [`Page::render_with_text`] and [`run_in_with_text`].
 pub mod text {
     #[doc(inline)]
     pub use web_dom::{Error, Result};
@@ -294,6 +294,27 @@ pub fn run_in(cx: &js_engine::Context, document: Document<'_>, host: &mut impl H
     }
     let pixels = loaded.render(document.viewport)?;
     present(Answer::Pixels(pixels.as_slice()))
+}
+
+/// Evaluate one document with a borrowed default face for layout and painting.
+/// Fonts are unused for other requests. Neither shaping nor rasterization may
+/// run page code. Use a fresh font frame for each request.
+///
+/// # Errors
+/// Returns the errors of [`run_in`] and any font or glyph coverage failure.
+/// An interruption during shaping or painting discards the entire answer.
+pub fn run_in_with_text(cx: &js_engine::Context, document: Document<'_>, host: &mut impl Host,
+    font: &mut (impl text::Font + text::Masks)) -> Result<(), Error> {
+    if matches!(document.request, Request::Dom | Request::Run) {
+        return run_in(cx, document, host);
+    }
+    let (mut loaded, _scripts) = live::Loaded::load(cx, document.path, document.bytes, host)?;
+    if document.request == Request::Layout {
+        let layout = loaded.layout_with_text(cx, document.viewport, font)?;
+        return host.present(Answer::Layout(layout.boxes()));
+    }
+    let frame = loaded.render_with_text(cx, document.viewport, font)?;
+    host.present(Answer::Pixels(frame.as_slice()))
 }
 
 #[cfg(test)]

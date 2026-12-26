@@ -28,6 +28,8 @@ impl Host for Local {
 struct Face {
     shapes: usize,
     masks: usize,
+    cancel_shape: Option<js_engine::TerminationFlag>,
+    cancel_mask: Option<js_engine::TerminationFlag>,
 }
 
 impl Font for Face {
@@ -37,6 +39,7 @@ impl Font for Face {
 
     fn shape(&mut self, word: &str) -> text::Result<&[Glyph]> {
         self.shapes += 1;
+        if let Some(stop) = &self.cancel_shape { stop.request(); }
         match word {
             "fi" => Ok(&[Glyph { id: 1, advance: 2., x_offset: 0., y_offset: 0. }]),
             "b" => Ok(&[Glyph { id: 2, advance: 2., x_offset: 0.25, y_offset: 0. }]),
@@ -50,6 +53,7 @@ impl Font for Face {
 impl Masks for Face {
     fn mask(&mut self, id: u32, quarter_x: u8) -> text::Result<Mask<'_>> {
         self.masks += 1;
+        if let Some(stop) = &self.cancel_mask { stop.request(); }
         let coverage = match (id, quarter_x) {
             (1, 0) => &[255, 0, 255, 255],
             (2, 1) => &[0, 255, 255, 0],
@@ -83,6 +87,12 @@ fn line_boxes_size_their_block_without_adding_dom_rectangles() {
     let tree = web_html::parse(&cx, html).unwrap();
     let mut styles = web_css::Styles::default();
     let layout = web_layout::layout_with_font(&tree, &mut styles, VIEW.width, VIEW.height, &mut Face::default()).unwrap();
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let mut face = Face::default();
+    let live = page.layout_with_text(VIEW, &mut face).unwrap();
+    assert_eq!(live.boxes(), layout.boxes());
+    assert_eq!(live.glyphs(), layout.glyphs());
+    assert_eq!((face.shapes, face.masks), (2, 0));
     assert_eq!(layout.boxes().len(), 3);
     for (rect, (node, width)) in layout.boxes().iter().zip([(1, 8.), (3, 8.), (4, 6.)]) {
         assert_eq!(*rect, web_page::LayoutBox { node, width, height: 10., x: 0., y: 0. });
@@ -181,4 +191,28 @@ fn fractional_glyphs_use_the_text_color_before_opacity_and_background() {
         _ => BLUE,
     });
     assert_eq!((face.shapes, face.masks), (3, 3));
+}
+
+#[test]
+fn cancellation_discards_geometry_or_pixels_before_returning_a_result() {
+    use web_page::{Document, Request, run_in_with_text};
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'>fi";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let mut face = Face::default();
+    cx.termination_flag().request();
+    assert_eq!(page.layout_with_text(VIEW, &mut face).unwrap_err(), Error::Interrupted);
+    assert_eq!(face.shapes, 0);
+    face.cancel_shape = Some(cx.termination_flag());
+    assert_eq!(page.render_with_text(VIEW, &mut face).unwrap_err(), Error::Interrupted);
+    assert_eq!(face.masks, 0);
+    let document = Document { path: "/", bytes: html, viewport: VIEW, request: Request::Layout };
+    assert_eq!(run_in_with_text(&cx, document, &mut Local, &mut face), Err(Error::Interrupted));
+    face.cancel_shape = None;
+    face.cancel_mask = Some(cx.termination_flag());
+    let pixels = Document { request: Request::Pixels, ..document };
+    assert_eq!(run_in_with_text(&cx, pixels, &mut Local, &mut face), Err(Error::Interrupted));
+    assert_eq!(face.masks, 1);
+    assert_eq!(cx.take_stop(), None);
+    assert_eq!(page.layout_with_text(VIEW, &mut face).unwrap().glyphs().len(), 1);
 }

@@ -1,9 +1,10 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{CWD, Mode, OFlags, openat};
 use web_page::Error;
 
 const MAX_PATH: usize = 4096;
@@ -17,7 +18,7 @@ pub struct Files {
 
 impl Files {
     pub fn open(root: &Path) -> Result<Self, Error> {
-        let root = open_path(&root.canonicalize().map_err(|_| Error::Failed("cannot resolve root"))?)
+        let root = open_path(CWD, &root.canonicalize().map_err(|_| Error::Failed("cannot resolve root"))?)
             .map_err(|_| Error::Failed("cannot open root"))?;
         if !root.metadata().is_ok_and(|m| m.is_dir()) { return Err(Error::Failed("root is not a directory")); }
         Ok(Self { root, bytes_left: web_page::MAX_PAGE_BYTES as u64, requests_left: web_page::MAX_REQUESTS })
@@ -38,15 +39,7 @@ impl Files {
         crate::checkpoint()?;
         let file = self.regular_file(path).map_err(|_| Error::Unavailable(path.to_owned()))?;
         let limit = MAX_FILE.min(self.bytes_left);
-        let mut bytes = Vec::new();
-        let mut input = file.take(limit + 1);
-        let mut chunk = [0; 8192];
-        loop {
-            crate::checkpoint()?;
-            let count = input.read(&mut chunk).map_err(|_| Error::Unavailable(path.to_owned()))?;
-            if count == 0 { break; }
-            bytes.extend_from_slice(&chunk[..count]);
-        }
+        let bytes = bounded_read(file, limit, path, "resource size limit")?;
         self.charge(bytes.len())?;
         Ok(bytes)
     }
@@ -58,7 +51,7 @@ impl Files {
             .map_err(|_| io::ErrorKind::PermissionDenied)?;
         let mut current = self.root.try_clone()?;
         for component in relative.iter() {
-            current = open_path(&descriptor(&current).join(component))?;
+            current = open_path(&current, Path::new(component))?;
             if current.metadata()?.is_symlink() { return Err(io::ErrorKind::PermissionDenied.into()); }
         }
         if !current.metadata()?.is_file() { return Err(io::ErrorKind::InvalidInput.into()); }
@@ -66,12 +59,51 @@ impl Files {
     }
 }
 
+fn bounded_read(file: File, limit: u64, label: &str, too_large: &'static str) -> Result<Vec<u8>, Error> {
+    let mut input = file.take(limit + 1);
+    let mut bytes = Vec::new();
+    let mut chunk = [0; 8192];
+    loop {
+        crate::checkpoint()?;
+        let count = input.read(&mut chunk).map_err(|_| Error::Unavailable(label.to_owned()))?;
+        if count == 0 { return Ok(bytes); }
+        if input.limit() == 0 { return Err(Error::Failed(too_large)); }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+}
+
+// This path comes only from the operator. Walk it independently of the
+// resource root and reject symlinks before following any further components.
+pub fn read_font(path: &Path) -> Result<Vec<u8>, Error> {
+    const LIMIT: u64 = 16 << 20;
+    const TOO_LARGE: &str = "--font exceeds 16 MiB";
+    let unavailable = |_| Error::Unavailable(format!("--font={path:?}"));
+    let raw = path.as_os_str().as_bytes();
+    if raw.ends_with(b"/") || raw.ends_with(b"/.") {
+        return Err(Error::Failed("--font requires a regular file"));
+    }
+    crate::checkpoint()?;
+    let mut current = open_path(CWD, Path::new(".")).map_err(unavailable)?;
+    for component in path.components() {
+        crate::checkpoint()?;
+        current = open_path(&current, component.as_ref()).map_err(unavailable)?;
+        if current.metadata().map_err(unavailable)?.is_symlink() {
+            return Err(Error::Failed("--font does not allow symlinks"));
+        }
+    }
+    let metadata = current.metadata().map_err(unavailable)?;
+    if !metadata.is_file() { return Err(Error::Failed("--font requires a regular file")); }
+    if metadata.len() > LIMIT { return Err(Error::Failed(TOO_LARGE)); }
+    let file = File::open(descriptor(&current)).map_err(unavailable)?;
+    bounded_read(file, LIMIT, "--font", TOO_LARGE)
+}
+
 // Linux O_PATH | O_NOFOLLOW pins each component before inspecting it, without
 // activating FIFOs or devices. Reopen only the pinned regular file for reading.
-fn open_path(path: &Path) -> io::Result<File> {
-    const O_PATH: i32 = 0o10000000;
-    const O_NOFOLLOW: i32 = 0o400000;
-    File::options().read(true).custom_flags(O_PATH | O_NOFOLLOW).open(path)
+// OpenOptions::custom_flags masks O_ACCMODE, which includes O_PATH on musl.
+fn open_path(dir: impl AsFd, path: &Path) -> io::Result<File> {
+    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(File::from(openat(dir, path, flags, Mode::empty())?))
 }
 
 fn descriptor(file: &File) -> PathBuf { PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())) }
@@ -127,6 +159,14 @@ pub fn resolve(base: &str, reference: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspecting_a_path_does_not_open_it_for_reading() {
+        let mut pinned = open_path(CWD, Path::new("Cargo.toml")).unwrap();
+        assert!(pinned.metadata().unwrap().is_file());
+        assert!(pinned.read(&mut [0]).is_err());
+        assert_eq!(File::open(descriptor(&pinned)).unwrap().read(&mut [0]).unwrap(), 1);
+    }
 
     #[test]
     fn cumulative_limits_apply_across_requests() {

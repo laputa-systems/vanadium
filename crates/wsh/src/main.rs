@@ -24,6 +24,7 @@ fn checkpoint() -> Result<(), Error> {
 
 struct Shell {
     files: resources::Files,
+    font: Option<std::path::PathBuf>,
     request: Request,
     report: report::Report,
     output: Option<Vec<u8>>,
@@ -38,7 +39,7 @@ impl Shell {
         let bytes = files.read(&options.document)?;
         let document = Document { path: &options.document, bytes: &bytes, viewport: VIEWPORT, request: options.request };
         let mut shell = Self {
-            files, request: options.request, report: report::Report::default(),
+            files, font: options.font, request: options.request, report: report::Report::default(),
             output: None, failure: None,
         };
         checkpoint()?;
@@ -176,6 +177,15 @@ fn run_document(cx: &js_engine::Context, document: Document<'_>, host: &mut Shel
     shell_interrupt::forward(cx.termination_flag().into_atomic())
         .map_err(|_| Error::Failed("cannot forward signals to the engine"))?;
     checkpoint()?;
+    if matches!(document.request, Request::Layout | Request::Pixels)
+        && let Some(path) = &host.font {
+        let bytes = resources::read_font(path)?;
+        checkpoint()?;
+        let fonts = web_font::Fonts::new(&bytes, 0)?;
+        let mut frame = fonts.frame()?;
+        checkpoint()?;
+        return web_page::run_in_with_text(cx, document, host, &mut frame);
+    }
     web_page::run_in(cx, document, host)
 }
 
