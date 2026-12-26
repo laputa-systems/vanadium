@@ -1,0 +1,49 @@
+use crate::{Error, FromPage, ToPage};
+
+impl ToPage {
+    /// Match a completion to a queued [`FromPage::Request`] by page-local
+    /// serial. The poll and completion use independent message IDs. The
+    /// embedder retains outstanding serials per page and consumes each once.
+    ///
+    /// ```
+    /// use std::num::NonZeroU64;
+    /// use web_protocol::{FromPage, ToPage};
+    /// let id = NonZeroU64::MIN;
+    /// let serial = NonZeroU64::new(7).unwrap();
+    /// let pending = FromPage::Request { id, serial, reference: "/data".into() };
+    /// pending.validate_reply(&ToPage::TakeRequest { id })?;
+    /// let id = NonZeroU64::new(2).unwrap();
+    /// let response = ToPage::Response { id, serial, status: 200, bytes: 2 };
+    /// response.validate_completion(&pending)?;
+    /// assert_eq!(response.response_text(b"ok")?, "ok");
+    /// FromPage::Completed { id }.validate_reply(&response)?;
+    /// # Ok::<(), web_protocol::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Rejects invalid messages, mismatched serials and unrelated operations.
+    pub fn validate_completion(&self, pending: &FromPage) -> Result<(), Error> {
+        self.attachment_len()?;
+        pending.attachment_len()?;
+        let FromPage::Request { serial, .. } = pending else { return Err(Error::UnexpectedReply) };
+        match self {
+            Self::Response { serial: number, .. } | Self::NetworkError { serial: number, .. }
+                if serial == number => Ok(()),
+            _ => Err(Error::UnexpectedReply),
+        }
+    }
+
+    /// Validate a sealed response attachment and borrow its UTF-8 text.
+    /// The transport checks the seal before passing the bytes here.
+    ///
+    /// # Errors
+    /// Rejects messages other than [`Self::Response`], invalid fields,
+    /// mismatched lengths and invalid UTF-8.
+    pub fn response_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
+        if !matches!(self, Self::Response { .. }) { return Err(Error::UnexpectedReply); }
+        let len = self.attachment_len()?.ok_or(Error::UnexpectedReply)?;
+        if body.len() < len { return Err(Error::Truncated); }
+        if body.len() > len { return Err(Error::TrailingData); }
+        std::str::from_utf8(body).map_err(|_| Error::InvalidUtf8)
+    }
+}

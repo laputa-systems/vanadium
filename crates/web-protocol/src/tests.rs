@@ -30,7 +30,14 @@ fn corruptions<T: fmt::Debug + PartialEq>(packet: &[u8], decode: fn(&[u8]) -> Re
 #[test]
 fn version_one_browser_packets() {
     let id = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
+    let serial = NonZeroU64::new(0x1817_1615_1413_1211).unwrap();
     for (request, packet, size) in [
+        (ToPage::TakeRequest { id }, &b"VP\x01\x01\x10\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::Response { id, serial, status: 404, bytes: 258 },
+            &b"VP\x01\x01\x11\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18\x94\x01\x02\x01\0\0"[..],
+            Some(258)),
+        (ToPage::NetworkError { id, serial },
+            &b"VP\x01\x01\x12\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18"[..], None),
         (ToPage::Commit { id, path: "/é".into(), bytes: 0x0001_0203 },
             &b"VP\x01\x01\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\x00\x03\x00/\xc3\xa9"[..], Some(0x0001_0203)),
         (ToPage::Evaluate { id, bytes: 0x0001_0204 },
@@ -64,7 +71,12 @@ fn version_one_browser_packets() {
 #[test]
 fn version_one_page_packets() {
     let id = NonZeroU64::MAX;
+    let serial = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
     for (reply, payload, size) in [
+        (FromPage::Request { id, serial, reference: "/é".into() },
+            &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
+        (FromPage::Idle { id }, &[17][..], None),
+        (FromPage::Completed { id }, &[18][..], None),
         (FromPage::Loaded { id, bytes: 0x10_20 }, &[1u8, 0x20, 0x10, 0, 0][..], Some(0x10_20)),
         (FromPage::Frame { id, width: 512, height: 3 }, &[2, 0, 2, 0, 0, 3, 0, 0, 0][..], Some(6144)),
         (FromPage::Failed { id, reason: Failure::Unsupported }, &[3, 1][..], None),
@@ -116,11 +128,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=15).contains(&tag) {
+        if !(1..=18).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=15).contains(&tag) {
+        if !(1..=18).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -334,6 +346,9 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
         ToPage::Boxes { id, width: 1, height: 1 },
         mouse_request(1, 1),
+        ToPage::TakeRequest { id },
+        ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
+        ToPage::NetworkError { id, serial: ID },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -348,12 +363,16 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Snapshot { id, bytes: 100 }, 8),
         (FromPage::Boxes { id, bytes: 7 }, 11),
         (FromPage::MouseProcessed { id }, 12),
+        (FromPage::Request { id, serial: ID, reference: "x".into() }, 13),
+        (FromPage::Idle { id }, 13),
+        (FromPage::Completed { id }, 14),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
         for (i, request) in requests.iter().enumerate() {
             let outer = matches!((request, &reply), (ToPage::OuterHtml { .. }, FromPage::Serialized { .. }));
-            let expected = if i == request_index || outer { Ok(()) } else { Err(Error::UnexpectedReply) };
+            let failed_get = matches!((request, &reply), (ToPage::NetworkError { .. }, FromPage::Completed { .. }));
+            let expected = if i == request_index || outer || failed_get { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
         }
     }
@@ -377,6 +396,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
                   FromPage::Boxes { id, bytes: 7 },
                   FromPage::MouseProcessed { id },
+                  FromPage::Request { id, serial: ID, reference: "x".into() },
+                  FromPage::Idle { id }, FromPage::Completed { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -575,6 +596,9 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
         ToPage::Boxes { id, width: 1, height: 1 },
         mouse_request(1, 1),
+        ToPage::TakeRequest { id },
+        ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
+        ToPage::NetworkError { id, serial: ID },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -849,5 +873,89 @@ fn mouse_acknowledgement_requires_a_valid_viewport() {
         packet[13..17].copy_from_slice(&width.to_le_bytes());
         packet[17..21].copy_from_slice(&height.to_le_bytes());
         assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
+    }
+}
+
+#[test]
+fn queued_references_share_parser_limits_but_use_page_serials() {
+    let request = |reference| FromPage::Request { id: ID, serial: NonZeroU64::MAX, reference };
+    let full = "é".repeat(MAX_REFERENCE / 2);
+    let mut bytes = request(full.clone()).encode().unwrap();
+    assert_eq!(bytes.len(), MAX_PACKET);
+    assert_eq!(FromPage::decode(&bytes), Ok(request(full.clone())));
+    bytes.push(b'x');
+    assert_eq!(FromPage::decode(&bytes), Err(Error::PacketTooLarge));
+    assert_eq!(request(full + "x").encode(), Err(Error::InvalidReference));
+    let mut packet = request("ok".into()).encode().unwrap();
+    for reference in ["", "\n", "a\0", "\u{0085}"] {
+        assert_eq!(request(reference.into()).encode(), Err(Error::InvalidReference));
+        packet.truncate(23);
+        packet[21..23].copy_from_slice(&(reference.len() as u16).to_le_bytes());
+        packet.extend_from_slice(reference.as_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidReference));
+    }
+    packet[23] = 0xff;
+    assert_eq!(FromPage::decode(&packet), Err(Error::InvalidUtf8));
+    packet[23..].copy_from_slice(b"ok");
+    packet[13..21].fill(0);
+    assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
+}
+
+#[test]
+fn completions_use_serials_across_independent_message_ids() {
+    let serial = NonZeroU64::MAX;
+    let pending = FromPage::Request { id: ID, serial, reference: "/a".into() };
+    let other = FromPage::Request { id: ID, serial: ID, reference: "/b".into() };
+    let parser = fetch(NonZeroU32::MIN, "/a");
+    let id = NonZeroU64::new(2).unwrap();
+    let wrong = Err(Error::UnexpectedReply);
+    for completion in [
+        ToPage::Response { id, serial, status: 404, bytes: 0 },
+        ToPage::NetworkError { id, serial },
+    ] {
+        assert_eq!(completion.validate_completion(&pending), Ok(()));
+        assert_eq!(completion.validate_completion(&other), wrong);
+        assert_eq!(completion.validate_completion(&parser), wrong);
+        assert_eq!(completion.validate_completion(&FromPage::Idle { id: ID }), wrong);
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&completion), wrong);
+        assert_eq!(FromPage::Completed { id }.validate_reply(&completion), Ok(()));
+        let mut packet = completion.encode().unwrap();
+        packet[13..21].fill(0);
+        assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+    let fetched = ToPage::Fetched { id: ID, serial: NonZeroU32::MIN, path: "/a".into(), bytes: 0 };
+    assert_eq!(fetched.validate_completion(&other), wrong);
+    assert_eq!(fetched.validate_fetch_reply(&other), wrong);
+    assert_eq!(fetched.response_text(b""), Err(Error::UnexpectedReply));
+    assert_eq!(ToPage::NetworkError { id, serial }.response_text(b""), Err(Error::UnexpectedReply));
+}
+
+#[test]
+fn response_validates_status_and_exact_sealed_utf8_bytes() {
+    let response = |status, bytes| ToPage::Response { id: ID, serial: ID, status, bytes };
+    let max = MAX_RESOURCE as u32;
+    let full = "a".repeat(MAX_RESOURCE);
+    assert_eq!(response(599, max).response_text(full.as_bytes()).unwrap().len(), MAX_RESOURCE);
+    assert_eq!(response(200, 0).attachment_len(), Ok(Some(0)));
+    assert_eq!(response(200, 0).response_text(b""), Ok(""));
+    assert_eq!(response(404, 3).response_text("é\0".as_bytes()), Ok("é\0"));
+    assert_eq!(response(200, 2).response_text(b"\xc0\x80"), Err(Error::InvalidUtf8));
+    assert_eq!(response(200, 2).response_text(b"a"), Err(Error::Truncated));
+    assert_eq!(response(200, 2).response_text(b"abc"), Err(Error::TrailingData));
+    let mut packet = response(200, 0).encode().unwrap();
+    for status in [0_u16, 199, 200, 599, 600, u16::MAX] {
+        for bytes in [0_u32, max, max + 1, u32::MAX] {
+            packet[21..23].copy_from_slice(&status.to_le_bytes());
+            packet[23..27].copy_from_slice(&bytes.to_le_bytes());
+            let message = response(status, bytes);
+            let expected = match (status, bytes) {
+                (200 | 599, n) if n <= max => Ok(()),
+                (200 | 599, _) => Err(Error::AttachmentTooLarge),
+                _ => Err(Error::InvalidStatus),
+            };
+            assert_eq!(FromPage::Completed { id: ID }.validate_reply(&message), expected);
+            assert_eq!(message.encode(), expected.map(|_| packet.clone()));
+            assert_eq!(ToPage::decode(&packet), expected.map(|_| message));
+        }
     }
 }

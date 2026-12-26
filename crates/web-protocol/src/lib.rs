@@ -66,6 +66,7 @@
 
 mod boxes;
 mod input;
+mod request;
 mod snapshot;
 mod utf16;
 mod wire;
@@ -82,9 +83,9 @@ use std::num::{NonZeroU32, NonZeroU64};
 
 /// Maximum UTF-8 length of a decoded, origin-relative document path.
 pub const MAX_PATH: usize = 4096;
-/// Maximum UTF-8 length of an unresolved parser resource reference.
+/// Maximum UTF-8 length of an unresolved parser or asynchronous resource reference.
 pub const MAX_REFERENCE: usize = 4096;
-/// Maximum size in bytes of one sealed parser resource.
+/// Maximum size in bytes of one sealed parser resource or asynchronous text response.
 pub const MAX_RESOURCE: usize = 16 << 20;
 /// Maximum HTML attachment size in bytes.
 pub const MAX_HTML: usize = 1 << 20;
@@ -103,6 +104,7 @@ pub const MAX_PIXELS: usize = 2_097_152;
 /// Largest packet, including its header and excluding sealed attachments.
 pub const MAX_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
 const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_PACKET);
+const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_PACKET);
 
 /// An invalid packet, attachment, locally constructed message or request/reply pairing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -117,6 +119,7 @@ pub enum Error {
     ZeroSerial,
     UnknownDestination(u8),
     InvalidReference,
+    InvalidStatus,
     InvalidUtf8,
     InvalidPath,
     InvalidNode,
@@ -144,6 +147,7 @@ impl fmt::Display for Error {
             Self::ZeroSerial => "zero resource serial",
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
             Self::InvalidReference => "invalid resource reference",
+            Self::InvalidStatus => "invalid response status",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
@@ -275,6 +279,13 @@ pub enum ToPage {
     Fetched { id: NonZeroU64, serial: NonZeroU32, path: String, bytes: u32 },
     /// Reply without an attachment. The commit remains pending.
     FetchFailed { id: NonZeroU64, serial: NonZeroU32, reason: FetchFailure },
+    /// Take one queued GET. Expect [FromPage::Request] or [FromPage::Idle].
+    TakeRequest { id: NonZeroU64 },
+    /// Complete a page-local request with status 200 through 599 and one
+    /// sealed UTF-8 attachment, including when the response body is empty.
+    Response { id: NonZeroU64, serial: NonZeroU64, status: u16, bytes: u32 },
+    /// Complete a page-local request without an HTTP response or attachment.
+    NetworkError { id: NonZeroU64, serial: NonZeroU64 },
 }
 
 /// Terminal replies and parser-blocking requests issued during a commit.
@@ -311,6 +322,13 @@ pub enum FromPage {
     /// A nonempty UTF-8 reference without control characters. The page
     /// supplies neither an origin nor a base URL. The ID names the commit.
     Fetch { id: NonZeroU64, serial: NonZeroU32, destination: Destination, reference: String },
+    /// A queued GET. The browser resolves the untrusted reference and
+    /// enforces policy. The serial is scoped to this page.
+    Request { id: NonZeroU64, serial: NonZeroU64, reference: String },
+    /// No request was queued when the page handled [ToPage::TakeRequest].
+    Idle { id: NonZeroU64 },
+    /// Acknowledge [ToPage::Response] or [ToPage::NetworkError].
+    Completed { id: NonZeroU64 },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -344,7 +362,7 @@ impl ToPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
-            | Self::Mouse { id, .. }
+            | Self::Mouse { id, .. } | Self::TakeRequest { id } | Self::Response { id, .. } | Self::NetworkError { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -354,7 +372,7 @@ impl ToPage {
     /// Validate the browser message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid paths, node numbers, attachment lengths and frame dimensions.
+    /// Rejects invalid paths, node numbers, attachment lengths, response statuses and frame dimensions.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Commit { path, bytes, .. } => {
@@ -382,7 +400,11 @@ impl ToPage {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
             }
-            Self::FetchFailed { .. } => Ok(None),
+            Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. } => Ok(None),
+            Self::Response { status, bytes, .. } => {
+                if !(200..=599).contains(status) { return Err(Error::InvalidStatus); }
+                attachment(*bytes, MAX_RESOURCE)
+            }
         }
     }
 
@@ -411,6 +433,7 @@ impl FromPage {
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
+            | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
         }
     }
@@ -442,8 +465,8 @@ impl FromPage {
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
-            | Self::MouseProcessed { .. } => Ok(None),
-            Self::Fetch { reference, .. } => {
+            | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. } => Ok(None),
+            Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
                 }
@@ -483,7 +506,9 @@ impl FromPage {
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Query { scope, .. }, Self::Selected { node, .. })
                 if node.is_none_or(|n| n.get() > *scope) => Ok(()),
-            (ToPage::Query { .. }, Self::Failed { .. })
+            (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::Failed { .. })
+            | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
+            | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })
             | (ToPage::Boxes { .. }, Self::Boxes { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
