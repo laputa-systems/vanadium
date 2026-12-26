@@ -128,6 +128,23 @@ fn invalid_scopes_limits_and_cancellation_do_not_leave_pending_stops() {
 }
 
 #[test]
+fn textarea_serialization_retains_the_single_remaining_leading_newline() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    for prefix in ["\n\n", "\r\n\n"] {
+        let html = format!("<textarea>{prefix}value</textarea>");
+        let page = Page::load(&cx, "/", html.as_bytes(), &mut Inline).unwrap();
+        let node = query(&page, 0, "textarea").unwrap();
+        let markup = page.outer_html(node).unwrap();
+        assert_eq!(markup, "<textarea>\nvalue</textarea>");
+        assert!(page.serialize().unwrap().contains(&markup));
+        let snapshot = page.snapshot().unwrap();
+        assert_eq!(snapshot.as_slice()[node as usize + 1].kind, web_protocol::NodeKind::Text("\nvalue".into()));
+        let reparsed = Page::load(&cx, "/", markup.as_bytes(), &mut Inline).unwrap();
+        assert_eq!(reparsed.outer_html(node).unwrap(), "<textarea>value</textarea>");
+    }
+}
+
+#[test]
 fn deep_subtrees_unwind_to_the_next_sibling_at_the_node_limit() {
     let cx = Context::new(32 << 20, false).unwrap();
     let depth = web_protocol::MAX_NODES - 5;
