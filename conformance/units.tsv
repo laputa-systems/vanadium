@@ -47,6 +47,8 @@ uri	worker	core	crates/js-builtins-uri	test262/built-ins/decodeURI test262/built
 weak-refs	worker	core	crates/js-builtins-weak-refs	test262/built-ins/WeakRef test262/built-ins/FinalizationRegistry	src/builtins/builtins-weak-refs.cc src/builtins/finalization-registry.tq src/builtins/weak-ref.tq
 web-shell	expert	-	crates/wsh crates/web-page	-	-
 web-first-page	expert	core web-shell	crates/web-page crates/web-dom crates/web-html crates/web-css crates/web-layout crates/web-paint	-	-
+web-markup	expert	web-first-page	crates/web-html crates/web-page	-	-
+web-colors	expert	web-first-page	crates/web-css	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

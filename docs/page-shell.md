@@ -126,6 +126,11 @@ case counts by protocol and owner.
 
 ## Ownership
 
+For static pages, call `web_page::run` once on a fresh thread or create a
+`js_engine::Context` before sandboxing and reuse it with `web_page::run_in`.
+An answer borrows the page's data only during `Host::present`. Each call
+parses a fresh document. A host must discard all output on failure.
+
 The `web-shell` unit owns the command, resource boundary and page entry
 point. Test them with a fixture page provider inside the tests. Keep file
 I/O, command arguments, serialization of test reports and reporting

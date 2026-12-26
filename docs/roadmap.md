@@ -10,7 +10,9 @@ At `eedb47b`, 28 of the 32 top-level helpers loaded. Two of the four others belo
 
 At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupported results with no crash, timeout or lost protected pass. Ten former passes were false positives from missing iterator properties. Completing numeric conversion at `a03d8ef` addressed all 174 unexpected BigInt conversion errors. At `8d8d9d3` the suite had 28255 passes, 93 failures and 64656 unsupported results. It gained 164 passes and lost none. Unicode backreferences and mapped arguments were corrected in `86a905c` and `e5e0041`. The arguments and descriptor selection gained 35 passes with no loss. After the property evaluation fixes, `79526fe` passed 28337 cases with eight failures. At `afd5b4e` the full run passed 28349 with 64655 unsupported and no ordinary failures, lost passes, crashes or timeouts. The helper counts were unchanged. The shell tests exercise interruption and fatal signals against both built tools.
 
-Manganese `7f44afe0` exports two [page targets](page-shell.md#grading-a-page). Require 116840 of 119519 subtests in 1168 DOM and HTML documents and 1536 of 1580 CSS reference pairs. At `5fb1261` the test shell can echo a local form POST. All 2748 documents still report unsupported rendering. Extend both targets across the kept surface and implement the first page through the same shell.
+Manganese `7f44afe0` exports two [page targets](page-shell.md#grading-a-page). Require 116840 of 119519 subtests in 1168 DOM and HTML documents and 1536 of 1580 CSS reference pairs. Extend both targets across the kept surface.
+
+The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. Viewport scrollbars, visible text layout and scripts remain unsupported. The page protocol can now start in parallel with the next document work.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
@@ -53,6 +55,17 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 The pilot passes when 8 of 12 units land, no landed case is later lost, the coordinator edits no worker code and review finds no gamed result. Otherwise fix the briefs or the crate borders and repeat once. After a second failure, stop for the owner. If it passes, go on.
 
 DOM, CSS and layout are steps W1 and D1 in Manganese's roadmap. They use this repository and this loop.
+
+### Static documents
+
+The first CSS box run stopped before layout on all 16 tests. Metadata links and attributes, inline style parsing and color syntax affect many areas. Split the shared work before the area units. The [area table](../conformance/web.tsv) and its pass requirements stay with their owners.
+
+- `web-markup` handles head metadata and link relations, attribute tokenization and serialization, including hyphenated names, quoted and unquoted values, comments and character references. A non-stylesheet metadata link must never trigger a stylesheet request. Preserve unsupported results for unimplemented behavior. Test DOM round trips and resource requests.
+- `web-colors` implements named colors and the absolute sRGB, HSL and HWB functions in CSS Color 4 for the existing cascade. Test both syntaxes, bounds, hue units, invalid input and alpha. Verify representative colors against Hydrogen.
+
+### JavaScript performance
+
+At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
 
 ### H3: the core
 
