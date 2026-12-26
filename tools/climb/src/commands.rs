@@ -133,7 +133,7 @@ pub fn brief(name: &str) -> Done {
         println!("\nRead docs/page-shell.md. WPT root: {}", project.layout.source("wpt").display());
         let mut assigned = false;
         for area in project.areas.iter().filter(|a| a.unit == name) {
-            println!("WPT: {} must pass under {}. Run make web T={}", area.required(), area.path, area.path);
+            println!("WPT: {} {} must pass under {}. Run make web T={}", area.required(), area.kind(), area.path, area.path);
             assigned = true;
         }
         if !assigned {

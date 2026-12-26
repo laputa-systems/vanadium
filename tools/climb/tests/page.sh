@@ -6,20 +6,29 @@ case $2 in --document=*) page=${2#--document=} ;; *) exit 2 ;; esac
 [ "$#" -eq 3 ] || exit 2
 if [ "$3" = --dump=pixels ]; then
 	[ -f "$root/$page" ] || exit 1
+	width=1
 	case $page in
-	pixel.html)
+	strip.html | pixel.html)
 		text=$(cat "$root/$page")
+		case $text in *width:2px*) width=2 ;; esac
 		color=${text#*background:\#}
 		color=${color%%\"*}
 		rgb=$((0x$color))
 		;;
-	css/a.html | css/ref.html) rgb=128 ;;
+	dom/sample.html | css/a.html | css/ref.html) rgb=128 ;;
 	css/b.html) rgb=OTHER ;;
 	*) exit 2 ;;
 	esac
 	bytes=$(printf '\\0%03o\\0%03o\\0%03o' "$((rgb >> 16))" "$(((rgb >> 8) & 255))" "$((rgb & 255))")
-	printf '%b' "$bytes"
-	head -c 1919997 /dev/zero | tr '\000' '\377'
+	printf '%b\377' "$bytes"
+	if [ "$width" = 2 ]; then printf '%b\377' "$bytes"; fi
+	LC_ALL=C awk -v pixels="$width" 'BEGIN {
+		white = sprintf("%c", 255)
+		while (length(white) < 4096) white = white white
+		for (n = (800 * 600 - pixels) * 4; n >= length(white); n -= length(white))
+			printf "%s", white
+		printf "%s", substr(white, 1, n)
+	}'
 	exit 0
 fi
 [ "$3" = --dump=tests ] || exit 2

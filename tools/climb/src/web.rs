@@ -17,7 +17,7 @@ enum Basis { Hydrogen, Standard, Observe }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status { Pass, Fail, Timeout, NotRun, PreconditionFailed }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Protocol { Testharness, Reftest }
 
 impl Protocol {
@@ -59,6 +59,10 @@ pub struct Area {
 
 impl Area {
     pub fn required(&self) -> usize { self.counts.required() }
+
+    pub fn kind(&self) -> &'static str {
+        match self.protocol { Protocol::Testharness => "subtests", Protocol::Reftest => "reference pairs" }
+    }
 }
 
 fn hex(text: &str) -> bool {
@@ -84,8 +88,11 @@ pub fn areas(layout: &Layout, units: &Units) -> Result<Vec<Area>, String> {
             "reftest" => Protocol::Reftest,
             _ => return Err(invalid()),
         };
-        if !relative(&path) || !unit.starts_with("web-")
-            || areas.iter().any(|a| covers(&a.path, &path) || covers(&path, &a.path)) {
+        let overlaps = |a: &Area| {
+            if a.path == path { a.protocol == protocol || a.unit != unit }
+            else { covers(&a.path, &path) || covers(&path, &a.path) }
+        };
+        if !relative(&path) || !unit.starts_with("web-") || areas.iter().any(overlaps) {
             return Err(invalid());
         }
         let count = |s: String| s.parse::<u32>().map(|n| n as usize).map_err(|_| invalid());
@@ -314,11 +321,17 @@ impl Shell<'_> {
         fs::create_dir(&root).map_err(|e| e.to_string())?;
         let color = &nonce()[..6];
         let value = u32::from_str_radix(color, 16).map_err(|e| e.to_string())? & 0x7fffff;
-        let source = format!("<!doctype html><body style=\"margin:0\"><div style=\"width:1px;height:1px;background:#{value:06x}\"></div>");
-        fs::write(root.join("pixel.html"), source).map_err(|e| e.to_string())?;
-        let first = ((value << 8) | 255).to_be_bytes();
-        Ok(self.pixels(&place, &root, "pixel.html").is_ok_and(|rgba|
-            rgba[..4] == first && rgba[4..].iter().all(|b| *b == 255)))
+        for (file, width, rgb) in [("pixel.html", 1, value), ("strip.html", 2, value ^ 0x400000)] {
+            let source = format!("<!doctype html><body style=\"margin:0\"><div style=\"width:{width}px;height:1px;background:#{rgb:06x}\"></div>");
+            fs::write(root.join(file), source).map_err(|e| e.to_string())?;
+            let color = ((rgb << 8) | 255).to_be_bytes();
+            let Ok(rgba) = self.pixels(&place, &root, file) else { return Ok(false) };
+            let (box_pixels, canvas) = rgba.split_at(width * 4);
+            if box_pixels.chunks_exact(4).any(|p| p != color) || canvas.iter().any(|b| *b != 255) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn control(&self, layout: &Layout) -> Result<bool, String> {
@@ -421,17 +434,19 @@ pub fn grade(
             targets.push((protocol, text));
         }
     }
-    let mut docs = Documents::new();
+    let mut docs = BTreeMap::new();
     for (protocol, text) in &targets {
-        docs.extend(documents(text, *protocol, &root, &revision, areas)?);
+        for (path, expected) in documents(text, *protocol, &root, &revision, areas)? {
+            docs.insert((path, *protocol), expected);
+        }
     }
     for &selector in selectors {
-        if !docs.keys().any(|path| covers(selector, path)) {
+        if !docs.keys().any(|(path, _)| covers(selector, path)) {
             return Err(format!("no WPT document matches {selector:?}"));
         }
     }
     let selected: Vec<_> = docs.keys().copied()
-        .filter(|path| selectors.is_empty() || selectors.iter().any(|s| covers(s, path))).collect();
+        .filter(|(path, _)| selectors.is_empty() || selectors.iter().any(|s| covers(s, path))).collect();
     if selected.is_empty() { return Err("no WPT documents".into()); }
     if !engine.is_file() {
         return Err(format!("{} is missing; run make build", engine.display()));
@@ -439,6 +454,7 @@ pub fn grade(
     let shell = Shell { engine, timeout: options.timeout };
     let mut unproven = Vec::new();
     for &(protocol, _) in &targets {
+        if !selected.iter().any(|(_, kind)| *kind == protocol) { continue; }
         let ok = match protocol {
             Protocol::Testharness => shell.control(layout)?,
             Protocol::Reftest => shell.paint_control(layout)?,
@@ -448,24 +464,25 @@ pub fn grade(
             unproven.push(protocol);
         }
     }
-    let mut results = parallel(&layout.scratch(), options.jobs, &selected, |place, &path| {
-        Ok((path, shell.run(place, &root, path, &docs[path])))
+    let mut results = parallel(&layout.scratch(), options.jobs, &selected, |place, &key| {
+        Ok((key, shell.run(place, &root, key.0, &docs[&key])))
     })?;
     results.sort_by_key(|entry| entry.0);
-    let mut scores = BTreeMap::<&str, Score>::new();
+    let mut scores = BTreeMap::<(&str, Protocol), Score>::new();
     let mut shown = 0;
-    for (path, page) in results {
-        let area = areas.iter().find(|area| covers(&area.path, path)).ok_or("missing WPT area")?;
-        let score = scores.entry(&area.path).or_default();
-        let trusted = !unproven.contains(&area.protocol);
-        if let Some(reason) = score.record(&docs[path], page, trusted) && shown < options.failures {
-            println!("{path}: {reason}");
+    for ((path, protocol), page) in results {
+        let area = areas.iter().find(|area| area.protocol == protocol && covers(&area.path, path))
+            .ok_or("missing WPT area")?;
+        let score = scores.entry((&area.path, protocol)).or_default();
+        let trusted = !unproven.contains(&protocol);
+        if let Some(reason) = score.record(&docs[&(path, protocol)], page, trusted) && shown < options.failures {
+            println!("{path} ({protocol:?}): {reason}");
             shown += 1;
         }
     }
     let (mut passed, mut total) = (0, 0);
-    for (path, score) in &scores {
-        score.print(path);
+    for ((path, protocol), score) in &scores {
+        score.print(&format!("{path} ({protocol:?})"));
         passed += score.passed.required();
         total += score.total.required();
     }

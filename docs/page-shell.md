@@ -99,12 +99,16 @@ correct pass and one correct assertion failure. Every document must
 produce the exact set of names as UTF-16 code units, in any order.
 Omitting an observation also invalidates the document.
 
-For `reftest`, the control paints a fresh color in the top left pixel
-and white everywhere else. Render each test and its reference in
+For `reftest`, two control pages paint one and two pixels from the
+top left in distinct fresh colors. The grader independently checks each
+colored pixel and requires white everywhere else. Render each WPT
+test and its reference in
 separate invocations with `--dump=pixels`. Require 1,920,000 bytes per
 answer and opaque alpha throughout. For `match` the two answers must be
 identical. For `mismatch` they must differ. This compares two renderings
-by the engine under test. There is no stored screenshot.
+by the engine under test. The expected relation comes from WPT and
+the decision to require it comes from Hydrogen or the standard.
+There is no stored screenshot.
 
 Both protocols require passes for `hydrogen` and `standard` and count
 `observe` results separately. Each document still owes a valid answer.

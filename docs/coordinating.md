@@ -39,7 +39,11 @@ the dependency lands. A crash, ordinary failure, unproven pass or timeout
 blocks acceptance. A timed-out unit case gets one isolated retry with the
 same limit and the same controls. Every recorded pass stays protected.
 
-Web units owe the entire area listed in `web.tsv`. There are no per-case
+Web units owe the entire area listed in `web.tsv`. An exact directory
+can have a row for each protocol when both rows name the same owner.
+The grader counts each (path, protocol) independently and runs controls
+for the selected cases. Subdirectories cannot override an area.
+There are no per-case
 waits in that table. When a unit lands, its entry in `landed.tsv`
 protects the whole area. Every later landing and a full `make run`
 recheck the protected areas with the checkout's page shell.
