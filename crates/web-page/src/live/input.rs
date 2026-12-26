@@ -1,10 +1,10 @@
-//! Mouse targeting for normal-flow layout in one window.
+//! Mouse and wheel targeting for normal-flow layout in one window.
 
 use super::{Error, Font, Page, Viewport};
 use crate::scripts::{self, Press};
 use web_api_dom::{MouseInput as MouseEvent, MouseKind};
 use web_dom::Data;
-use web_protocol::{MouseAction, MouseInput};
+use web_protocol::{MouseAction, MouseInput, WheelInput};
 
 impl Page<'_> {
     /// Deliver primary mouse input at a CSS pixel position in this window.
@@ -33,6 +33,7 @@ impl Page<'_> {
             }
         };
         self.scroll.invalidate();
+        let offset = self.scripts.position().get();
         let send = |target, kind, count| {
             let event = MouseEvent {
                 kind,
@@ -45,7 +46,7 @@ impl Page<'_> {
             self.scripts.event(self.cx, |cx| {
                 // There are no default actions here. Canceling a mouse event
                 // does not suppress delivery of subsequent mouse events.
-                web_api_dom::dispatch_mouse(cx, target, event)?;
+                web_api_dom::dispatch_mouse_at(cx, target, event, offset.x, offset.y)?;
                 Ok(())
             })
         };
@@ -67,6 +68,62 @@ impl Page<'_> {
                     if count == 2 { send(common, MouseKind::DoubleClick, count)?; }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Deliver pixel wheel input and apply uncanceled motion to this viewport.
+    ///
+    /// Use the same face as [`Self::viewport`]. Input outside the client area
+    /// scrolls without a wheel event. Passive-only paths see the new offset.
+    /// Blocking listeners can cancel before scrolling. A changed pixel offset
+    /// fires a bubbling document scroll event after wheel listeners and jobs.
+    /// Motion is bounded by the extent at hit testing and clamped again after
+    /// listeners can change layout. The primary button sequence is independent
+    /// of wheel delivery.
+    ///
+    /// ```
+    /// # fn advance(page: &mut web_page::Page<'_>, font: &mut impl web_page::text::Font)
+    /// #     -> Result<(), web_page::Error> {
+    /// let view = web_page::Viewport { width: 800, height: 600, scale: 1 };
+    /// let input = web_protocol::WheelInput::new(20.75, 10.375, 0., 200.).unwrap();
+    /// page.wheel(view, font, input)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Reports invalid viewports, layout failures, host failures and execution
+    /// stops. Completed listener effects and committed scrolls are preserved.
+    pub fn wheel(&mut self, viewport: Viewport, font: &mut impl Font, input: WheelInput) -> Result<(), Error> {
+        let frame = self.frame(viewport, Some(font))?;
+        let before = frame.metrics();
+        let destination = frame.wheel_target(input.delta_x(), input.delta_y());
+        let mut pending = true;
+        if (0.0..f64::from(before.client_width)).contains(&input.x())
+            && (0.0..f64::from(before.client_height)).contains(&input.y()) {
+            let target = match self.hit_test(viewport, font, input.x(), input.y())? {
+                Some(node) => node.get() as usize,
+                None => self.document_element()?,
+            };
+            let event = web_api_dom::WheelInput {
+                client_x: input.x().floor() as i32,
+                client_y: input.y().floor() as i32,
+                scroll_x: before.x, scroll_y: before.y,
+                delta_x: input.delta_x(), delta_y: input.delta_y(),
+            };
+            self.scroll.invalidate();
+            self.scripts.event(self.cx, |cx| {
+                pending = web_api_dom::dispatch_wheel(cx, target, event, || self.scroll.apply_wheel(destination))?;
+                Ok(())
+            })?;
+            self.viewport(viewport, font)?;
+        }
+        if pending { self.scroll.apply_wheel(destination); }
+        let after = self.scripts.position().get();
+        if (before.x, before.y) != (after.x, after.y) {
+            self.scroll.invalidate();
+            self.scripts.event(self.cx, web_api_dom::dispatch_scroll)?;
         }
         Ok(())
     }

@@ -57,11 +57,22 @@ pub struct MouseInput {
     pub detail: i32,
 }
 
+/// Wheel input in CSS pixels from a host hit test at the given scroll offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelInput {
+    pub client_x: i32,
+    pub client_y: i32,
+    pub scroll_x: u32,
+    pub scroll_y: u32,
+    pub delta_x: f64,
+    pub delta_y: f64,
+}
+
 cell! { struct Event: Object {
     name: Value, target: Value, current: Value, phase: u8, bubbles: bool, cancelable: bool, composed: bool,
     canceled: bool, stopped: bool, immediate: bool, passive: bool
 } }
-enum HostEvent { ReadyStateChange, DomContentLoaded, Load, Mouse(MouseKind) }
+enum HostEvent { ReadyStateChange, DomContentLoaded, Load, Scroll, Mouse(MouseKind), Wheel }
 
 impl Event {
     fn for_dispatch(cx: &Context, document: &Document, target: Value, kind: HostEvent) -> JsResult<Self> {
@@ -69,16 +80,18 @@ impl Event {
             HostEvent::ReadyStateChange => ("readystatechange", document.event_prototype.get()),
             HostEvent::DomContentLoaded => ("DOMContentLoaded", document.event_prototype.get()),
             HostEvent::Load => ("load", document.event_prototype.get()),
+            HostEvent::Scroll => ("scroll", document.event_prototype.get()),
+            HostEvent::Wheel => ("wheel", document.wheel_prototype.get()),
             HostEvent::Mouse(kind) => (kind.name(), document.mouse_prototype.get()),
         };
-        let mouse = matches!(kind, HostEvent::Mouse(_));
+        let mouse = matches!(kind, HostEvent::Mouse(_) | HostEvent::Wheel);
         Ok(Self {
             base: cx.object_base(prototype, None)?,
             name: Field::new(cx.string(name)?),
             target: Field::new(target),
             current: Field::new(Value::null()),
             phase: Field::new(0),
-            bubbles: Field::new(mouse || matches!(kind, HostEvent::DomContentLoaded)),
+            bubbles: Field::new(mouse || matches!(kind, HostEvent::DomContentLoaded | HostEvent::Scroll)),
             cancelable: Field::new(mouse),
             composed: Field::new(mouse),
             canceled: Field::new(false),
@@ -90,8 +103,11 @@ impl Event {
 }
 
 cell! { struct MouseEvent: Event {
-    view: Value, client_x: i32, client_y: i32, button: i16, buttons: u16, detail: i32
+    view: Value, client_x: i32, client_y: i32, page_x: f64, page_y: f64,
+    button: i16, buttons: u16, detail: i32
 } }
+
+cell! { struct WheelEvent: MouseEvent { delta_x: f64, delta_y: f64 } }
 
 const TARGET: &[js_engine::Entry] = &[
     constant(Symbol::ToStringTag, "EventTarget"),
@@ -100,11 +116,11 @@ const TARGET: &[js_engine::Entry] = &[
     unsupported_method("dispatchEvent", 1, "script event dispatch").attributes(Attributes::ORDINARY),
 ];
 
-pub(super) fn install(cx: &Context) -> JsResult<(nodes::Interface, Value, Value)> {
+pub(super) fn install(cx: &Context) -> JsResult<(nodes::Interface, Value, Value, Value)> {
     let target = nodes::interface(cx, "EventTarget", None, interfaces::construct)?;
     cx.defer(target.prototype, TARGET)?;
-    let (event, mouse) = interfaces::install(cx)?;
-    Ok((target, event, mouse))
+    let (event, mouse, wheel) = interfaces::install(cx)?;
+    Ok((target, event, mouse, wheel))
 }
 
 fn current_document(cx: &Context) -> JsResult<Gc<Document>> {
@@ -179,7 +195,10 @@ pub fn complete(cx: &Context) -> JsResult<()> {
 /// Fails without a document, for invalid or non-element targets, or on an
 /// engine stop. A listener's ordinary exception ends just that callback.
 pub fn dispatch_mouse(cx: &Context, target: usize, input: MouseInput) -> JsResult<bool> {
-    let handle = current_document(cx)?;
+    dispatch_mouse_at(cx, target, input, 0, 0)
+}
+
+fn element_path(cx: &Context, handle: Gc<Document>, target: usize) -> JsResult<Buf<usize>> {
     let tree = index(handle);
     if target >= tree.count() || !matches!(&*node(&tree, target).data(), Data::Element(_)) {
         return Err(cx.range_error("Expected a document element as mouse target"));
@@ -192,12 +211,79 @@ pub fn dispatch_mouse(cx: &Context, target: usize, input: MouseInput) -> JsResul
             .ok_or_else(|| cx.range_error("Invalid DOM parent"))?;
         path.push(cursor);
     }
+    Ok(path)
+}
+
+/// Dispatch a mouse event with document coordinates relative to a scrolled viewport.
+///
+/// # Errors
+/// As for [`dispatch_mouse`].
+pub fn dispatch_mouse_at(cx: &Context, target: usize, input: MouseInput, x: u32, y: u32) -> JsResult<bool> {
+    let handle = current_document(cx)?;
+    let path = element_path(cx, handle, target)?;
     let document = handle.borrow().expect("the global traces the document");
     let receiver = wrap(cx, handle, Some(target))?;
     let base = Event::for_dispatch(cx, &document, receiver, HostEvent::Mouse(input.kind))?;
     let event = cx.heap().try_alloc(MouseEvent::new(base, cx.global_this(), input.client_x,
-        input.client_y, input.button, input.buttons, input.detail))?;
+        input.client_y, f64::from(input.client_x) + f64::from(x), f64::from(input.client_y) + f64::from(y),
+        input.button, input.buttons, input.detail))?;
     dispatch(cx, handle, Path::Nodes(path.as_slice()), event.upcast())
+}
+
+/// Deliver a trusted wheel event and return whether a default action remains due.
+///
+/// With only passive listeners, `scroll` commits and returns the new (x, y)
+/// offset in CSS pixels before callbacks. This closure must neither run script
+/// nor change the tree. With a blocking listener the caller applies the default
+/// action after dispatch unless canceled.
+///
+/// # Errors
+/// Rejects invalid targets, non-finite deltas and execution stops. An error
+/// after the passive scroll or a listener does not undo earlier effects.
+pub fn dispatch_wheel(cx: &Context, target: usize, input: WheelInput,
+    scroll: impl FnOnce() -> (u32, u32)) -> JsResult<bool> {
+    if !input.delta_x.is_finite() || !input.delta_y.is_finite() {
+        return Err(cx.range_error("Invalid wheel delta"));
+    }
+    let handle = current_document(cx)?;
+    let path = element_path(cx, handle, target)?;
+    let document = handle.borrow().expect("the global traces the document");
+    let receiver = wrap(cx, handle, Some(target))?;
+    let base = Event::for_dispatch(cx, &document, receiver, HostEvent::Wheel)?;
+    let tree = index(handle);
+    let mut blocking = listeners::blocking(cx, cx.global(), base.name.get())?
+        || listeners::blocking(cx, receiver, base.name.get())?;
+    for &number in path.as_slice() {
+        if blocking { break; }
+        cx.poll()?;
+        blocking = listeners::blocking(cx, node(&tree, number).wrapper(), base.name.get())?;
+    }
+    base.cancelable.set(blocking);
+    let mouse = MouseEvent::new(base, cx.global_this(), input.client_x, input.client_y,
+        f64::from(input.client_x) + f64::from(input.scroll_x), f64::from(input.client_y) + f64::from(input.scroll_y),
+        0, 0, 0);
+    let event = cx.heap().try_alloc(WheelEvent::new(mouse, input.delta_x, input.delta_y))?;
+    cx.poll()?;
+    if !blocking {
+        let (x, y) = scroll();
+        let wheel = event.borrow().expect("the newly allocated wheel event is live");
+        wheel.base.page_x.set(f64::from(input.client_x) + f64::from(x));
+        wheel.base.page_y.set(f64::from(input.client_y) + f64::from(y));
+    }
+    let allowed = dispatch(cx, handle, Path::Nodes(path.as_slice()), event.upcast().upcast())?;
+    Ok(blocking && allowed)
+}
+
+/// Notify the document and its window after a viewport scroll.
+///
+/// # Errors
+/// Returns an error for a missing document or an engine stop.
+pub fn dispatch_scroll(cx: &Context) -> JsResult<()> {
+    let handle = current_document(cx)?;
+    let document = handle.borrow().expect("the global traces the document");
+    let event = Event::for_dispatch(cx, &document, handle.into(), HostEvent::Scroll)?;
+    dispatch(cx, handle, Path::Nodes(&[]), cx.heap().try_alloc(event)?)?;
+    Ok(())
 }
 
 enum Invocation { Capture, TargetCapture, TargetBubble, Bubble }

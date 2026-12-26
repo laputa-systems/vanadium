@@ -9,6 +9,7 @@ use super::{CharacterData, ChildNode, Document, DocumentType, Element, PROPERTY,
 pub(super) struct Prototypes {
     pub event: Value,
     pub mouse: Value,
+    pub wheel: Value,
     pub document: Value,
     pub element: Value,
     pub text: Value,
@@ -99,7 +100,7 @@ const CHARACTER_DATA: &[js_engine::Entry] = &[
 ];
 
 pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
-    let (target, event, mouse) = super::events::install(cx)?;
+    let (target, event, mouse, wheel) = super::events::install(cx)?;
     if cx.global().downcast::<super::events::Window>().is_some() {
         let window = interface(cx, "Window", Some(&target), illegal)?;
         cx.install(window.prototype, &[constant(Symbol::ToStringTag, "Window")])?;
@@ -130,7 +131,7 @@ pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
     cx.install(comment, &[constant(Symbol::ToStringTag, "Comment")])?;
     let list = interface(cx, "NodeList", None, illegal)?.prototype;
     super::lists::install(cx, list)?;
-    Ok(Prototypes { event, mouse, document, element, text, comment, doctype, list })
+    Ok(Prototypes { event, mouse, wheel, document, element, text, comment, doctype, list })
 }
 
 pub(super) fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, usize)> {
