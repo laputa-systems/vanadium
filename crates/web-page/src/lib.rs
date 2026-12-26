@@ -148,6 +148,21 @@ impl From<web_dom::Error> for Error {
     }
 }
 
+fn stylesheet_relation(rel: &str) -> Result<bool, Error> {
+    let mut stylesheet = false;
+    let mut alternate = false;
+    for token in rel.split_ascii_whitespace() {
+        stylesheet |= token.eq_ignore_ascii_case("stylesheet");
+        alternate |= token.eq_ignore_ascii_case("alternate");
+        if ["preload", "modulepreload", "prefetch", "preconnect", "dns-prefetch", "prerender", "manifest"]
+            .iter().any(|name| token.eq_ignore_ascii_case(name)) {
+            return Err(Error::Unsupported("link resource hint"));
+        }
+    }
+    if stylesheet && alternate { return Err(Error::Unsupported("alternate style sheet")); }
+    Ok(stylesheet)
+}
+
 fn sheets(tree: &web_dom::Tree<'_>, path: &str, host: &mut impl Host) -> Result<web_css::Styles, Error> {
     use web_dom::Data;
     let mut styles = web_css::Styles::default();
@@ -156,15 +171,15 @@ fn sheets(tree: &web_dom::Tree<'_>, path: &str, host: &mut impl Host) -> Result<
         let data = node.data();
         let Data::Element(element) = &*data else { continue };
         if !matches!(element.tag.as_str(), "style" | "link") { continue; }
+        if element.tag == "link" && !stylesheet_relation(element.attr("rel").unwrap_or(""))? {
+            continue;
+        }
         if element.attr("type").is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("text/css"))
-            || element.attr("media").is_some_and(|s| !matches!(s.trim_ascii(), "" | "all" | "screen"))
+            || element.attr("media").is_some_and(|s| !["", "all", "screen"].iter().any(|v| s.trim_ascii().eq_ignore_ascii_case(v)))
             || ["disabled", "integrity", "crossorigin", "title", "charset"].iter().any(|k| element.attr(k).is_some()) {
             return Err(Error::Unsupported("style sheet options"));
         }
         if element.tag == "link" {
-            if !element.attr("rel").is_some_and(|s| s.trim_ascii().eq_ignore_ascii_case("stylesheet")) {
-                return Err(Error::Unsupported("link relation"));
-            }
             let href = element.attr("href").filter(|s| !s.trim_ascii().is_empty()).ok_or(Error::Unsupported("style sheet URL"))?;
             let resource = host.load(path, href.trim_ascii())?;
             let Source::Bytes(bytes) = resource.source else { return Err(Error::Unsupported("script as style sheet")) };
