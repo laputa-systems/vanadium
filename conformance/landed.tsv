@@ -5,6 +5,7 @@ parser
 regexp-engine
 runtime
 web-colors
+web-depth
 web-evaluation
 web-first-page
 web-markup

@@ -178,7 +178,8 @@ fn failures_leave_no_answer() {
     assert!(matches!(sink.evaluate(b"", Request::Run), Err(Error::Unsupported(_))));
     let link = b"<link rel=stylesheet href='../style.css'>";
     assert_eq!(sink.evaluate(link, Request::Layout), Err(Error::Unavailable("../style.css".into())));
-    for source in ["<div>".repeat(64), "<div></div>".repeat(4096), " ".repeat((1 << 20) + 1),
+    for source in ["<div>".repeat(web_dom::MAX_NODES), "<div></div>".repeat(web_dom::MAX_NODES),
+        " ".repeat((1 << 20) + 1),
         format!("<style>{}</style>", " ".repeat((512 << 10) + 1))] {
         assert!(matches!(sink.evaluate(source.as_bytes(), Request::Dom), Err(Error::Failed(_))));
     }
@@ -333,4 +334,44 @@ fn unsupported_resource_and_encoding_semantics_stay_explicit() {
         assert_eq!(sink.presented, None);
         assert_eq!(sink.loads, 0);
     }
+}
+
+#[test]
+fn nested_blocks_with_wide_leaf_list_preserve_ranges_and_geometry() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let source = format!("<html><head></head><body style=\"margin:0\">{}{}{}</body></html>",
+        "<div>".repeat(3000), "<div style=\"height:0.25px\"></div>".repeat(2000), "</div>".repeat(3000));
+    let tree = web_html::parse(&cx, source.as_bytes()).unwrap();
+    cx.heap().collect();
+    assert_eq!(tree.count(), 5004);
+    assert_eq!(web_html::serialize(&tree).unwrap(), source);
+    let layout = web_layout::layout(&tree, &mut web_css::Styles::default(), 800, 600).unwrap();
+    let boxes = layout.boxes();
+    assert_eq!(boxes.len(), 5002);
+    for (rect, node) in boxes.iter().zip([1, 3].into_iter().chain(4..5004)) {
+        let item = tree.node(node).unwrap();
+        let (y, height) = if node < 3004 {
+            assert_eq!(item.end(), 5004);
+            (0., 500.)
+        } else {
+            assert_eq!(item.parent(), Some(3003));
+            assert_eq!(item.end(), node + 1);
+            ((node - 3004) as f64 * 0.25, 0.25)
+        };
+        assert_eq!(*rect, LayoutBox { node: node as u64, x: 0., y, width: 800., height });
+    }
+}
+
+#[test]
+fn layout_rejects_incomplete_subtrees_and_missing_containing_blocks() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let mut tree = web_dom::Tree::new(&cx).unwrap();
+    tree.append(web_dom::Data::Element(web_dom::Element { tag: "div".into(), attributes: Buf::new() })).unwrap();
+    let rejected = |tree: &web_dom::Tree<'_>| matches!(
+        web_layout::layout(tree, &mut web_css::Styles::default(), 800, 600), Err(web_dom::Error::Limit)
+    );
+    assert!(rejected(&tree));
+    tree.close().unwrap();
+    tree.close().unwrap();
+    assert!(rejected(&tree));
 }
