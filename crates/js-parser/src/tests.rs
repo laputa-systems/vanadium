@@ -419,3 +419,32 @@ fn sloppy_for_in_retains_the_initializer_separately_from_the_enumerand() {
     assert!(p.node(init).end < p.node(value).start);
     reject(src, Goal::Strict);
 }
+
+#[test]
+fn operator_tokens_preserve_precedence_and_longest_match() {
+    let p = script("a >>>= b >>> c >> d; x **= y ** z * k; a !== b != c; a?.4:.5");
+    let Kind::Assign(Op::UShrAssign, _, shifted) = p.node(expression(&p, 0)).kind else { panic!() };
+    let Kind::Binary(Op::Shr, lhs, _) = p.node(shifted).kind else { panic!() };
+    assert!(matches!(p.node(lhs).kind, Kind::Binary(Op::UShr, _, _)));
+    let Kind::Assign(Op::PowAssign, _, product) = p.node(expression(&p, 1)).kind else { panic!() };
+    let Kind::Binary(Op::Mul, lhs, _) = p.node(product).kind else { panic!() };
+    assert!(matches!(p.node(lhs).kind, Kind::Binary(Op::Pow, _, _)));
+    let Kind::Binary(Op::Ne, lhs, _) = p.node(expression(&p, 2)).kind else { panic!() };
+    assert!(matches!(p.node(lhs).kind, Kind::Binary(Op::StrictNe, _, _)));
+    let Kind::Conditional(_, consequent, _) = p.node(expression(&p, 3)).kind else { panic!() };
+    assert!(matches!(p.node(consequent).kind, Kind::Number(0.4)));
+    reject("a >>>= = b", Goal::Script);
+}
+
+#[test]
+fn word_operators_stay_names_in_property_positions() {
+    let p = script("typeof o.in instanceof C; key in o; ({delete: 1, void: 2, instanceof: 3})");
+    let Kind::Binary(Op::InstanceOf, lhs, _) = p.node(expression(&p, 0)).kind else { panic!() };
+    let Kind::Unary(Op::TypeOf, member) = p.node(lhs).kind else { panic!() };
+    let Kind::Member(_, key) = p.node(member).kind else { panic!() };
+    assert!(matches!(&p.node(key).kind, Kind::String(s) if s == &units("in")));
+    assert!(matches!(p.node(expression(&p, 1)).kind, Kind::Binary(Op::In, _, _)));
+    assert!(matches!(&p.node(expression(&p, 2)).kind, Kind::Object(props) if props.len() == 3));
+    reject("let instanceof = 1", Goal::Script);
+    reject("const void = 2", Goal::Script);
+}
