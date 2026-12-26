@@ -65,6 +65,7 @@
 //! ```
 
 mod boxes;
+mod identity;
 mod input;
 mod request;
 mod scroll;
@@ -77,6 +78,8 @@ pub use boxes::{
     BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, MAX_RECT_BYTES, MAX_RECTS, Rect,
     decode_boxes, decode_rects, encode_boxes, encode_rects,
 };
+#[doc(inline)]
+pub use identity::{Identity, IdentityError};
 #[doc(inline)]
 pub use input::{MouseAction, MouseInput};
 #[doc(inline)]
@@ -115,9 +118,12 @@ pub const MAX_HEAP_BYTES: u32 = 512 << 20;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
 /// Largest packet, including its header and excluding sealed attachments.
-pub const MAX_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
-const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_PACKET);
-const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_PACKET);
+pub const MAX_PACKET: usize = wire::HEADER + identity::MAX_PAYLOAD;
+const MAX_RESOURCE_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
+const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
+const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
+
+const _: () = assert!(MAX_RESOURCE_PACKET <= MAX_PACKET);
 
 /// An invalid packet, attachment, locally constructed message or request/reply pairing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -136,6 +142,7 @@ pub enum Error {
     InvalidStatus,
     InvalidCounters,
     InvalidHeapUsage,
+    InvalidIdentity(IdentityError),
     InvalidUtf8,
     InvalidPath,
     InvalidNode,
@@ -168,6 +175,7 @@ impl fmt::Display for Error {
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidStatus => "invalid response status",
             Self::InvalidCounters => "invalid document counters",
+            Self::InvalidIdentity(error) => return error.fmt(f),
             Self::InvalidHeapUsage => "invalid heap usage",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
@@ -187,7 +195,11 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if let Self::InvalidIdentity(error) = self { Some(error) } else { None }
+    }
+}
 
 /// A valid terminal answer reporting an unsuccessful operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -329,6 +341,8 @@ pub enum ToPage {
     HeapUsage { id: NonZeroU64 },
     /// Request a collection at a page turn boundary.
     CollectGarbage { id: NonZeroU64 },
+    /// Set effective navigator values before commit or on a loaded page.
+    SetIdentity { id: NonZeroU64, identity: Identity },
     /// Complete a page-local request with HTTP status 200 through 599.
     /// Supply one sealed UTF-8 attachment even when the response body is empty.
     Response { id: NonZeroU64, serial: NonZeroU64, status: u16, bytes: u32 },
@@ -392,6 +406,8 @@ pub enum FromPage {
     HeapUsage { id: NonZeroU64, used: u32, allocated: u32 },
     /// Acknowledge completion of [`ToPage::CollectGarbage`].
     GarbageCollected { id: NonZeroU64 },
+    /// Acknowledge application of [`ToPage::SetIdentity`].
+    IdentitySet { id: NonZeroU64 },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -429,7 +445,7 @@ impl ToPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
             | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
-            | Self::HeapUsage { id } | Self::CollectGarbage { id }
+            | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
@@ -491,7 +507,7 @@ impl ToPage {
             }
             Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
             | Self::Counters { .. } | Self::CheckRequest { .. }
-            | Self::HeapUsage { .. } | Self::CollectGarbage { .. } => Ok(None),
+            | Self::HeapUsage { .. } | Self::CollectGarbage { .. } | Self::SetIdentity { .. } => Ok(None),
             Self::Response { status, bytes, .. } => {
                 if !(200..=599).contains(status) { return Err(Error::InvalidStatus); }
                 attachment(*bytes, MAX_RESOURCE)
@@ -527,7 +543,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
-            | Self::HeapUsage { id, .. } | Self::GarbageCollected { id }
+            | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
     }
@@ -569,7 +585,7 @@ impl FromPage {
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
-            | Self::RequestState { .. } | Self::GarbageCollected { .. } => Ok(None),
+            | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
                 if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
                 Ok(None)
@@ -640,6 +656,7 @@ impl FromPage {
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
+            | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })

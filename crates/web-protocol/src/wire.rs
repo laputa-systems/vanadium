@@ -23,6 +23,8 @@
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
+//! SetIdentity carries u16-prefixed UTF-8 user agent and platform, then a u8
+//! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
@@ -31,7 +33,7 @@
 //! Selected carries a u32 element index or zero for no match.
 
 use crate::{
-    Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET,
+    Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET, MAX_RESOURCE_PACKET,
     MouseAction, MouseInput, Primitive, RequestState, ToPage, ViewportMetrics,
 };
 use std::num::{NonZeroU32, NonZeroU64};
@@ -71,6 +73,7 @@ const REVEAL: u8 = 25;
 const GET_HEAP_USAGE: u8 = 26;
 const COLLECT_GARBAGE: u8 = 27;
 const CAPTURE: u8 = 28;
+const SET_IDENTITY: u8 = 29;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -97,6 +100,7 @@ const REQUEST_STATE: u8 = 22;
 const VIEWPORT: u8 = 23;
 const HEAP_USAGE: u8 = 24;
 const GARBAGE_COLLECTED: u8 = 25;
+const IDENTITY_SET: u8 = 26;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -240,7 +244,7 @@ fn header(direction: Direction, tag: u8, id: NonZeroU64, payload: usize) -> Vec<
     out
 }
 
-fn append_text(out: &mut Vec<u8>, text: &str) -> Result<(), Error> {
+pub(super) fn append_text(out: &mut Vec<u8>, text: &str) -> Result<(), Error> {
     let len = u16::try_from(text.len()).map_err(|_| Error::PacketTooLarge)?;
     out.extend_from_slice(&len.to_le_bytes());
     out.extend_from_slice(text.as_bytes());
@@ -293,10 +297,14 @@ impl<'a> Reader<'a> {
     }
 
     fn header(&mut self, direction: Direction) -> Result<(u8, NonZeroU64), Error> {
-        if self.0.len() > MAX_PACKET { return Err(Error::PacketTooLarge); }
+        let size = self.0.len();
+        if size > MAX_PACKET { return Err(Error::PacketTooLarge); }
         if self.read()? != MAGIC { return Err(Error::InvalidHeader); }
         if self.byte()? != direction as u8 { return Err(Error::WrongDirection); }
         let tag = self.byte()?;
+        if size > MAX_RESOURCE_PACKET && !matches!((direction, tag), (Direction::To, SET_IDENTITY)) {
+            return Err(Error::PacketTooLarge);
+        }
         let id = NonZeroU64::new(u64::from_le_bytes(self.read()?)).ok_or(Error::ZeroId)?;
         Ok((tag, id))
     }
@@ -370,6 +378,11 @@ impl ToPage {
             }
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
+            Self::SetIdentity { id, identity } => {
+                let mut out = header(Direction::To, SET_IDENTITY, *id, identity.payload_len());
+                identity.write(&mut out)?;
+                out
+            }
             Self::CollectGarbage { id } => header(Direction::To, COLLECT_GARBAGE, *id, 0),
             Self::TakeRequest { id } => header(Direction::To, TAKE_REQUEST, *id, 0),
             Self::Response { id, serial, status, bytes } => {
@@ -448,6 +461,7 @@ impl ToPage {
             },
             GET_COUNTERS => Self::Counters { id },
             GET_HEAP_USAGE => Self::HeapUsage { id },
+            SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
             RESPONSE => Self::Response {
@@ -503,6 +517,7 @@ impl FromPage {
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
+            Self::IdentitySet { id } => header(Direction::From, IDENTITY_SET, id, 0),
             Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
                 let ViewportMetrics { client_width, client_height, content_width, content_height, x, y } = metrics;
@@ -567,6 +582,7 @@ impl FromPage {
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
+            IDENTITY_SET => Self::IdentitySet { id },
             GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {
                 id,
