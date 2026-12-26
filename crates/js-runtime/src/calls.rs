@@ -63,7 +63,7 @@ impl Context {
         }
         let proto = self.intrinsic_or_object(Intrinsic::FunctionPrototype);
         let data = if native.is_none() { slots.get(0).unwrap_or(Value::undefined()) } else { Value::undefined() };
-        let details = self.heap.try_alloc(FunctionDetails::new(slots, source, start, end, None))?;
+        let details = self.heap.try_alloc(FunctionDetails::new(slots, source, start, end, false, None))?;
         let f = Function::new(self.object_base(proto, None)?, self.realm(), native.map(Shared::new),
             data, native.is_none(), self.list(), details);
         Ok(self.heap.try_alloc(f)?.into())

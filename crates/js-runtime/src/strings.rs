@@ -109,6 +109,14 @@ impl Context {
         Ok(self.heap.try_alloc(JsSymbol::new(description))?.into())
     }
 
+    pub fn symbol_description(&self, value: Value) -> JsResult<Value> {
+        let symbol = value.downcast::<JsSymbol>().and_then(Gc::borrow)
+            .ok_or_else(|| self.type_error("Symbol expected"))?;
+        let description = symbol.description.get();
+        let label = if description.same_bits(Value::undefined()) { self.string("")? } else { description };
+        self.concat(self.concat(self.string("Symbol(")?, label)?, self.string(")")?)
+    }
+
     pub fn well_known(&self, symbol: Symbol) -> JsResult<Key> {
         let symbols = self.roots.symbols.get();
         if let Some(value) = symbols.get(symbol as usize).and_then(Value::downcast::<JsSymbol>) {

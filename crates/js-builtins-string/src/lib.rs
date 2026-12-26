@@ -6,7 +6,7 @@ fn construct(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let target = args.new_target();
     let value = args.get(0);
     if target.same_bits(Value::undefined()) && value.downcast::<JsSymbol>().is_some() {
-        return Err(cx.unsupported("SymbolDescriptiveString"));
+        return cx.symbol_description(value);
     }
     let text = if args.count() == 0 { cx.string("")? } else { cx.to_string(value)? };
     if target.same_bits(Value::undefined()) { return Ok(text); }

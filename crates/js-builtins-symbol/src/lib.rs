@@ -23,12 +23,24 @@ const SYMBOL_STATICS: &[Entry] = &[
 ];
 
 const SYMBOL_PROTOTYPE: &[Entry] = &[
-    unsupported_method("toString", 0, "Symbol.prototype.toString"),
-    unsupported_method("valueOf", 0, "Symbol.prototype.valueOf"),
-    getter("description", |cx, _| Err(cx.unsupported("Symbol.prototype.description"))),
+    method("toString", 0, |cx, args| cx.symbol_description(unwrap(cx, args)?)),
+    method("valueOf", 0, unwrap),
+    getter("description", |cx, args| Ok(unwrap(cx, args)?.downcast::<JsSymbol>().and_then(Gc::borrow).ok_or(Limit)?.description.get())),
     Entry::new(EntryKey::Name(""), EntryValue::Text("Symbol"), Attributes::TAG).symbol(Symbol::ToStringTag),
-    unsupported_method("", 1, "Symbol.prototype.Symbol.toPrimitive").symbol(Symbol::ToPrimitive).attributes(Attributes::TAG),
+    method("", 1, unwrap).symbol(Symbol::ToPrimitive).attributes(Attributes::TAG),
 ];
 
-pub const SYMBOL: Constructor = constructor("Symbol", 0, |cx, _| Err(cx.unsupported("Symbol")),
+pub const SYMBOL: Constructor = constructor("Symbol", 0, construct,
     SYMBOL_STATICS, SYMBOL_PROTOTYPE);
+
+fn unwrap(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let value = args.this().downcast::<PrimitiveWrapper>().and_then(Gc::borrow)
+        .map_or(args.this(), |w| w.value.get());
+    if value.downcast::<JsSymbol>().is_none() { return Err(cx.type_error("Symbol expected")); }
+    Ok(value)
+}
+
+fn construct(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let description = args.get(0);
+    cx.symbol(if description.same_bits(Value::undefined()) { description } else { cx.to_string(description)? })
+}

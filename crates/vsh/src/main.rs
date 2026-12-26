@@ -1,5 +1,7 @@
 //! The engine's shell. Its command line and reports are specified in docs/shell.md.
 
+mod host;
+
 use js_engine::{Context, Gc, Goal, JsError, JsResult, Stop, Throw, Value};
 use std::process::ExitCode;
 
@@ -51,7 +53,7 @@ fn run() -> ExitCode {
         }
     };
     cx.set_console(|_, text| println!("{}", String::from_utf16_lossy(text)));
-    if let Err(error) = js_engine::initialize(&cx) { return report(&cx, "runtime", error); }
+    if let Err(error) = host::initialize(&cx) { return report(&cx, "runtime", error); }
     for (goal, path) in sources {
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,

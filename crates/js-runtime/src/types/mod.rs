@@ -30,7 +30,7 @@ cell! { pub struct Function: Object {
 } }
 cell! { pub struct FunctionDetails {
     pub captures: Slots, pub source: Value, pub start: u32, pub end: u32,
-    pub(crate) unsupported: Option<Shared<&'static str>>
+    pub undetectable: bool, pub(crate) unsupported: Option<Shared<&'static str>>
 } }
 
 cell! { pub struct BoundFunction: Object { pub target: Value, pub receiver: Value, pub arguments: Slots } }

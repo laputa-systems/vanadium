@@ -38,8 +38,12 @@ impl Context {
         }
     }
 
+    pub fn is_undetectable(&self, value: Value) -> bool {
+        value.downcast::<crate::Function>().and_then(Gc::borrow).and_then(|f| f.details.get().borrow()).is_some_and(|d| d.undetectable.get())
+    }
+
     pub fn type_of(&self, value: Value) -> &'static str {
-        if value.same_bits(Value::undefined()) { "undefined" }
+        if value.same_bits(Value::undefined()) || self.is_undetectable(value) { "undefined" }
         else if value.as_bool().is_some() { "boolean" }
         else if value.as_number().is_some() { "number" }
         else if value.downcast::<JsString>().is_some() { "string" }
@@ -54,7 +58,7 @@ impl Context {
         if let Some(n) = value.as_number() { return n != 0. && !n.is_nan(); }
         if let Some(s) = value.downcast::<JsString>().and_then(Gc::borrow) { return s.length.get() != 0; }
         if let Some(n) = bigint(value) { return !n.get().is_zero(); }
-        !value.same_bits(Value::undefined()) && !value.same_bits(Value::null()) && !value.same_bits(Value::hole())
+        !value.same_bits(Value::undefined()) && !value.same_bits(Value::null()) && !value.same_bits(Value::hole()) && !self.is_undetectable(value)
     }
 
     pub fn to_primitive(&self, value: Value, hint: Hint) -> JsResult<Value> {
