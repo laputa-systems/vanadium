@@ -2,7 +2,11 @@
 
 ## Status
 
-**2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers, the regexp engine and heap landed. None has standalone test262 cases. The parser and runtime are in progress, then core. The shell still reports unsupported evaluation.
+**2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers, the regexp engine, heap, parser and runtime landed. None has standalone test262 cases. Core is claimed. The shell on main still reports unsupported evaluation.
+
+At `790a7b9`, the parser accepts the syntax of the 116 harness tests and 29 of 32 helpers with regexp validation stubbed out. The remaining helpers use parameter patterns, tagged templates and classes. The runtime implements ordinary calls, descriptors and conversions. Core must install script hooks, prototypes and builtins. Twenty admitted harness tests require async functions, Date, Map and Set, or typed arrays. [Their waits](../conformance/waiting.tsv) expire as those units land. All the tests still run at core acceptance and every pass counts.
+
+For W1, `make sources` fetches the WPT harness, DOM nodes and HTML parsing inputs. Manganese owns Hydrogen replay under `oracle/harness/wpt`. The page shell, grading, remaining surface and web units are open.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `2b4523d` the 20 heap tests and five documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
