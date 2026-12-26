@@ -65,6 +65,10 @@ web-borders	expert	web-styles web-selectors	crates/web-css crates/web-layout cra
 web-fetch-messages	expert	web-inspection	crates/web-protocol	-	-
 web-embedder	expert	web-queries web-resources web-inspection	crates/web-page crates/wsh	-	-
 web-selector-api	expert	web-borders web-queries	crates/web-css crates/web-api-dom crates/web-dom crates/web-page/tests/selectors.rs	-	-
+web-preload	expert	web-embedder	crates/web-html crates/web-page/src/live.rs crates/web-page/src/live/tests.rs crates/web-page/src/scripts.rs crates/web-page/tests/preload.rs	-	-
+web-preload-messages	expert	web-fetch-messages	crates/web-protocol	-	-
+web-lines	expert	web-borders	crates/web-layout crates/web-paint	-	-
+web-text	expert	web-lines web-preload	crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/tests/lines.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

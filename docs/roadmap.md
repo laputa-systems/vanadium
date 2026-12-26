@@ -100,6 +100,13 @@ The first case of a nested exchange is the parser waiting for a script or style 
 - `web-embedder` supplies the resource destination to the host and exposes the live document title to the embedder. Test both destinations, the absence of side effects when reading titles and error propagation in the shell.
 - `web-selector-api` shares selector parsing and matching between the cascade and the DOM. Test document and element queries, matching, tree order, scoping and error paths. Hold a wrapper across collections and attribute changes. Limit total work per query.
 
+At `0bd8272` the browser can supply a classic script or style sheet and read the live title independently of any script-defined getter. Five solid border cases matched both fresh Hydrogen profiles for DOM, boxes and every RGBA byte. See the fixtures in the commit adding these units. The full page gate has four passes out of 177296 required cases, with no invalid or unproven results. No testharness report is available yet. Both CSS data URL cases that failed with a path error now report unsupported.
+
+- `web-preload` runs browser-provided main-world initialization scripts on the empty document before parsing. Check execution order, globals shared with inline scripts, title and body visibility, exceptions, jobs and bounds. Keep these out of the page shell.
+- `web-preload-messages` allows the browser to supply bounded UTF-16 source before commit. Match the acknowledgement to that request only. The page must refuse installation after commit.
+- `web-lines` lays out lines of normal-flow text using font metrics and shaped runs supplied by an embedder. Paint coverage masks at the right point in box order. Test spaces, line breaks, baseline and wrapping, clipping and work limits. The engine may neither read files nor substitute dummy glyphs in production.
+- `web-text` supplies the font interface to callers of the live page and verifies rendering from parsed documents. Manganese provides the font faces, shaping and glyph masks.
+
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
