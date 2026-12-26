@@ -121,8 +121,8 @@ There is no stored screenshot.
 Both protocols require passes for `hydrogen` and `standard` and count
 `observe` results separately. Each document still owes a valid answer.
 Only status 3 with empty standard output reports unsupported work.
-The two targets require 10,847 subtests in 289 DOM and HTML documents
-and 1,536 of 1,580 CSS reference comparisons.
+The [area table](../conformance/web.tsv) gives the current document and
+case counts by protocol and owner.
 
 ## Ownership
 

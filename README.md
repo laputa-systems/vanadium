@@ -1,12 +1,13 @@
 # Vanadium
 
-A native web engine in Rust for a small personal browser. It starts with JavaScript: an interpreter that behaves like V8, graded by test262. There is no engine yet, only its architecture and the harness that will grade it.
+A native web engine in Rust for a small personal browser. The JavaScript interpreter runs a subset of test262. A second shell grades pages against web-platform-tests.
 
 - [Roadmap](docs/roadmap.md): the plan and its status
 - [Architecture contract](docs/architecture.md): what all engine code builds on
 - [Worker protocol](docs/worker.md): how to finish one unit of work
 - [Coordinating](docs/coordinating.md): how to hand out, land and review units
 - [Shell interface](docs/shell.md): what the harness expects of the engine's program
+- [Running a page](docs/page-shell.md): local resources, page dumps and grading
 
 ## Start
 

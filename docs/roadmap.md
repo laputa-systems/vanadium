@@ -2,13 +2,13 @@
 
 ## Status
 
-**2026-12-26: H3 verification.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. At `eedb47b` all twelve pilot units appeared in `make next`. Finish the measurements and review below before starting H4.
+**2026-12-26. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. Continue W1 and the first static page while H4 waits for independent heap review.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
 
 At `eedb47b`, 28 of the 32 top-level helpers loaded. Two of the four others belong to excluded suites. The admitted helpers still need classes and async functions. Six of eleven SpiderMonkey helpers loaded. The rest need Float64Array, Symbol.for, destructuring or classes. The first full run had 27643 passes, 4068 failures and 61293 unsupported results, with no regressions, crashes or timeouts. It exposed global and switch binding bugs fixed at `d18ebae` and arrow parameter and declaration grammar bugs addressed at `83dccdd`.
 
-At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupported results with no crash, timeout or lost protected pass. Ten former passes were false positives from missing iterator properties. Completing numeric conversion at `a03d8ef` addressed all 174 unexpected BigInt conversion errors. At `8d8d9d3` the suite had 28255 passes, 93 failures and 64656 unsupported results. It gained 164 passes and lost none. Unicode backreferences and mapped arguments were corrected in `86a905c` and `e5e0041`. The arguments and descriptor selection gained 35 passes with no loss. Repeat the full suite after correcting property evaluation order. The shells now interrupt running work before re-raising the signal. The host tests also check fatal signals against both built tools.
+At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupported results with no crash, timeout or lost protected pass. Ten former passes were false positives from missing iterator properties. Completing numeric conversion at `a03d8ef` addressed all 174 unexpected BigInt conversion errors. At `8d8d9d3` the suite had 28255 passes, 93 failures and 64656 unsupported results. It gained 164 passes and lost none. Unicode backreferences and mapped arguments were corrected in `86a905c` and `e5e0041`. The arguments and descriptor selection gained 35 passes with no loss. After the property evaluation fixes, `79526fe` passed 28337 cases with eight failures. At `afd5b4e` the full run passed 28349 with 64655 unsupported and no ordinary failures, lost passes, crashes or timeouts. The helper counts were unchanged. The shell tests exercise interruption and fatal signals against both built tools.
 
 Manganese `7f44afe0` exports two [page targets](page-shell.md#grading-a-page). Require 116840 of 119519 subtests in 1168 DOM and HTML documents and 1536 of 1580 CSS reference pairs. At `5fb1261` the test shell can echo a local form POST. All 2748 documents still report unsupported rendering. Extend both targets across the kept surface and implement the first page through the same shell.
 
@@ -45,7 +45,7 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 |---|---|---|
 | H1 | Harness, pinned sources, tables and controls | done |
 | H2 | Architecture contract, reviewed by a second strong agent | accepted |
-| H3 | [The core](#h3-the-core), by strong agents | |
+| H3 | [The core](#h3-the-core), by strong agents | done |
 | H4 | Dry run of the worker loop, then [a pilot](#h4-the-pilot) with four worker lanes on 12 builtin units | Only after a second failure |
 | H5 | Every admitted test262 case; add V8's mjsunit as a second suite; run test262 once with `vsh` linked to Crabc | |
 | H6 | Intl for en-US, then Wasm | |
@@ -75,7 +75,7 @@ Requirements beyond the units' own acceptance:
 
   If the scan misses a case, add an explicit scoped root there and state the rule in the contract. If that is not enough, stop and correct the contract before any worker starts.
 - **Stress.** At `7e83eb8`, the 222 harness cases took 1.47 s normally and 465.61 s with collection at each allocation in a shared-host screen. Results matched. The collector improvement at `f2ebc2b` reduced the CPU cost of a single stressed assertion about fivefold. Run a sample before accepting a unit. The first, middle and last passing cases in suite order are repeated, preferring positive cases. Use `climb run --gc-stress` for a wider check.
-- **Speed.** The Forge tools lock at `2487a256` selects release `a64817340a324123b77c432f0c6c04350fe098a2`. On Threadripper with four processors, the first warm screen at `8ddaa8d` took 0.50 s after a builtin edit, 1.87 s after a runtime edit and 55.56 s for the core unit with stock rustc. Strict Forge with the nightly of 2026-11-09 took 0.42 s, 0.79 s and 58.17 s. Both ran the real unit and stressed samples. Repeat on the integrated tree. Shared load leaves the absolute limits and compiler choice open.
+- **Speed.** With four processors on Threadripper, strict Forge at `afd5b4e` took 0.48 s from a builtin edit to the case result, 0.83 s after a runtime edit and 46.15 s for a warm core unit including stress. Stock rustc at `79526fe` took 0.57, 2.00 and 50.37 s. Both met the [build limits](#build-loop). On the same revision (`afd5b4e`) five alternating pairs gave median Forge to stock CPU ratios of 0.70 for the builtin and 0.37 for the runtime.
 
 H3 is done when `make next` offers the 12 pilot units and the build limits hold.
 
@@ -98,8 +98,26 @@ Measure from H3 on, but only to notice a wrong design early. Nothing waits for t
 - **Profile.** Cargo's executable tests install test-profile shells at the development paths. Keep the unoptimized collector checks, then run the development build last. Grade that build on every lane.
 - **Lanes.** Each lane keeps its own target directory, and nothing shares a live one. kache serves dependencies and unchanged crates across lanes. Reuse lanes: the campaign host's disk is ext4, so a new worktree cannot clone a warm target.
 - **Admission.** On the campaign host, builds and test runs go through `cpu-slot` and `agent-admit`. Its agents share 24 processors and 32 GB, so plan for 4 to 6 lanes of 4 processors and 4 to 5 GB.
-- **Compiler.** Compare stock rustc and Forge on the real crates at H3.
+- **Compiler.** Use strict Forge for incremental development and keep stock `make check` as the control. The shipping compiler still needs qualification.
 - **Limits, to be corrected by the first measurement.** 5 s from a builtin edit to a rerun failing case, 15 s after a runtime edit, 60 s for `make unit`. If one change of layout does not reach them, stop for the owner.
+
+### Development with Forge on Threadripper
+
+Use the x86-64 musl archive in the [Forge tools lock](https://github.com/laputa-systems/forge/blob/2487a25633e59a2ab85e97f720903eb70f05f9e7/.github/tools.lock.json) for release `a64817340a324123b77c432f0c6c04350fe098a2`. Verify the archive against that lock and unpack it under `.work/tmp/forge` in the primary checkout. From any lane, set up the matching compiler and disable fallback. Replace `check` with the desired make target.
+
+    export TMPDIR="$PWD/.work/tmp"
+    mkdir -p "$TMPDIR"
+    root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+    forge_root="$root/.work/tmp/forge/forge-0.2.4.nightly20261109-x86_64-unknown-linux-musl"
+    export PATH="$forge_root/bin:$PATH" FORGE_HOME="$root/.work/tmp/forge/home"
+    export FORGE_BACKEND="$forge_root/lib/librustc_codegen_forge.so"
+    export FORGE_NO_LLVM_FALLBACK=1
+    export RUSTUP_TOOLCHAIN=nightly-2026-11-09-x86_64-unknown-linux-musl
+    FORGE_RUSTC=$(rustup which rustc) && FORGE_CARGO=$(rustup which cargo)
+    export FORGE_RUSTC FORGE_CARGO
+    agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 4 -- \
+        sh -ec 'export CARGO_BUILD_JOBS=$CPU_SLOT_COUNT CARGO_NET_OFFLINE=true
+                exec make CARGO=forge check'
 
 ## Scope of test262
 
