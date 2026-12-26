@@ -366,3 +366,56 @@ fn meta_property_context() {
     reject("import.meta", Goal::Script);
     assert!(program("import.meta?.p(); import('x')?.q", Goal::Module).is_ok());
 }
+
+#[test]
+fn assignment_name_inference_sees_only_grouping_around_the_target() {
+    for op in ["=", "??=", "&&=", "||="] {
+        for (target, grouped) in [("a", false), ("(a)", true), ("((/*x*/a))", true)] {
+            let src = format!("({target} {op} function(){{}})");
+            let p = script(&src);
+            let assignment = p.node(expression(&p, 0));
+            assert!(assignment.is_parenthesized());
+            let Kind::Assign(actual, lhs, rhs) = assignment.kind else { panic!() };
+            assert_eq!(actual.as_str(), op);
+            let node = p.node(lhs);
+            assert!(matches!(&node.kind, Kind::Identifier(name) if name == "a"));
+            assert_eq!(node.is_parenthesized(), grouped, "{src}");
+            assert_eq!(&units(&src)[node.start..node.end], units("a"));
+            assert!(!p.node(rhs).is_parenthesized());
+        }
+    }
+    let p = script("(obj).key ||= value; (obj.key) ||= value");
+    for (i, grouped) in [(0, false), (1, true)] {
+        let Kind::Assign(_, target, _) = p.node(expression(&p, i)).kind else { panic!() };
+        let Kind::Member(base, _) = p.node(target).kind else { panic!() };
+        assert_eq!(p.node(target).is_parenthesized(), grouped);
+        assert_eq!(p.node(base).is_parenthesized(), !grouped);
+    }
+}
+
+#[test]
+fn grouping_does_not_make_an_invalid_target_assignable() {
+    for src in ["(a,b) ||= 1", "(a+b) = 1", "(obj?.p) &&= 1", "({x})=o", "for (([x]) in o) {}",
+        "((x))=>x", "async ((x))=>x", "async ((x)=1)=>x", "(async)(x)=>x"] {
+        reject(src, Goal::Script);
+    }
+    script("({x}=o); for ((x) in o) {} (a)++; async (x=1)=>x");
+}
+
+#[test]
+fn sloppy_for_in_retains_the_initializer_separately_from_the_enumerand() {
+    let src = "for (var a = (++effects, -1) in stored = a, {b: 2}) {}";
+    let p = script(src);
+    let Kind::ForIn { init, value, .. } = p.node(p.body[0]).kind else { panic!() };
+    let Kind::Declaration(Binding::Var, names) = &p.node(init).kind else { panic!() };
+    let [(name, Some(initializer))] = names.as_slice() else { panic!() };
+    assert_eq!(name, "a");
+    let initializer = p.node(*initializer);
+    assert!(initializer.is_parenthesized());
+    let Kind::Binary(Op::Comma, effect, _) = initializer.kind else { panic!() };
+    assert!(matches!(p.node(effect).kind, Kind::Update { op: Op::Increment, prefix: true, .. }));
+    let Kind::Binary(Op::Comma, store, _) = p.node(value).kind else { panic!() };
+    assert!(matches!(p.node(store).kind, Kind::Assign(Op::Assign, _, _)));
+    assert!(p.node(init).end < p.node(value).start);
+    reject(src, Goal::Strict);
+}
