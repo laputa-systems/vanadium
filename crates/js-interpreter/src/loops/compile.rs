@@ -19,6 +19,7 @@ impl Compiler<'_> {
     }
 
     pub(super) fn iteration(&mut self, init: Option<Id>, test: Option<Id>, update: Option<Id>, body: Id, post: bool) -> JsResult<()> {
+        self.reset_result();
         let lexical = self.lexical_head(init)?;
         if let Some(init) = init { self.visit(init)?; }
         if lexical == Some(Binding::Let) { self.emit(NextIteration); }
@@ -51,6 +52,7 @@ impl Compiler<'_> {
     }
 
     pub(super) fn enumerate(&mut self, init: Id, value: Id, body: Id) -> JsResult<()> {
+        self.reset_result();
         if matches!(self.program.node(init).kind, Kind::Declaration(Binding::Var, _)) { self.visit(init)?; }
         let state = self.reserve(1)?;
         let head = self.lexical_head(Some(init))?;
@@ -99,6 +101,7 @@ impl Compiler<'_> {
 
 impl Compiler<'_> {
     pub(super) fn protected(&mut self, body: Id, catch: Option<&(Option<String>, Id)>, finally: Option<Id>) -> JsResult<()> {
+        self.reset_result();
         let saved = self.reserve(1)?;
         self.emit(SaveEnvironment(saved));
         let Some(finally) = finally else { return self.try_catch(body, catch, saved); };
@@ -134,7 +137,7 @@ impl Compiler<'_> {
         self.emit(Throw);
         self.bind(cleanup)?;
         self.emit(RestoreEnvironment(saved));
-        self.visit(finally)?;
+        self.finally_body(finally)?;
         self.emit(ResumeFinally(state));
         self.bind(after)
     }
@@ -146,6 +149,7 @@ impl Compiler<'_> {
         let end = self.forward(None);
         self.code.handlers.push(crate::Handler { start, end, target: self.position(), saved });
         self.emit(Catch(name.as_ref().map(|s| self.name(s)).transpose()?));
+        self.reset_result();
         self.visit(*catch)?;
         self.emit(ExitScope);
         self.bind(end)

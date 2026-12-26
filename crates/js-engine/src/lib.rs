@@ -123,6 +123,8 @@ fn parse(cx: &Context, source: &[u16], goal: Goal) -> JsResult<js_parser::Progra
 }
 
 /// Run one source in the current realm. The host controls the next job checkpoint.
+/// A script returns its completion value, or undefined for an empty result.
+/// For example, `4; var x = 3` returns 4 and `var x = 3` returns undefined.
 ///
 /// # Errors
 /// Preserves the phase of an exception or uncatchable stop. At the outermost

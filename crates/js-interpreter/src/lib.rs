@@ -62,6 +62,7 @@ enum Instruction {
     Enumerate,
     NextKey(usize, usize),
     Save(usize),
+    Clear(usize),
     This,
     Closure(usize),
     Declare(usize),

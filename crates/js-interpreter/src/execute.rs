@@ -332,6 +332,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             BranchDefined(to) => if !acc.same_bits(Value::null()) && !acc.same_bits(Value::undefined()) { frame.pc.set(to); },
             Unary(op) => acc = operators::unary(cx, op, acc)?,
             Save(i) => { registers.set(base + i, acc); }
+            Clear(i) => { registers.set(base + i, Value::undefined()); }
             This => acc = env.borrow().ok_or(Limit)?.receiver.get(),
             Closure(i) => acc = closure(cx, constant(i)?, env)?,
             CopyBlockFunction(i) => {

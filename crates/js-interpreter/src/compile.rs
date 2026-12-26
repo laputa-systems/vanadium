@@ -1,5 +1,7 @@
 //! Partial port of V8 src/interpreter/bytecode-generator.cc: missing generators, classes and async execution.
 
+#[path = "completion.rs"]
+mod completion;
 #[path = "objects/compile.rs"]
 mod objects;
 #[path = "functions/compile.rs"]
@@ -53,11 +55,23 @@ pub(super) fn generate(cx: &Context, program: &Program, source: Value, function:
         &f.body
     } else { &program.body };
     let scope = function.map_or(0, |(_, f)| f.scope);
-    let mut compiler = Compiler { cx, program, code, source, scope, constants: cx.list(), names: cx.heap().list_of(), next: 0, exit: None, resume: None, chain: None, return_target: None };
-    if let Some((_, f)) = function { compiler.parameters(f)?; }
+    let mut compiler = Compiler {
+        cx, program, code, source, scope, constants: cx.list(), names: cx.heap().list_of(),
+        next: 0, result: None, exit: None, resume: None, chain: None, return_target: None,
+    };
+    if let Some((_, f)) = function {
+        compiler.parameters(f)?;
+    } else {
+        // Register frames start filled with undefined, the empty script result.
+        compiler.result = Some(compiler.reserve(1)?);
+    }
     compiler.bindings(scope, true)?;
     compiler.body(body)?;
-    if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
+    if let Some(result) = compiler.result {
+        compiler.emit(Restore(result));
+    } else {
+        compiler.emit(Constant(compiler.pool(Value::undefined())?));
+    }
     compiler.emit(End);
     if let Some((_, f)) = function {
         if !compiler.code.parameter_defaults && matches!(
@@ -79,6 +93,7 @@ struct Compiler<'a> {
     constants: List,
     names: List<js_runtime::Key>,
     next: usize,
+    result: Option<usize>,
     scope: usize,
     exit: Option<usize>,
     resume: Option<usize>,
@@ -256,6 +271,7 @@ impl Compiler<'_> {
                 self.emit(self.return_target.map_or(Return, Jump));
             }
             Kind::If { test, then, otherwise } => {
+                self.reset_result();
                 self.visit(*test)?;
                 let skip = self.forward(Some(false));
                 self.visit(*then)?;
@@ -282,6 +298,7 @@ impl Compiler<'_> {
             Kind::Break => self.emit(Jump(self.exit.ok_or(js_runtime::Limit)?)),
             Kind::Continue => self.emit(Jump(self.resume.ok_or(js_runtime::Limit)?)),
             Kind::Switch(value, cases) => {
+                self.reset_result();
                 let entry = self.forward(None);
                 let exit = self.forward(None);
                 let old = self.exit.replace(exit);
@@ -321,7 +338,7 @@ impl Compiler<'_> {
             }
             Kind::Try { body, catch, finally } => self.protected(*body, catch.as_ref(), *finally)?,
             Kind::Throw(expr) => { self.visit(*expr)?; self.emit(Throw); }
-            Kind::Expression(expr) => self.visit(*expr)?,
+            Kind::Expression(expr) => self.expression_statement(*expr)?,
             Kind::Identifier(name) => {
                 self.code.arguments |= name == "arguments";
                 self.emit(Load(self.name(name)?));
