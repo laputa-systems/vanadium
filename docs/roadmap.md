@@ -107,6 +107,10 @@ At `0bd8272` the browser can supply a classic script or style sheet and read the
 - `web-lines` lays out lines of normal-flow text using font metrics and shaped runs supplied by an embedder. Paint coverage masks at the right point in box order. Test spaces, line breaks, baseline and wrapping, clipping and work limits. The engine may neither read files nor substitute dummy glyphs in production.
 - `web-text` supplies the font interface to callers of the live page and verifies rendering from parsed documents. Manganese provides the font faces, shaping and glyph masks.
 
+- `web-dom-errors` implements catchable DOM errors for [invalid attribute names](https://dom.spec.whatwg.org/#valid-attribute-local-name). Distinguish the [exception](https://webidl.spec.whatwg.org/#idl-DOMException) from an engine limit and from unsupported operations. Preserve the reasons for missing features. Test recovery and reentrancy.
+- `web-interrupt` reports cancellation as its own page outcome. Check the script, job, loader and shell paths and keep the signal exit contract.
+- `web-execute` supports automation commands whose result is discarded. A document-start script run immediately on an existing page can return any object. It should not have to serialize that object or retain a handle. Cover the acknowledgement, exceptions and wrong replies.
+
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
