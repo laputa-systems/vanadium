@@ -100,6 +100,13 @@ const CHARACTER_DATA: &[js_engine::Entry] = &[
 
 pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
     let (target, event, mouse) = super::events::install(cx)?;
+    if cx.global().downcast::<super::events::Window>().is_some() {
+        let window = interface(cx, "Window", Some(&target), illegal)?;
+        cx.install(window.prototype, &[constant(Symbol::ToStringTag, "Window")])?;
+        if !cx.set_prototype(cx.global(), window.prototype)? {
+            return Err(cx.type_error("Cannot initialize Window prototype"));
+        }
+    }
     let base = interface(cx, "Node", Some(&target), illegal)?;
     for (i, key) in [
         "ELEMENT_NODE", "ATTRIBUTE_NODE", "TEXT_NODE", "CDATA_SECTION_NODE", "ENTITY_REFERENCE_NODE",

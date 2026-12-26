@@ -150,7 +150,7 @@ fn callbacks_can_queue_requests_at_completion_and_on_click() {
             x.onload = function() { document.body.id += this.responseText; };
             x.send();
         }
-        document.addEventListener('readystatechange', function() { load('ready'); });
+        document.addEventListener('readystatechange', function() { load(this.readyState === 'complete' ? 'ready' : this.readyState); });
         document.getElementById('item').addEventListener('click', function() {
             queueMicrotask(function() { load('clicked'); });
         });
@@ -158,13 +158,13 @@ fn callbacks_can_queue_requests_at_completion_and_on_click() {
     let mut page = Page::load(&cx, "/", html, &mut Offline::default()).unwrap();
     send(&mut page, 4., 4., DOWN).unwrap();
     send(&mut page, 4., 4., UP).unwrap();
-    for path in ["ready", "clicked"] {
+    for path in ["interactive", "ready", "clicked"] {
         let request = page.take_request().unwrap().unwrap();
         assert_eq!(request.reference, path);
         page.complete_request(request.serial, Ok(TextResponse { status: 200, text: path })).unwrap();
     }
     assert_eq!(page.take_request(), Ok(None));
-    check(&page, "document.body.id === 'readyclicked'");
+    check(&page, "document.body.id === 'interactivereadyclicked'");
     let mut host = Offline::default();
     let document = Document { path: "/", bytes: html, viewport: VIEW, request: Request::Dom };
     assert_eq!(run_in(&cx, document, &mut host), Err(Error::Unsupported("asynchronous page requests")));
@@ -274,4 +274,51 @@ fn mouse_probes_one_pixel_after_rounding_to_the_layout_grid() {
         send(&mut page, x, y, MouseAction::Move).unwrap();
     }
     check(&page, "log === 'HTML SPAN HTML SPAN SPAN DIV DIV BODY SPAN HTML '");
+}
+
+#[test]
+fn menu_binds_on_dom_content_loaded_and_counts_window_registrations() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = br#"<body style="margin:0"><div id="item" style="height:10px"></div>
+    <script>
+        let log = '', item = document.getElementById('item');
+        function capture(e) {
+            if (this === window && e.currentTarget === window && e.target === item && e.eventPhase === 1)
+                log += 'C';
+        }
+        function bubble(e) {
+            if (this === window && e.currentTarget === self && e.target === item && e.eventPhase === 3)
+                log += 'B';
+        }
+        addEventListener('DOMContentLoaded', function(e) {
+            if (document.readyState !== 'interactive' || e.target !== document) return;
+            log += 'D';
+            item.addEventListener('click', function(e) {
+                log += 'T';
+                e.preventDefault();
+                this.className = 'open';
+            }, {once:true});
+        }, {once:true});
+        window.addEventListener('load', function(e) {
+            if (e.target === document && document.readyState === 'complete') log += 'L';
+        }, {once:true});
+        window.addEventListener('click', capture, true);
+        window.addEventListener('click', capture, {capture:true, once:true});
+        self.addEventListener('click', bubble);
+    </script>"#;
+    let mut page = Page::load(&cx, "/", html, &mut Offline::default()).unwrap();
+    check(&page, "log === 'DL' && window instanceof Window && window instanceof EventTarget &&
+        Object.getPrototypeOf(window) === Window.prototype &&
+        addEventListener === EventTarget.prototype.addEventListener");
+    assert_eq!(page.counters().unwrap().1, 3);
+    cx.heap().collect();
+    send(&mut page, 1., 1., DOWN).unwrap();
+    send(&mut page, 1., 1., UP).unwrap();
+    check(&page, "log === 'DLCTB' && item.className === 'open'");
+    assert_eq!(page.counters().unwrap().1, 2);
+    check(&page, "removeEventListener('click', bubble); true");
+    send(&mut page, 1., 1., DOWN).unwrap();
+    send(&mut page, 1., 1., UP).unwrap();
+    check(&page, "log === 'DLCTBC'");
+    assert_eq!(page.counters().unwrap().1, 1);
 }

@@ -5,7 +5,7 @@ pub(crate) mod request;
 #[cfg(test)]
 mod tests;
 
-use js_engine::{Args, Attributes, Context, Descriptor, Gc, JsResult, Object, ObjectKind, Symbol, Value,
+use js_engine::{Args, Attributes, Context, Descriptor, Gc, JsResult, Object, ObjectKind, Value,
     cell};
 
 cell! { struct WindowProxy: Object { window: Value } }
@@ -45,16 +45,17 @@ fn queue_microtask(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 }
 
 pub(super) fn initialize(cx: &Context) -> JsResult<()> {
-    let window = cx.global();
+    let window = web_api_dom::new_window(cx, |cx| super::scripts::checkpoint(cx).map(|_| ()))?;
     let base = cx.object_base(Value::null(), Some(&PROXY))?;
     let proxy = cx.heap().try_alloc(WindowProxy::new(base, window))?.into();
-    cx.realm().borrow().expect("the current realm is rooted").global_this.set(proxy);
+    let realm = cx.realm().borrow().expect("the current realm is rooted");
+    realm.global.set(window);
+    realm.global_this.set(proxy);
     js_engine::initialize_standard(cx)?;
     for name in ["window", "self"] {
         cx.define_property(window, cx.key(name)?, Descriptor::data(proxy, Attributes::ENUMERABLE))?;
     }
     cx.install(window, &[
-        js_engine::constant(Symbol::ToStringTag, "Window"),
         js_engine::method("queueMicrotask", 1, queue_microtask).attributes(Attributes::ORDINARY),
     ])
 }

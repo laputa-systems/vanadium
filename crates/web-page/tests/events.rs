@@ -302,3 +302,129 @@ fn counters_follow_once_and_mutation_during_readiness() {
     verify(&page, "document.body.removeEventListener('click', added); true");
     assert_eq!(page.counters(), Ok((6, 0)));
 }
+
+#[test]
+fn readiness_matches_window_and_document_phases_and_listener_jobs() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", br#"<body><script>
+        let log = document.readyState, held;
+        function record(e) {
+            if (e.target !== document || !e.isTrusted || e.cancelable || e.composed ||
+                e.bubbles !== (e.type === 'DOMContentLoaded') || this !== e.currentTarget) throw 1;
+            let name = e.type === 'readystatechange' ? document.readyState : e.type;
+            log += '|' + name + (this === window ? 'W' : 'D') + e.eventPhase;
+            held = e;
+            queueMicrotask(function() { log += 'j' + e.eventPhase; });
+        }
+        function bind(name) {
+            window.addEventListener(name, record, true);
+            window.addEventListener(name, record);
+            document.addEventListener(name, record, true);
+            document.addEventListener(name, record);
+        }
+        bind('readystatechange');
+        bind('DOMContentLoaded');
+        bind('load');
+    </script>"#, &mut Inline).unwrap();
+    verify(&page, "log === 'loading|interactiveW1j1|interactiveD2j2|interactiveD2j2' +
+        '|DOMContentLoadedW1j1|DOMContentLoadedD2j2|DOMContentLoadedD2j2|DOMContentLoadedW3j3' +
+        '|completeW1j1|completeD2j2|completeD2j2|loadW2j2|loadW2j2' &&
+        held.currentTarget === null && held.eventPhase === 0 && held.target === document");
+    assert_eq!(page.counters().unwrap().1, 12);
+}
+
+#[test]
+fn window_capture_can_cancel_propagation_and_jobs_change_the_snapshot() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", br#"<script>
+        let log = '';
+        function removed() { log += 'removed'; }
+        window.addEventListener('DOMContentLoaded', function(e) {
+            e.stopPropagation();
+            queueMicrotask(function() { removeEventListener('DOMContentLoaded', removed, true); });
+            queueMicrotask(function() { throw 1; });
+            throw 2;
+        }, true);
+        window.addEventListener('DOMContentLoaded', removed, true);
+        window.addEventListener('DOMContentLoaded', function() { log += 'next'; }, true);
+        document.addEventListener('DOMContentLoaded', function() { log += 'document'; });
+        window.addEventListener('DOMContentLoaded', function() { log += 'bubble'; });
+        window.addEventListener('load', function() { log += 'load'; });
+    </script>"#, &mut Inline).unwrap();
+    verify(&page, "log === 'nextload'");
+    assert_eq!(page.counters().unwrap().1, 5);
+}
+
+struct ParserResources { sheet: bool, fail: bool }
+
+impl Host for ParserResources {
+    type Bytes = &'static [u8];
+
+    fn load(&mut self, _: &str, name: &str, destination: web_page::Destination) -> Result<Resource<Self::Bytes>, Error> {
+        use web_page::{Destination, Source};
+        match (name, destination) {
+            ("sheet.css", Destination::Style) => {
+                self.sheet = true;
+                Ok(Resource { path: "/sheet.css".into(), source: Source::Bytes(b"body { margin:0 }") })
+            }
+            ("last.js", Destination::ClassicScript) => {
+                assert!(self.sheet);
+                if self.fail { return Err(Error::Unavailable(name.into())); }
+                Ok(Resource { path: "/last.js".into(), source: Source::Bytes(b"state += document.readyState;") })
+            }
+            _ => panic!("unexpected parser resource"),
+        }
+    }
+
+    fn submit_form(&mut self, _: &str, _: &str, _: &[u8]) -> Result<FormResponse, Error> {
+        panic!("unexpected submission")
+    }
+
+    fn publish(&mut self, _: &str, _: u32, _: &[u16]) -> Result<(), Error> {
+        panic!("unexpected message")
+    }
+
+    fn present(&mut self, _: Answer<'_>) -> Result<(), Error> {
+        panic!("unexpected answer")
+    }
+}
+
+#[test]
+fn blocking_resources_precede_dispatch_and_stops_abort_readiness() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = br#"<script>
+        let state = '';
+        window.addEventListener('DOMContentLoaded', function() { state += document.readyState; });
+        window.addEventListener('load', function() { state += document.readyState; });
+    </script><link rel="stylesheet" href="sheet.css"><script src="last.js"></script>"#;
+    let mut resources = ParserResources { sheet: false, fail: true };
+    assert_eq!(Page::load(&cx, "/", html, &mut resources).unwrap_err(), Error::Unavailable("last.js".into()));
+    let page = Page::load(&cx, "/", html, &mut ParserResources { sheet: false, fail: false }).unwrap();
+    verify(&page, "state === 'loadinginteractivecomplete'");
+    let stop = br#"<script>
+        addEventListener('DOMContentLoaded', function() { queueMicrotask(function() { new Event('stop'); }); });
+        addEventListener('load', function() { document.title = 'late'; });
+    </script>"#;
+    assert_eq!(Page::load(&cx, "/", stop, &mut Inline).unwrap_err(), Error::Unsupported("script event construction"));
+    assert_eq!(cx.take_stop(), None);
+}
+
+#[test]
+fn termination_during_window_callback_propagates_past_page_exceptions() {
+    struct CancelOnJob;
+
+    impl js_engine::Host for CancelOnJob {
+        fn job_queued(&self, cx: &Context) { cx.termination_flag().request(); }
+    }
+
+    let cx = Context::with_host(16 << 20, false, &CancelOnJob).unwrap();
+    let html = br#"<script>
+        window.addEventListener('DOMContentLoaded', function() {
+            try { queueMicrotask(function() {}); } catch (e) {}
+        }, true);
+        window.addEventListener('load', function() { new Event('late'); });
+    </script>"#;
+    assert_eq!(Page::load(&cx, "/", html, &mut Inline).unwrap_err(), Error::Interrupted);
+    assert_eq!(cx.take_stop(), None);
+    cx.run_jobs().unwrap();
+}
