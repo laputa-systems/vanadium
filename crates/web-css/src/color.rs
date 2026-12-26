@@ -1,3 +1,6 @@
+mod mix;
+
+pub(super) use mix::Mix;
 use web_dom::Error::Unsupported;
 use web_dom::Result;
 
@@ -18,7 +21,8 @@ pub(super) fn parse(text: &str) -> Result<Color> {
         return Ok(Color(channels));
     }
     if let Some((name, args)) = text.split_once('(') {
-        return function(name, args.strip_suffix(')').ok_or(error)?).ok_or(error);
+        let channels = function(name, args.strip_suffix(')').ok_or(error)?).ok_or(error)?;
+        return Ok(Color(channels.map(byte)));
     }
     let packed: u32 = match text {
         "transparent" => return Ok(Color::default()),
@@ -435,7 +439,7 @@ impl Predefined {
     }
 }
 
-fn function(name: &str, args: &str) -> Option<Color> {
+fn function(name: &str, args: &str) -> Option<[f64; 4]> {
     let legacy = args.contains(',');
     let (space, args) = match name {
         "rgb" | "rgba" => (Space::Rgb, args),
@@ -489,8 +493,8 @@ fn function(name: &str, args: &str) -> Option<Color> {
             component(x, 1.0)?, component(y, 1.0)?, component(z, 1.0)?,
         ])?,
     };
-    let [r, g, b] = rgb.map(byte);
-    Some(Color([r, g, b, byte(component(alpha, 1.0)?)]))
+    let [r, g, b] = rgb;
+    Some([r, g, b, component(alpha, 1.0)?.clamp(0., 1.)])
 }
 
 #[cfg(test)]

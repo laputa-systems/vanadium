@@ -23,12 +23,14 @@ pub(super) enum Ink {
     #[default]
     Current,
     Literal(Color),
+    Mix(color::Mix),
 }
 
 impl Ink {
     pub(super) fn parse(value: &str) -> Result<Self> {
         match value {
             "currentcolor" => Ok(Self::Current),
+            _ if value.starts_with("color-mix(") => color::Mix::parse(value).map(Self::Mix),
             _ => Ok(Self::Literal(color::parse(value)?)),
         }
     }
@@ -37,6 +39,7 @@ impl Ink {
         match self {
             Self::Current => current,
             Self::Literal(c) => c,
+            Self::Mix(mix) => mix.resolve(current),
         }
     }
 }
@@ -192,6 +195,45 @@ mod tests {
         let style = resolve("border:solid 1pt transparent", "border-width:calc(1px - 2px) thin", None)?;
         assert_eq!(style.border.map(|b| b.device_width(1)), [0., 1., 0., 1.]);
         assert_eq!(style.border[1].color, Color::default());
+        Ok(())
+    }
+
+    #[test]
+    fn mix_uses_inherited_color_for_foreground_then_local_color_for_background_and_edges() -> Result<()> {
+        // CSS Color WPT color-mix-currentcolor-nested-for-color-property.html.
+        let nested = "color-mix(in srgb, color-mix(in srgb, currentColor 50%, color(srgb 0 1 0)), white)";
+        let style = resolve(
+            &format!("color:{nested}!important; border:solid currentcolor"),
+            "color:red; background:currentcolor", Some(BLUE),
+        )?;
+        assert_eq!(style.color, Color([128,191,191,255]));
+        assert_eq!(style.background, style.color);
+        assert_eq!(style.border.map(|b| b.color), [style.color; 4]);
+
+        let style = resolve(
+            "background:padding-box COLOR-MIX(in srgb, CurrentColor, lime 50%);\
+             border:solid 2px color-mix(in srgb,currentColor,transparent)",
+            "border-bottom-color:color-mix(in srgb,red 25%,currentColor); color:blue", Some(RED),
+        )?;
+        assert_eq!(style.color, BLUE);
+        assert_eq!(style.background, Color([0,128,128,255]));
+        assert_eq!(style.border[0].color, Color([0,0,255,128]));
+        assert_eq!(style.border[2].color, Color([64,0,191,255]));
+        assert_eq!(style.border[2].width, 2.);
+        Ok(())
+    }
+
+    #[test]
+    fn mix_premultiplies_the_final_current_color_in_every_position() -> Result<()> {
+        let style = resolve(
+            "border-color:color-mix(in srgb,currentColor,blue) color-mix(in srgb,transparent,currentColor);\
+             background-color:color-mix(in srgb,currentColor 50%, currentColor 25%)",
+            "color:color-mix(in srgb,currentColor,transparent)", Some(RED),
+        )?;
+        assert_eq!(style.color, Color([255,0,0,128]));
+        assert_eq!(style.background, Color([255,0,0,96]));
+        assert_eq!(style.border[1].color, Color([255,0,0,64]));
+        assert_eq!(style.border[3].color, style.border[1].color);
         Ok(())
     }
 
