@@ -93,10 +93,12 @@ impl Scripts {
     pub(super) fn turn<T>(&self, run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         self.begin_turn();
         let result = run();
+        if matches!(result, Err(Error::Interrupted)) { return result; }
         match self.cookie_error() {
             Some(CookieError::Limit) => Err(Error::Limit),
-            Some(error) => Err(Error::Failed(error.message())),
-            None => result,
+            Some(CookieError::Internal) => Err(Error::CookieHost),
+            // Denial is an ordinary, catchable DOM exception.
+            Some(CookieError::Denied) | None => result,
         }
     }
 
