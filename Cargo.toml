@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "tools/climb"]
+members = ["crates/*", "tools/climb", "tools/shell-interrupt"]
 exclude = [".work"]
 
 [workspace.package]

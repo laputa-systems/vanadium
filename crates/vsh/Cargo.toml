@@ -11,3 +11,4 @@ workspace = true
 
 [dependencies]
 js-engine = { path = "../js-engine" }
+shell-interrupt = { path = "../../tools/shell-interrupt" }

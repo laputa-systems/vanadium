@@ -1,0 +1,13 @@
+[package]
+name = "shell-interrupt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Process signal handling shared by the two test shells"
+
+[lints]
+workspace = true
+
+[dependencies]
+signal-hook = { version = "0.4.6", default-features = false }
