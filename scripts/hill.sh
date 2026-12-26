@@ -86,6 +86,9 @@ land() {
 	"$grader" unit "$unit" --land || die "$unit is not accepted"
 	make -s check || die "the merged tree fails make check"
 	git add -A -- conformance crates
+	if [ -f Cargo.lock ]; then
+		git add -- Cargo.lock
+	fi
 	git commit -q -m "feat($unit): land unit"
 	merging=
 	echo "landed $unit"

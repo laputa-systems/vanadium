@@ -43,10 +43,18 @@ impl Project {
     }
 
     /// Cases of a unit that must pass now: not yet passing and not waiting for another unit.
-    fn owed(&self, name: &str) -> usize {
-        let closing = self.units.closing(&self.suite, name);
-        let due = self.cases(closing.into_iter().filter(|test| !self.units.waits(&test.path)));
-        due.iter().filter(|(test, mode)| !self.score.passing.contains(&CaseId::new(test, *mode))).count()
+    fn owed(&self) -> BTreeMap<&str, usize> {
+        let mut counts = BTreeMap::new();
+        for test in &self.suite.tests {
+            if self.units.waits(&test.path) {
+                continue;
+            }
+            if let Some(owner) = self.units.owner(&test.path) {
+                let unpaid = test.modes.iter().filter(|mode| !self.score.passing.contains(&CaseId::new(test, **mode)));
+                *counts.entry(owner).or_default() += unpaid.count();
+            }
+        }
+        counts
     }
 
     fn runner(&self, options: &Options) -> Runner {
@@ -83,8 +91,9 @@ pub fn next() -> Done {
     let claimed = project.claimed()?;
     let units = &project.units;
     let mut ready = Vec::new();
+    let counts = project.owed();
     for (name, unit) in &units.all {
-        let owed = project.owed(name);
+        let owed = counts.get(name.as_str()).copied().unwrap_or(0);
         let landed = units.landed.contains(name);
         let open = unit.needs.iter().all(|need| units.landed.contains(need));
         let free = !claimed.contains(name) && claimed.iter().all(|other| units.conflict(name, other).is_none());
@@ -232,10 +241,11 @@ pub fn status() -> Done {
     let claimed = project.claimed()?;
     println!("unit\ttier\tstate\topen cases");
     let mut tiers: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let counts = project.owed();
     for (name, unit) in &project.units.all {
         let landed = project.units.landed.contains(name);
         let state = if claimed.contains(name) { "claimed" } else if landed { "landed" } else { "open" };
-        println!("{name}\t{}\t{state}\t{}", unit.tier.name(), project.owed(name));
+        println!("{name}\t{}\t{state}\t{}", unit.tier.name(), counts.get(name.as_str()).copied().unwrap_or(0));
         let tier = tiers.entry(unit.tier.name()).or_default();
         tier.0 += usize::from(landed);
         tier.1 += 1;

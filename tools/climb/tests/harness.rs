@@ -244,8 +244,20 @@ fn an_engine_is_told_to_stress_its_collector() {
 }
 
 #[test]
+fn open_counts_follow_the_longest_selector_and_unresolved_waits() {
+    let project = Project::new("honest");
+    project.write("conformance/waiting.tsv", "test262/built-ins/Set\tmap\n");
+    holds(&project.climb(&["status"]).succeeds(), &["map\tworker\topen\t1", "rest\tworker\topen\t5"]);
+    project.write("conformance/landed.tsv", "map\n");
+    holds(&project.climb(&["next"]).succeeds(), &["map\tworker\t1\t1\tlanded", "rest\tworker\t0\t9"]);
+}
+
+#[test]
 fn a_unit_is_claimed_finished_and_landed() {
     let project = Project::new("honest");
+    project.write("Cargo.lock", "initial\n");
+    project.write("Makefile", "build:\n\t@if test -d crates/map; then echo merged >Cargo.lock; fi\ncheck:\n");
+    project.commit(".");
     let lane = ".work/wt/a";
     project.hill(&["claim", "rest", "a"]).fails_with("rest is not ready");
     project.hill(&["claim", "map", "a"]).succeeds();
@@ -260,8 +272,10 @@ fn a_unit_is_claimed_finished_and_landed() {
 
     let passing = fs::read_to_string(project.root.join("conformance/passing/test262.built-ins.Map.txt")).unwrap();
     assert_eq!(passing, "test262/built-ins/Map/good.js#sloppy\n");
+    assert_eq!(project.git(".", &["show", "HEAD:Cargo.lock"]), "merged\n");
     assert_eq!(project.git(".", &["status", "--porcelain"]), "");
     holds(&project.climb(&["next"]).succeeds(), &["rest\tworker\t0\t9"]);
+    holds(&project.climb(&["status"]).succeeds(), &["map\tworker\tlanded\t0"]);
     holds(&project.climb(&["ledger"]).succeeds(), &["ported\t1\t1"]);
     project.hill(&["claim", "rest", "a"]).succeeds();
 
