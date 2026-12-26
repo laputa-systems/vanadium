@@ -11,6 +11,7 @@
 //! ```
 
 mod ink;
+mod scrollbar;
 
 use std::cell::{Cell, LazyCell};
 use web_css::{Border, Color};
@@ -52,12 +53,23 @@ fn over(Color([r, g, b, a]): Color, dst: [u8; 3]) -> [u8; 3] {
     [blend(r, dst[0]), blend(g, dst[1]), blend(b, dst[2])]
 }
 
+/// Integer CSS pixel offset from the document origin at scale one.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Offset {
+    /// Horizontal scroll distance to the right.
+    pub x: u32,
+    /// Vertical scroll distance downwards.
+    pub y: u32,
+}
+
 struct Raster<'a> {
     pixels: &'a [Cell<[u8; 3]>],
     width: usize,
     height: usize,
     scale: u32,
     budget: usize,
+    offset: Offset,
+    poll: &'a mut dyn FnMut() -> Result<()>,
 }
 
 impl Raster<'_> {
@@ -70,9 +82,12 @@ impl Raster<'_> {
             let Color([r, g, b, a]) = glyph.color;
             if a == 0 { continue; }
             let quarters = (glyph.x * 4. + 0.5).floor() as i64;
-            let mask = masks.mask(glyph.id, quarters.rem_euclid(4) as u8)?;
-            let x = quarters.div_euclid(4) + i64::from(mask.left);
-            let y = (glyph.y + 0.5).floor() as i64 + i64::from(mask.top);
+            (self.poll)()?;
+            let mask = masks.mask(glyph.id, quarters.rem_euclid(4) as u8);
+            (self.poll)()?;
+            let mask = mask?;
+            let x = quarters.div_euclid(4) + i64::from(mask.left) - i64::from(self.offset.x);
+            let y = (glyph.y + 0.5).floor() as i64 + i64::from(mask.top) - i64::from(self.offset.y);
             let width = usize::from(mask.width);
             let len = width * usize::from(mask.height);
             if len != mask.coverage.len() { return Err(Limit); }
@@ -81,6 +96,7 @@ impl Raster<'_> {
             // Select a table once per glyph, only if a partial pixel is visible.
             let curve = LazyCell::new(|| curves.for_color(glyph.color));
             for (row, bytes) in mask.coverage.chunks_exact(width).enumerate() {
+                if row % 64 == 0 { (self.poll)()?; }
                 let dy = (y + row as i64) as usize;
                 if dy >= self.height { continue; }
                 for (col, &coverage) in bytes.iter().enumerate() {
@@ -105,6 +121,7 @@ impl Raster<'_> {
         if x >= right || y >= bottom { return Ok(()); }
         self.budget = self.budget.checked_sub((right - x) * (bottom - y)).ok_or(Limit)?;
         for row in y..bottom {
+            if (row - y) % 64 == 0 { (self.poll)()?; }
             let start = row * self.width;
             for pixel in &self.pixels[start + x..start + right] {
                 pixel.set(over(color, pixel.get()));
@@ -124,7 +141,7 @@ impl Raster<'_> {
                 return Err(Unsupported("multicolor border join"));
             }
         }
-        let (x, y) = (rect.x, rect.y);
+        let (x, y) = (rect.x - f64::from(self.offset.x), rect.y - f64::from(self.offset.y));
         let (end, base) = (x + rect.width, y + rect.height);
         let [top, right, bottom, left] = insets;
         self.fill(background, [x + left, y + top, end - right, base - bottom])?;
@@ -143,7 +160,7 @@ impl Raster<'_> {
 /// Returns a limit for zero or oversized canvases and excessive overdraw.
 /// Rejects text, multicolor joins and scales that would change border layout.
 pub fn paint(layout: &Layout, width: u32, height: u32, scale: u32) -> Result<Buf<u8>> {
-    render(layout, width, height, scale, None)
+    render(layout, width, height, View::Fixed(scale), None, &mut || Ok(()))
 }
 
 /// Paint in-flow block backgrounds and borders, then their text foregrounds.
@@ -162,30 +179,99 @@ pub fn paint(layout: &Layout, width: u32, height: u32, scale: u32) -> Result<Buf
 pub fn paint_with_masks(
     layout: &Layout, width: u32, height: u32, scale: u32, masks: &mut dyn Masks,
 ) -> Result<Buf<u8>> {
-    render(layout, width, height, scale, Some(masks))
+    render(layout, width, height, View::Fixed(scale), Some(masks), &mut || Ok(()))
 }
 
-fn render(
-    layout: &Layout, width: u32, height: u32, scale: u32, masks: Option<&mut dyn Masks>,
+/// Paint one scale-one viewport of a [scrollable layout](web_layout::scroll_layout).
+/// Keep the outer viewport dimensions used for layout. Supply masks from
+/// the same font for text. Neither callbacks nor masks may run page code.
+///
+/// ```
+/// # fn draw(layout: &web_layout::Layout, masks: &mut dyn web_paint::Masks) -> web_dom::Result<()> {
+/// let size = layout.extent();
+/// let end = web_paint::Offset { x: 0, y: size.content_height - size.client_height };
+/// let bytes = web_paint::paint_scrolled(layout, 800, 600, end, Some(masks), || Ok(()))?;
+/// assert_eq!(bytes.as_slice().len(), 800 * 600 * 4);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// Rejects offsets outside the scroll range, inconsistent client dimensions,
+/// excessive canvas size or overdraw, unsupported borders and missing or
+/// malformed glyph masks. Propagates cancellation from `poll`.
+pub fn paint_scrolled(
+    layout: &Layout, width: u32, height: u32, offset: Offset,
+    masks: Option<&mut dyn Masks>, mut poll: impl FnMut() -> Result<()>,
 ) -> Result<Buf<u8>> {
+    render(layout, width, height, View::Scrolled(offset), masks, &mut poll)
+}
+
+enum View { Fixed(u32), Scrolled(Offset) }
+
+fn render(
+    layout: &Layout, width: u32, height: u32, view: View, masks: Option<&mut dyn Masks>,
+    poll: &mut dyn FnMut() -> Result<()>,
+) -> Result<Buf<u8>> {
+    poll()?;
+    let size = layout.extent();
+    let (scale, offset) = match view {
+        View::Fixed(scale) => {
+            if size.client_width != width || size.client_height != height {
+                return Err(Unsupported("viewport scrollbars"));
+            }
+            (scale, Offset::default())
+        }
+        View::Scrolled(offset) => {
+            let valid = |outer: u32, client, content: u32, position| {
+                (client == outer || client == outer.saturating_sub(web_layout::SCROLLBAR_WIDTH))
+                    && content.checked_sub(client).is_some_and(|max| position <= max)
+            };
+            if !valid(width, size.client_width, size.content_width, offset.x)
+                || !valid(height, size.client_height, size.content_height, offset.y) {
+                return Err(Limit);
+            }
+            (1, offset)
+        }
+    };
     let width = width.checked_mul(scale).ok_or(Limit)? as usize;
     let height = height.checked_mul(scale).ok_or(Limit)? as usize;
     let count = width.checked_mul(height).ok_or(Limit)?;
     if count == 0 || count > 2 << 20 { return Err(Limit); }
+    let client_width = (size.client_width * scale) as usize;
+    let client_height = (size.client_height * scale) as usize;
+    // Rasterize only the client area. Scrollbars never receive content ink.
     let mut pixels = Buf::new();
     let canvas = over(layout.canvas(), [255; 3]);
-    for _ in 0..count { pixels.push(Cell::new(canvas)); }
-    let mut raster = Raster { pixels: pixels.as_slice(), width, height, scale, budget: 32 << 20 };
+    for i in 0..client_width * client_height {
+        if i % 65536 == 0 { poll()?; }
+        pixels.push(Cell::new(canvas));
+    }
+    let mut raster = Raster {
+        pixels: pixels.as_slice(), width: client_width, height: client_height,
+        scale, budget: 32 << 20, offset, poll,
+    };
     let backgrounds = layout.backgrounds().zip(layout.background_insets());
     for (((rect, color), &insets), borders) in backgrounds.zip(layout.borders()) {
+        (raster.poll)()?;
         raster.draw(rect, color, insets, borders)?;
     }
     raster.text(layout.glyphs(), masks)?;
+    let bars = scrollbar::Bars::new(size, offset, width);
     let mut output = Buf::new();
-    for pixel in pixels.as_slice() {
-        for channel in pixel.get() { output.push(channel); }
-        output.push(255);
+    for y in 0..height {
+        for x in 0..width {
+            if (y * width + x) % 65536 == 0 { poll()?; }
+            let rgb = if x < client_width && y < client_height {
+                pixels.as_slice()[y * client_width + x].get()
+            } else {
+                [bars.shade(width, height, x, y); 3]
+            };
+            for channel in rgb { output.push(channel); }
+            output.push(255);
+        }
     }
+    poll()?;
     Ok(output)
 }
 
@@ -209,7 +295,8 @@ mod tests {
     #[test]
     fn clipped_masks_blend_coverage_and_foreground_opacity_in_order() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 4];
-        let mut raster = Raster { pixels: &pixels, width: 2, height: 2, scale: 1, budget: 28 };
+        let mut raster = Raster { pixels: &pixels, width: 2, height: 2, scale: 1, budget: 28,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         raster.draw(&square(0., 0., 2.), BLUE, [0.; 4], &[Border::default(); 4])?;
         let mut face = Face(Mask {
             left: 0, top: -2, width: 4, height: 3,
@@ -232,7 +319,8 @@ mod tests {
     #[test]
     fn text_requires_scale_one_and_a_complete_mask() {
         let pixels = [Cell::new([255; 3])];
-        let mut raster = Raster { pixels: &pixels, width: 1, height: 1, scale: 1, budget: 8 };
+        let mut raster = Raster { pixels: &pixels, width: 1, height: 1, scale: 1, budget: 8,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         let glyphs = [PositionedGlyph { id: 9, x: 0.75, y: 0., color: BLACK }];
         let mut face = Face(Mask { left: 0, top: 0, width: 2, height: 1, coverage: &[255] });
         assert_eq!(raster.text(&glyphs, None), Err(Unsupported("glyph masks")));
@@ -249,7 +337,8 @@ mod tests {
     #[test]
     fn padding_clip_keeps_the_fill_out_from_under_translucent_borders() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 16];
-        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 16 };
+        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 16,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         let edge = Border { width: 1., color: Color([255, 0, 0, 128]) };
         raster.draw(&square(0., 0., 4.), BLUE, [1.; 4], &[edge; 4])?;
         for (i, pixel) in pixels.iter().enumerate() {
@@ -263,7 +352,8 @@ mod tests {
     #[test]
     fn fractional_clip_edges_snap_after_scaling_and_before_viewport_clipping() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 64];
-        let mut raster = Raster { pixels: &pixels, width: 8, height: 8, scale: 2, budget: 25 };
+        let mut raster = Raster { pixels: &pixels, width: 8, height: 8, scale: 2, budget: 25,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         let rect = square(-0.75, 0.25, 4.);
         let borders = [Border::default(); 4];
         raster.draw(&rect, RED, [0., 2., 0., 2.], &borders)?;
@@ -279,7 +369,8 @@ mod tests {
     #[test]
     fn translucent_corners_blend_once_over_the_background_before_children() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 16];
-        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 29 };
+        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 29,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         let edge = Border { width: 1., color: Color([255, 0, 0, 128]) };
         raster.draw(&square(0., 0., 4.), BLUE, [0.; 4], &[edge; 4])?;
         for (i, pixel) in pixels.iter().enumerate() {
@@ -296,7 +387,8 @@ mod tests {
     #[test]
     fn scaled_clipping_preserves_the_unclipped_inner_edges() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 36];
-        let mut raster = Raster { pixels: &pixels, width: 6, height: 6, scale: 2, budget: 56 };
+        let mut raster = Raster { pixels: &pixels, width: 6, height: 6, scale: 2, budget: 56,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         let edge = Border { width: 1., color: RED };
         raster.draw(&square(-1., -1., 4.), BLUE, [0.; 4], &[edge; 4])?;
         for (i, pixel) in pixels.iter().enumerate() {
@@ -310,7 +402,8 @@ mod tests {
     #[test]
     fn only_adjacent_edges_need_matching_colors() -> Result<()> {
         let pixels = [const { Cell::new([255; 3]) }; 16];
-        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 8 };
+        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 1, budget: 8,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         let top = Border { width: 1., color: RED };
         let bottom = Border { width: 1., color: BLUE };
         let none = Border::default();
@@ -327,7 +420,8 @@ mod tests {
     #[test]
     fn reject_a_scale_that_changes_the_already_laid_out_width() {
         let pixels = [const { Cell::new([255; 3]) }; 16];
-        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 2, budget: 32 };
+        let mut raster = Raster { pixels: &pixels, width: 4, height: 4, scale: 2, budget: 32,
+            offset: Offset::default(), poll: &mut || Ok(()) };
         let edge = Border { width: 0.5, color: RED };
         assert_eq!(raster.draw(&square(0., 0., 2.), BLUE, [0.; 4], &[edge; 4]), Err(Unsupported("scale-dependent border layout")));
         assert!(pixels.iter().all(|p| p.get() == [255; 3]));

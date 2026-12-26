@@ -4,6 +4,7 @@ use js_engine::{Context, Stop, TerminationFlag};
 use web_css::Styles;
 use web_dom::{Error, Result};
 use web_layout::{Extent, Font, Glyph, Layout, Metrics};
+use web_paint::{Mask, Masks, Offset};
 
 fn measure(cx: &Context, html: &str, width: u32, height: u32) -> Result<Layout> {
     let tree = web_html::parse(cx, html.as_bytes())?;
@@ -185,5 +186,161 @@ fn feedback_passes_share_the_fragment_budget() -> Result<()> {
     assert!(fits.fragments().len() > 32 << 10);
     let reflow = web_layout::scroll_layout(&tree, &mut styles, 100, 100, Some(&mut face), || Ok(()));
     assert_eq!(reflow.unwrap_err(), Error::Limit);
+    Ok(())
+}
+
+fn pixel(frame: &[u8], width: usize, x: usize, y: usize) -> [u8; 4] {
+    let i = 4 * (y * width + x);
+    frame[i..i + 4].try_into().unwrap()
+}
+
+const TRACK: [u8; 4] = [252,252,252,255];
+const INK: [u8; 4] = [139,139,139,255];
+
+#[test]
+fn hydrogen_scrollbar_travel_and_end_caps_match_at_both_ends_and_midway() -> Result<()> {
+    let cx = Context::new(16 << 20, false).unwrap();
+    // Measured first and last thumb pixels, inclusive, on each rail.
+    for (width, height, vertical, horizontal) in [
+        (10, 930, Some([(18,381),(118,481),(218,581)]), None),
+        (1111, 25, None, Some([(18,567),(124,673),(232,781)])),
+        (1000, 2000, Some([(18,178),(211,371),(406,566)]), Some([(18,605),(98,685),(179,766)])),
+        (40, 900000, Some([(18,34),(291,307),(565,581)]), None),
+    ] {
+        let html = format!("<body style='margin:0'><div style='background:red;width:{width}px;height:{height}px'></div>");
+        let layout = measure(&cx, &html, 800, 600)?;
+        let [w, h, content_w, content_h] = dimensions(&layout);
+        let original = layout.boxes()[2];
+        for step in [0, 1, 2, 0] {
+            let offset = Offset { x: (content_w - w) * step / 2, y: (content_h - h) * step / 2 };
+            let bytes = web_paint::paint_scrolled(&layout, 800, 600, offset, None, || Ok(()))?;
+            let frame = bytes.as_slice();
+            assert_eq!(frame.len(), 800 * 600 * 4);
+            if let Some(ranges) = vertical {
+                let (first, last) = ranges[step as usize];
+                assert_eq!(pixel(frame, 800, 792, 6), INK);
+                assert_eq!(pixel(frame, 800, 792, h as usize - 8), INK);
+                for y in 18..h as usize - 18 {
+                    let p = pixel(frame, 800, 792, y);
+                    assert_eq!(p != TRACK, (first..=last).contains(&y), "vertical {y}");
+                }
+                assert_eq!(pixel(frame, 800, 792, first), [142,142,142,255]);
+                assert_eq!(pixel(frame, 800, 788, last - 1), [249,249,249,255]);
+            }
+            if let Some(ranges) = horizontal {
+                let (first, last) = ranges[step as usize];
+                assert_eq!(pixel(frame, 800, 5, 592), INK);
+                assert_eq!(pixel(frame, 800, w as usize - 7, 592), INK);
+                for x in 18..w as usize - 18 {
+                    let p = pixel(frame, 800, x, 592);
+                    assert_eq!(p != TRACK, (first..=last).contains(&x), "horizontal {x}");
+                }
+                assert_eq!(pixel(frame, 800, first, 592), [142,142,142,255]);
+                assert_eq!(pixel(frame, 800, last, 592), [145,145,145,255]);
+            }
+            assert_eq!(pixel(frame, 800, 799, 599), TRACK);
+            assert_eq!(layout.boxes()[2], original);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn clips_content_and_translates_borders_and_background_insets_together() -> Result<()> {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let layout = measure(&cx, "<body style='margin:0;background:green'>\
+        <div style='background:red;background-clip:content-box;padding:3px;border:2px solid blue;\
+        width:120px;height:100px'></div>", 100, 80)?;
+    assert_eq!(dimensions(&layout), [85,65,130,110]);
+    for distance in [0, 23, 45, 0] {
+        let offset = Offset { x: distance, y: distance };
+        let frame = web_paint::paint_scrolled(&layout, 100, 80, offset, None, || Ok(()))?;
+        for y in 0..65 {
+            for x in 0..85 {
+                let dx = x + distance as usize;
+                let dy = y + distance as usize;
+                let edge = dx.min(129 - dx).min(dy).min(109 - dy);
+                let color = match edge {
+                    0..=1 => [0,0,255,255],
+                    2..=4 => [0,128,0,255],
+                    _ => [255,0,0,255],
+                };
+                assert_eq!(pixel(frame.as_slice(), 100, x, y), color, "{x}, {y}");
+            }
+        }
+        assert_eq!(pixel(frame.as_slice(), 100, 85, 10), TRACK);
+        assert_eq!(pixel(frame.as_slice(), 100, 10, 65), TRACK);
+    }
+    for (w, h, x, y) in [(100,80,46,0), (100,80,0,46), (101,80,0,0), (100,79,0,0)] {
+        let result = web_paint::paint_scrolled(&layout, w, h, Offset { x, y }, None, || Ok(()));
+        assert_eq!(result.unwrap_err(), Error::Limit);
+    }
+    assert!(matches!(web_paint::paint(&layout, 100, 80, 1), Err(Error::Unsupported(_))));
+    Ok(())
+}
+
+impl Masks for Face {
+    fn mask(&mut self, id: u32, quarter_x: u8) -> Result<Mask<'_>> {
+        assert_eq!((id, quarter_x), (1, 1));
+        if let Some(flag) = &self.stop { flag.request(); }
+        Ok(Mask { left: -1, top: -2, width: 4, height: 3, coverage: &[255; 12] })
+    }
+}
+
+#[test]
+fn glyph_offsets_preserve_the_quarter_pixel_origin_and_cancellation() -> Result<()> {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div style='width:180px;height:180px;padding:60px 0 0 85px'>a</div>";
+    let tree = web_html::parse(&cx, html)?;
+    let mut face = Face { stop: None, calls: 0 };
+    let layout = web_layout::scroll_layout(&tree, &mut Styles::default(), 100, 80, Some(&mut face), || Ok(()))?;
+    let origin = layout.glyphs()[0];
+    assert_eq!((origin.x, origin.y), (85.25, 68.));
+    for (x,y) in [(0,2),(85,67),(30,31),(0,2)] {
+        let frame = web_paint::paint_scrolled(&layout, 100, 80, Offset { x, y }, Some(&mut face), || Ok(()))?;
+        for row in 0..65 {
+            for col in 0..85 {
+                let ink = (84..88).contains(&(col + x)) && (66..69).contains(&(row + y));
+                let color = if ink { [0,0,0,255] } else { [255; 4] };
+                assert_eq!(pixel(frame.as_slice(), 100, col as usize, row as usize), color);
+            }
+        }
+        assert_eq!(pixel(frame.as_slice(), 100, 85, 64), TRACK);
+        assert_eq!(pixel(frame.as_slice(), 100, 84, 65), TRACK);
+        assert_eq!(layout.glyphs(), [origin]);
+    }
+    face.stop = Some(cx.termination_flag());
+    let cancelled = web_paint::paint_scrolled(&layout, 100, 80, Offset::default(), Some(&mut face),
+        || cx.poll().map_err(|_| Error::Limit));
+    assert_eq!(cancelled.unwrap_err(), Error::Limit);
+    assert_eq!(cx.take_stop(), Some(Stop::Terminated));
+    Ok(())
+}
+
+#[test]
+fn compressed_tracks_clip_at_the_viewport_and_keep_the_corner_clear() -> Result<()> {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = "<body style='margin:0'><div style='background:red;width:1000px;height:1000px'></div>";
+    for (w,h) in [(1,1),(10,10),(10,80),(80,14),(20,20),(40,40),(57,57),(70,70)] {
+        let layout = measure(&cx, html, w, h)?;
+        let [cw,ch,_,_] = dimensions(&layout);
+        for offset in [Offset::default(), Offset { x: 1000 - cw, y: 1000 - ch }] {
+            let bytes = web_paint::paint_scrolled(&layout, w, h, offset, None, || Ok(()))?;
+            let frame = bytes.as_slice();
+            assert_eq!(frame.len(), (w * h * 4) as usize);
+            for y in 0..h {
+                for x in 0..w {
+                    let p = pixel(frame, w as usize, x as usize, y as usize);
+                    if x < cw && y < ch { assert_eq!(p, [255,0,0,255]); }
+                    else if x >= cw && y >= ch { assert_eq!(p, TRACK); }
+                    else { assert_eq!(p, [p[0], p[0], p[0], 255]); }
+                }
+            }
+            if w == 20 {
+                assert_eq!(pixel(frame, 20, 12, 2), INK);
+                assert_eq!(pixel(frame, 20, 2, 12), INK);
+            }
+        }
+    }
     Ok(())
 }
