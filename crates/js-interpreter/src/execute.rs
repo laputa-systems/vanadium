@@ -24,7 +24,7 @@ mod loops;
 #[path = "operators/execute.rs"]
 mod operators;
 use super::{Bytecode, Instruction::*};
-use js_runtime::{Context, Descriptor, Function, Gc, JsResult, Key, Lease, Limit, Object, Value, cell};
+use js_runtime::{Attributes, Context, Descriptor, Function, Gc, JsResult, Key, Lease, Limit, Object, Value, cell};
 
 cell! { struct Environment {
     parent: Option<Gc<Environment>>, bindings: Value, receiver: Value, variables: Value, named: bool
@@ -124,7 +124,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             cx.poll()?;
             let key = cx.to_property_key(constant(i)?)?;
             if cx.own_property(variables, key)?.is_none() && cx.is_extensible(variables)? {
-                cx.define_property(variables, key, Descriptor::data(Value::undefined(), true, true, false))?;
+                cx.define_property(variables, key, Descriptor::data(Value::undefined(), Attributes::VARIABLE))?;
             }
         }
     }
@@ -261,7 +261,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 if existing.is_none() {
                     if !cx.is_extensible(target)? { return Err(cx.type_error("Cannot declare global variable")); }
                     let value = if matches!(instruction, Variable(_)) { Value::undefined() } else { acc };
-                    cx.define_property(target, key, Descriptor::data(value, true, true, !global))?;
+                    cx.define_property(target, key, Descriptor::data(value, if global { Attributes::VARIABLE } else { Attributes::ORDINARY }))?;
                 } else if matches!(instruction, Declare(_)) { cx.set(target, key, acc)?; }
             }
             Lexical(i) => {
@@ -273,10 +273,10 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             Initialize(i, writable) => {
                 let bindings = env.borrow().ok_or(Limit)?.bindings.get();
                 let key = cx.to_property_key(constant(i)?)?;
-                cx.define_property(bindings, key, Descriptor::data(acc, writable, false, false))?;
+                cx.define_property(bindings, key, Descriptor::data(acc, Attributes { writable, ..Attributes::CONSTANT }))?;
             }
             InferName(i) => {
-                cx.define_property(acc, cx.key("name")?, Descriptor::data(constant(i)?, false, false, true))?;
+                cx.define_property(acc, cx.key("name")?, Descriptor::data(constant(i)?, Attributes::TAG))?;
             }
             Throw => return Err(cx.throw(acc)),
             Binary(op, i) => acc = operators::binary(cx, op, registers.get(base + i), acc)?,

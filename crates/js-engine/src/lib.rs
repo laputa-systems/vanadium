@@ -14,9 +14,9 @@ pub fn initialize(cx: &Context) -> JsResult<()> {
     builtins::initialize(cx)?;
     cx.set_hooks(Hooks { call: js_interpreter::invoke, construct: js_interpreter::invoke, ..Hooks::default() });
     for (name, value) in [("undefined", Value::undefined()), ("NaN", Value::number(f64::NAN)), ("Infinity", Value::number(f64::INFINITY))] {
-        cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, false, false, false))?;
+        cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, Attributes::CONSTANT))?;
     }
-    cx.define_property(cx.global(), cx.key("globalThis")?, Descriptor::data(cx.global_this(), true, false, true))?;
+    cx.define_property(cx.global(), cx.key("globalThis")?, Descriptor::data(cx.global_this(), Attributes::METHOD))?;
     cx.install(cx.global(), &[method("print", 1, print)])
 }
 

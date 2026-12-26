@@ -3,7 +3,7 @@
 
 mod storage;
 mod feedback;
-use crate::{Array, Context, Gc, Intrinsic, JsResult, JsString, Key, Lease, Limit, List, Object, PrimitiveWrapper, Shared, Value};
+use crate::{Attributes, Array, Context, Gc, Intrinsic, JsResult, JsString, Key, Lease, Limit, List, Object, PrimitiveWrapper, Shared, Value};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Descriptor {
@@ -73,7 +73,7 @@ impl Context {
         let base = self.object_base(self.intrinsic_or_object(Intrinsic::ArrayPrototype), None)?;
         let array = self.heap.try_alloc(Array::new(base))?;
         self.write(&array.borrow().ok_or(Limit)?.base, self.key("length")?,
-            Descriptor::data(Value::number(0.), true, false, false))?;
+            Descriptor::data(Value::number(0.), Attributes::WRITABLE))?;
         Ok(array.into())
     }
 
@@ -121,10 +121,10 @@ impl Context {
         let Some(string) = value.downcast::<JsString>().and_then(Gc::borrow) else { return Ok(None); };
         if let Some(index) = key.as_index() {
             if let Some(unit) = self.with_str(value, |s| s.get(index as usize).copied())? {
-                return Ok(Some(Descriptor::data(self.utf16(&[unit])?, false, true, false)));
+                return Ok(Some(Descriptor::data(self.utf16(&[unit])?, Attributes::ENUMERABLE)));
             }
         } else if key == self.key("length")? {
-            return Ok(Some(Descriptor::data(Value::number(string.length.get() as f64), false, false, false)));
+            return Ok(Some(Descriptor::data(Value::number(string.length.get() as f64), Attributes::CONSTANT)));
         }
         Ok(None)
     }
@@ -207,12 +207,12 @@ impl Context {
         let desc = if let Some(old) = self.own_property(receiver, key)? {
             if old.writable != Some(true) { return Ok(false); }
             Descriptor { value: Some(new), ..Descriptor::default() }
-        } else { Descriptor::data(new, true, true, true) };
+        } else { Descriptor::data(new, Attributes::ORDINARY) };
         self.define_property(receiver, key, desc)
     }
 
     pub fn define(&self, value: Value, key: Key, new: Value) -> JsResult<()> {
-        if !self.define_property(value, key, Descriptor::data(new, true, true, true))? {
+        if !self.define_property(value, key, Descriptor::data(new, Attributes::ORDINARY))? {
             return Err(self.type_error("Cannot redefine property"));
         }
         Ok(())

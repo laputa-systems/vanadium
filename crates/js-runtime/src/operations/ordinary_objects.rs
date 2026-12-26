@@ -1,9 +1,10 @@
 //! Partial port of V8 src/objects/js-objects.cc: ordinary descriptors, prototype traversal and primitive conversion.
 
-use crate::{Context, Descriptor, JsResult, Value};
+use crate::{Attributes, Context, Descriptor, JsResult, Value};
 
 impl Descriptor {
-    pub fn data(value: Value, writable: bool, enumerable: bool, configurable: bool) -> Self {
+    pub fn data(value: Value, attributes: Attributes) -> Self {
+        let Attributes { writable, enumerable, configurable } = attributes;
         Self { value: Some(value), writable: Some(writable), enumerable: Some(enumerable),
             configurable: Some(configurable), ..Self::default() }
     }

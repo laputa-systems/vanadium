@@ -11,7 +11,7 @@ pub(super) fn closure(cx: &Context, compiled: Value, environment: Gc<Environment
     let function = cx.script_function(body.source.get(), code.start, code.end, data.into())?;
     if code.named_expression {
         let bindings = cx.object_with_prototype(Value::null())?;
-        cx.define_property(bindings, cx.key(&code.name)?, Descriptor::data(function, false, false, false))?;
+        cx.define_property(bindings, cx.key(&code.name)?, Descriptor::data(function, Attributes::CONSTANT))?;
         let outer = environment.borrow().ok_or(Limit)?;
         let named = Environment::new(Some(environment), bindings, outer.receiver.get(), outer.variables.get(), true);
         data.borrow().ok_or(Limit)?.environment.set(cx.heap().try_alloc(named)?);
@@ -21,8 +21,8 @@ pub(super) fn closure(cx: &Context, compiled: Value, environment: Gc<Environment
     cx.name_function(function, &code.name, body.parameters.get().len() as u32)?;
     if constructible {
         let prototype = cx.object()?;
-        cx.define_property(prototype, cx.key("constructor")?, Descriptor::data(function, true, false, true))?;
-        cx.define_property(function, cx.key("prototype")?, Descriptor::data(prototype, true, false, false))?;
+        cx.define_property(prototype, cx.key("constructor")?, Descriptor::data(function, Attributes::METHOD))?;
+        cx.define_property(function, cx.key("prototype")?, Descriptor::data(prototype, Attributes::WRITABLE))?;
     }
     Ok(function)
 }
@@ -52,13 +52,13 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
     }
     if code.arguments && !code.arrow && !cx.has(bindings, cx.key("arguments")?)? {
         let arguments = cx.object()?;
-        cx.define_property(arguments, cx.key("length")?, Descriptor::data(Value::number(args.len() as f64), true, false, true))?;
+        cx.define_property(arguments, cx.key("length")?, Descriptor::data(Value::number(args.len() as f64), Attributes::METHOD))?;
         for i in 0..args.len() {
             cx.poll()?;
             cx.define(arguments, Key::index(i as u32).ok_or(Limit)?, args.get(i).ok_or(Limit)?)?;
         }
         if !code.strict {
-            cx.define_property(arguments, cx.key("callee")?, Descriptor::data(callee, true, false, true))?;
+            cx.define_property(arguments, cx.key("callee")?, Descriptor::data(callee, Attributes::METHOD))?;
         }
         cx.define(bindings, cx.key("arguments")?, arguments)?;
     }

@@ -64,12 +64,12 @@ fn bind(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     if cx.own_property(target, key)?.is_some() && let Some(n) = cx.get(target, key)?.as_number() {
         length = (js_numbers::to_integer_or_infinity(n) - args.count().saturating_sub(1) as f64).max(0.);
     }
-    cx.define_property(result, key, Descriptor::data(Value::number(length), false, false, true))?;
+    cx.define_property(result, key, Descriptor::data(Value::number(length), Attributes::TAG))?;
     let key = cx.key("name")?;
     let name = cx.get(target, key)?;
     let mut label = cx.string("bound ")?;
     if name.downcast::<JsString>().is_some() { label = cx.concat(label, name)?; }
-    cx.define_property(result, key, Descriptor::data(label, false, false, true))?;
+    cx.define_property(result, key, Descriptor::data(label, Attributes::TAG))?;
     Ok(result)
 }
 

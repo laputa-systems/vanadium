@@ -2,7 +2,7 @@
 //! Partial port of V8 src/execution/execution.cc: native and interpreted function dispatch.
 //! Partial port of V8 src/execution/microtask-queue.cc: explicit job checkpoints.
 
-use crate::{Context, Function, FunctionDetails, Gc, Intrinsic, JsResult, Limit, List, Registers, Shared, Slots, Value};
+use crate::{Context, Function, FunctionDetails, Gc, Intrinsic, JsResult, List, Registers, Shared, Slots, Value};
 
 pub type Builtin = fn(&Context, Args<'_>) -> JsResult<Value>;
 pub type Console = fn(&Context, &[u16]);
@@ -118,11 +118,11 @@ impl Context {
         let result = self.in_realm(f.realm.get(), || {
             for i in 0..count {
                 self.poll()?;
-                registers.set(start + 3 + i, get(i).ok_or(Limit)?);
+                registers.set(start + 3 + i, get(i).expect("argument count comes from the unchanged source list"));
             }
             let entry = if let Some(native) = f.native.get() { *native.get() }
                 else if constructing { self.hooks.get().construct } else { self.hooks.get().call };
-            let captures = f.details.get().borrow().ok_or(Limit)?.captures.get();
+            let captures = f.details.get().borrow().expect("the function lease traces its details").captures.get();
             entry(self, Args { registers, start, count, captures })
         });
         registers.truncate(start);

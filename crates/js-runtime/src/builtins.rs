@@ -1,6 +1,6 @@
 //! Declarative intrinsic installation. Aliases share the original function.
 
-use crate::{Builtin, Context, Descriptor, Function, Gc, Intrinsic, JsResult, Key, Limit, Symbol, Value};
+use crate::{Builtin, Context, Descriptor, Function, Gc, Intrinsic, JsResult, Key, Symbol, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attributes {
@@ -10,6 +10,10 @@ pub struct Attributes {
 }
 
 impl Attributes {
+    pub const ORDINARY: Self = Self { writable: true, enumerable: true, configurable: true };
+    pub const VARIABLE: Self = Self { writable: true, enumerable: true, configurable: false };
+    pub const WRITABLE: Self = Self { writable: true, enumerable: false, configurable: false };
+    pub const ENUMERABLE: Self = Self { writable: false, enumerable: true, configurable: false };
     pub const METHOD: Self = Self { writable: true, enumerable: false, configurable: true };
     pub const CONSTANT: Self = Self { writable: false, enumerable: false, configurable: false };
     pub const TAG: Self = Self { writable: false, enumerable: false, configurable: true };
@@ -96,7 +100,7 @@ crate::cell! { pub(crate) struct Deferred {
 impl Context {
     pub fn defer(&self, target: Value, entries: &'static [Entry]) -> JsResult<()> {
         if entries.is_empty() { return Ok(()); }
-        let object = target.downcast::<crate::Object>().and_then(Gc::borrow).ok_or(Limit)?;
+        let object = target.downcast::<crate::Object>().and_then(Gc::borrow).ok_or_else(|| self.type_error("Object expected"))?;
         if object.table.get().is_some() { self.materialize(target)?; }
         object.table.set(Some(self.heap().try_alloc(Deferred::new(self.realm(), crate::Shared::new(entries)))?));
         Ok(())
@@ -104,13 +108,14 @@ impl Context {
 
     pub(crate) fn materialize(&self, target: Value) -> JsResult<()> {
         let Some(object) = target.downcast::<crate::Object>().and_then(Gc::borrow) else { return Ok(()); };
-        let Some(table) = object.table.get().and_then(Gc::borrow) else { return Ok(()); };
+        let Some(table) = object.table.get() else { return Ok(()); };
+        let table = table.borrow().expect("the target lease traces its deferred table");
         object.table.set(None);
         self.in_realm(table.realm.get(), || self.install(target, *table.entries.get().get()))
     }
 
     fn install_data(&self, target: Value, key: Key, value: Value, attrs: Attributes) -> JsResult<()> {
-        let desc = Descriptor::data(value, attrs.writable, attrs.enumerable, attrs.configurable);
+        let desc = Descriptor::data(value, attrs);
         if !self.define_property(target, key, desc)? { return Err(self.type_error("Cannot redefine property")); }
         Ok(())
     }
@@ -156,11 +161,12 @@ impl Context {
                 EntryValue::Unsupported(length, feature) => {
                     let f = self.native_function(|cx, args| {
                         let feature = args.callee().downcast::<Function>().and_then(Gc::borrow)
-                            .and_then(|f| f.details.get().borrow()?.unsupported.get()).ok_or(Limit)?;
+                            .and_then(|f| f.details.get().borrow()?.unsupported.get())
+                            .expect("unsupported methods are created with a feature name");
                         Err(cx.unsupported(*feature.get()))
                     }, &[])?;
-                    f.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?
-                        .details.get().borrow().ok_or(Limit)?.unsupported.set(Some(crate::Shared::new(feature)));
+                    f.downcast::<Function>().and_then(Gc::borrow).expect("native_function creates a function")
+                        .details.get().borrow().expect("the function lease traces its details").unsupported.set(Some(crate::Shared::new(feature)));
                     self.name_function(f, name, length)?;
                     f
                 }
@@ -187,7 +193,7 @@ impl Context {
 
     pub fn install_constructor_on(&self, target: Value, table: Constructor, id: Intrinsic, prototype: Intrinsic) -> JsResult<Value> {
         let function = self.builtin(table.name, table.length, table.function)?;
-        function.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(!matches!(id, Intrinsic::BigInt | Intrinsic::Symbol));
+        function.downcast::<Function>().and_then(Gc::borrow).expect("builtin creates a function").constructible.set(!matches!(id, Intrinsic::BigInt | Intrinsic::Symbol));
         if table.parent != Intrinsic::FunctionPrototype && !self.set_prototype(function, self.intrinsic(table.parent))? {
             return Err(self.type_error("Invalid constructor parent"));
         }

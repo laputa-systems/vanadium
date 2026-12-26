@@ -73,6 +73,15 @@ pub struct Context {
     draining: Cell<bool>,
 }
 
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("depth", &self.depth.get())
+            .field("pending", &self.pending.get())
+            .finish_non_exhaustive()
+    }
+}
+
 impl Context {
     /// Create one agent on a thread with known stack bounds.
     /// Use an explicitly sized stack for deep calls. The call guard keeps 64 KiB

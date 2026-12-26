@@ -61,7 +61,7 @@ fn namespace(cx: &Context, name: &str, id: Intrinsic, entries: &'static [Entry])
     let object = cx.object()?;
     cx.set_intrinsic(id, object)?;
     cx.defer(object, entries)?;
-    cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(object, true, false, true))?;
+    cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(object, Attributes::METHOD))?;
     Ok(())
 }
 

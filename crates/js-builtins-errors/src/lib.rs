@@ -80,12 +80,12 @@ fn construct(cx: &Context, args: Args<'_>, id: Intrinsic, name: &str) -> JsResul
     let message = if args.get(0).same_bits(Value::undefined()) { cx.string("")? } else { cx.to_string(args.get(0))? };
     let value = cx.heap().try_alloc(JsError::new(cx.object_base(proto, None)?, cx.string(name)?, message, Value::undefined()))?.into();
     if !args.get(0).same_bits(Value::undefined()) {
-        cx.define_property(value, cx.key("message")?, Descriptor::data(message, true, false, true))?;
+        cx.define_property(value, cx.key("message")?, Descriptor::data(message, Attributes::METHOD))?;
     }
     let options = args.get(1);
     if options.downcast::<Object>().is_some() && cx.has(options, cx.key("cause")?)? {
         let key = cx.key("cause")?;
-        cx.define_property(value, key, Descriptor::data(cx.get(options, key)?, true, false, true))?;
+        cx.define_property(value, key, Descriptor::data(cx.get(options, key)?, Attributes::METHOD))?;
     }
     Ok(value)
 }
