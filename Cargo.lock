@@ -11,5 +11,9 @@ name = "js-numbers"
 version = "0.0.0"
 
 [[package]]
+name = "js-regexp"
+version = "0.0.0"
+
+[[package]]
 name = "vsh"
 version = "0.0.0"
