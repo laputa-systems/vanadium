@@ -11,3 +11,27 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_code = "deny"
+
+[profile.dev.package.js-heap]
+opt-level = 2
+
+[profile.dev.package.js-runtime]
+opt-level = 2
+
+[profile.dev.package.js-parser]
+opt-level = 2
+
+[profile.dev.package.js-interpreter]
+opt-level = 2
+
+[profile.test.package.js-heap]
+opt-level = 0
+
+[profile.test.package.js-runtime]
+opt-level = 0
+
+[profile.test.package.js-parser]
+opt-level = 0
+
+[profile.test.package.js-interpreter]
+opt-level = 0
