@@ -58,6 +58,10 @@ web-flow	expert	web-depth	crates/web-html crates/web-layout	-	-
 web-styles	expert	web-lengths web-flow	crates/web-css/src/lib.rs crates/web-css/src/syntax.rs crates/web-layout	-	-
 web-attributes	expert	web-realm	crates/web-dom crates/web-api-dom crates/web-page/src/live/tests.rs	-	-
 web-scripts	expert	web-realm web-flow	crates/web-html crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/live/tests.rs crates/web-page/src/scripts.rs crates/web-page/src/tests.rs crates/wsh	-	-
+web-resources	expert	web-scripts	crates/web-html crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/scripts.rs crates/web-page/src/tests.rs crates/wsh	-	-
+web-inspection	expert	web-evaluation	crates/web-protocol	-	-
+web-queries	expert	web-attributes web-scripts	crates/web-dom crates/web-api-dom crates/web-page/src/live/tests.rs	-	-
+web-borders	expert	web-styles web-selectors	crates/web-css crates/web-layout crates/web-paint	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

@@ -2,7 +2,7 @@
 
 ## Status
 
-**2026-12-26. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. Continue W1 and the first static page while H4 waits for independent heap review.
+**2026-12-26. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. Continue W1, D1 and the page protocol while H4 waits for independent heap review.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
 
@@ -12,7 +12,7 @@ At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupp
 
 Manganese `d63ba583` exports two [page targets](page-shell.md#grading-a-page). Require 116840 of 119519 subtests in 1168 DOM and HTML documents and 3492 of 3848 CSS reference pairs. Extend both targets across the kept surface.
 
-The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. Viewport scrollbars, visible text layout and scripts remain unsupported. The page protocol can now start in parallel with the next document work.
+The first static page landed at `92b310a`. It parses HTML into cells, applies the cascade, lays out blocks and paints their backgrounds. In a comparison with two fresh Hydrogen profiles, all 23 DOM dumps and 22 supported layouts and pixel buffers agreed. Viewport scrollbars and visible text layout remain unsupported. See [live documents](#live-documents) for scripts and the page protocol.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
@@ -81,11 +81,18 @@ Manganese `81ff615a` uses the page protocol at `fb3aa78`. It starts a filtered p
 
 Evaluation messages landed at `69cc517`. At `5ddcc05`, the 3000-level document round-trips and renders on a 256 KiB stack with 2000 sibling leaves. Hydrogen flattens this HTML at 511 levels. Keep all levels for the live DOM. See the reproduction in `41cb9a4`.
 
-The first live page landed at `becc1ea`. The new shell-independent initialization keeps test functions off the window. JavaScript can read elements and titles. Repeated frames share the style sheet. A full run kept 28349 passes but timed out on `test262/staging/sm/expressions/nullish-coalescing.js#sloppy`, including the isolated retry. The test calls its assertion function 1.3 million times before reaching unsupported eval. Reduce call overhead and rerun with the existing limit.
+The first live page landed at `becc1ea`. The new shell-independent initialization keeps test functions off the window. JavaScript can read elements and titles. Repeated frames share the style sheet. A full run kept 28349 passes but timed out on `test262/staging/sm/expressions/nullish-coalescing.js#sloppy`, including the isolated retry. The test calls its assertion function 1.3 million times before reaching unsupported eval. Frame reuse at `e100d30` lowered the median across modes from 6.45 to 5.69 seconds. A full stock run at `1bc686c` with the original limit passed 28349 cases with 64655 unsupported and no timeouts, crashes or failures.
 
 - `web-styles` respects CSS strings in rule scanning and comment handling. Reset the matching and inline style budgets per layout while preserving aggregate limits for each sheet and frame. Script and metadata elements are hidden by default.
 - `web-attributes` adds live attributes on existing HTML elements. Check identity and changes to id lookup, attribute order, serialization and rendering across collections. Bound mutation memory and reject changes requiring resource loading or active content until the host can honor them.
 - `web-scripts` runs inline classic scripts at their actual position during parsing, with jobs drained between scripts. Test script text, DOM visibility before and after insertion, error paths and retained globals. External scripts and other unimplemented modes must still report unsupported. Do not inject any test source into the engine.
+
+Inline classic scripts landed at `1bc686c`. The parser exposes a partial document at each script, drains jobs before continuing and keeps the realm alive for later evaluations. Attribute writes update subsequent layouts. The matching and inline style budgets reset for each frame.
+
+- `web-resources` loads parser-blocking external classic scripts through the existing host, shares their realm with inline scripts and accounts for resource bytes and work. Keep shell-only resources out of ordinary pages. Test errors, execution order and interruption.
+- `web-inspection` adds a typed document title request and a primitive thrown-value reply. Check versioning, direction, bounds, UTF-16 attachments, exceptional values and reply matching. A browser must never execute page code to discover the document title.
+- `web-queries` exposes the same document title to the embedder and scripts from the live DOM. Expose parent, child and sibling element navigation on that tree. Check identity, missing nodes, wrapper reuse, order during parsing and collection.
+- `web-borders` adds solid borders to the existing block flow. Test cascaded shorthand and longhand values, box sizing, margin collapse, clipping, paint order and scale. Compare geometry and pixels with Hydrogen.
 
 ### JavaScript performance
 
