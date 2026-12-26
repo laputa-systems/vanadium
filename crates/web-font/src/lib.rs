@@ -68,6 +68,7 @@ struct Frame<'face, 'data> {
     metrics: Metrics,
     scaler: Scaler<'face, 'data>,
     runs: Buf<Glyph>,
+    clusters: Buf<u32>,
     masks: [[Option<(u32, GlyphMask)>; 4]; 64],
     coverage: usize,
 }
@@ -86,6 +87,7 @@ impl<'face, 'data> Frame<'face, 'data> {
             metrics: Metrics { baseline, line_height, space_advance: f64::from(space) },
             scaler,
             runs: Buf::new(),
+            clusters: Buf::new(),
             masks: [const { [const { None }; 4] }; 64],
             coverage: COVERAGE,
         })
@@ -107,7 +109,11 @@ fn mask_error(error: MaskError) -> Error {
             DrawError::InsufficientMemory | DrawError::RecursionLimitExceeded(_) | DrawError::TooManyPoints(_) => Error::Limit,
             DrawError::GlyphNotFound(_) => Error::Unsupported("missing glyph"),
             DrawError::Read(_) => Error::Unsupported("invalid glyph data"),
-            _ => Error::Unsupported("glyph outline drawing"),
+            DrawError::NoSources => Error::Unsupported("no outline source"),
+            DrawError::InvalidAnchorPoint(_, _) => Error::Unsupported("invalid glyph anchor"),
+            DrawError::HintingFailed(_) | DrawError::HarfBuzzHintingUnsupported => Error::Unsupported("glyph hinting"),
+            DrawError::PostScript(_) => Error::Unsupported("PostScript glyph"),
+            DrawError::ToPath(_) => Error::Unsupported("glyph path conversion"),
         },
     }
 }
@@ -123,6 +129,10 @@ impl Font for Frame<'_, '_> {
     fn metrics(&self) -> Result<Metrics> { Ok(self.metrics) }
 
     fn shape(&mut self, word: &str) -> Result<&[Glyph]> {
+        Ok(self.shape_with_clusters(word)?.0)
+    }
+
+    fn shape_with_clusters(&mut self, word: &str) -> Result<(&[Glyph], Option<&[u32]>)> {
         if word.len() > 4096 { return Err(Error::Limit); }
         let run = self.font.shape(TextRun {
             text: word,
@@ -135,6 +145,7 @@ impl Font for Frame<'_, '_> {
         if run.len() > GLYPHS - start { return Err(Error::Limit); }
         if run.iter().any(|glyph| glyph.id.to_u32() == 0) { return Err(Error::Unsupported("missing glyph")); }
         for glyph in run {
+            self.clusters.push(glyph.cluster);
             self.runs.push(Glyph {
                 id: glyph.id.to_u32(),
                 advance: self.unit * f64::from(glyph.x_advance),
@@ -142,7 +153,7 @@ impl Font for Frame<'_, '_> {
                 y_offset: -self.unit * f64::from(glyph.y_offset),
             });
         }
-        Ok(&self.runs.as_slice()[start..])
+        Ok((&self.runs.as_slice()[start..], Some(&self.clusters.as_slice()[start..])))
     }
 }
 

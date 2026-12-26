@@ -31,6 +31,16 @@ pub trait Font {
     /// # Errors
     /// Reject missing glyphs or unsupported shaping.
     fn shape(&mut self, word: &str) -> Result<&[Glyph]>;
+
+    /// Shape once, optionally reporting one UTF-8 byte offset per glyph.
+    /// Clusters start at zero and increase monotonically, with repeats allowed.
+    /// Multi-glyph words spanning text nodes need these offsets for placement.
+    ///
+    /// # Errors
+    /// Propagates shaping failures from [Font::shape].
+    fn shape_with_clusters(&mut self, word: &str) -> Result<(&[Glyph], Option<&[u32]>)> {
+        Ok((self.shape(word)?, None))
+    }
 }
 
 /// A glyph origin in viewport CSS pixels, with the element's foreground.
@@ -71,13 +81,14 @@ enum Item {
 
 pub(super) struct Content {
     text: String,
+    ends: Buf<usize>,
     items: Buf<Item>,
     word: Option<(usize, Color)>,
 }
 
 impl Content {
     pub fn new() -> Self {
-        Self { text: String::new(), items: Buf::new(), word: None }
+        Self { text: String::new(), ends: Buf::new(), items: Buf::new(), word: None }
     }
 
     fn finish_word(&mut self) -> Result<()> {
@@ -96,6 +107,27 @@ impl Content {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Pen<'a> {
+    x: f64,
+    ends: &'a [usize],
+}
+
+impl Pen<'_> {
+    fn advance(&mut self, offset: usize, width: f64) -> Result<f64> {
+        // Each fragment occupies whole 1/64 px layout units. A ligature
+        // belongs to the fragment containing its first character.
+        while let Some((&end, rest)) = self.ends.split_first() {
+            if offset < end { break; }
+            self.x = (self.x * 64.).ceil() / 64.;
+            self.ends = rest;
+        }
+        let origin = self.x;
+        self.x = bounded(origin + width)?;
+        Ok(origin)
+    }
+}
+
 pub(super) struct Lines<'a> {
     font: Option<&'a mut dyn Font>,
     bytes: usize,
@@ -110,6 +142,7 @@ impl<'a> Lines<'a> {
 
     pub fn append(&mut self, content: &mut Content, fragment: &str, color: Color) -> Result<()> {
         self.bytes = self.bytes.checked_sub(fragment.len()).ok_or(Limit)?;
+        let before = content.text.len();
         for part in fragment.split_inclusive(|c: char| c.is_ascii_whitespace()) {
             let word = part.trim_ascii_end();
             if !word.is_empty() {
@@ -118,8 +151,12 @@ impl<'a> Lines<'a> {
                 if content.text.len() - start + word.len() > 4096 { return Err(Limit); }
                 content.text.push_str(word);
             }
-            if word.len() < part.len() { content.finish_word()?; }
+            if word.len() < part.len() && content.word.is_some() {
+                content.finish_word()?;
+                content.text.push(' ');
+            }
         }
+        if content.text.len() > before { content.ends.push(content.text.len()); }
         Ok(())
     }
 
@@ -133,50 +170,62 @@ impl<'a> Lines<'a> {
             return Err(Limit);
         }
         let mut paragraph = Paragraph { height: 0., width: 0., glyphs: Buf::new() };
-        let mut cursor = 0.;
+        let mut pen = Pen { x: 0., ends: content.ends.as_slice() };
         let mut top = 0.;
         for item in content.items.as_slice() {
             if top == paragraph.height { paragraph.height = bounded(top + line_height)?; }
             let Item::Word { start, end, color } = *item else {
                 top = paragraph.height;
-                cursor = 0.;
+                pen.x = 0.;
                 continue;
             };
             let word = content.text.get(start..end).ok_or(Limit)?;
             if !word.bytes().all(|b| b.is_ascii_graphic()) {
                 return Err(Unsupported("non-Roman text"));
             }
-            let run = font.shape(word)?;
+            let (run, clusters) = font.shape_with_clusters(word)?;
             if run.is_empty() { return Err(Unsupported("empty glyph run")); }
             self.glyphs = self.glyphs.checked_sub(run.len()).ok_or(Limit)?;
-            let mut advance = 0.;
-            for glyph in run {
+            let mut measured = pen;
+            if pen.x > 0. { measured.advance(start.checked_sub(1).ok_or(Limit)?, space_advance)?; }
+            let mut origin = measured;
+            if let Some(offsets) = clusters {
+                if offsets.len() != run.len() || offsets.first() != Some(&0)
+                    || offsets.windows(2).any(|pair| pair[0] > pair[1])
+                    || offsets.last().is_some_and(|&last| last as usize >= word.len()) {
+                    return Err(Unsupported("invalid glyph clusters"));
+                }
+            } else if run.len() > 1 && origin.ends.iter().take_while(|&&edge| edge < end).any(|&edge| edge > start) {
+                return Err(Unsupported("missing glyph clusters"));
+            }
+            let offset = |i: usize| start + clusters.map_or(0, |map| map[i] as usize);
+            for (i, glyph) in run.iter().enumerate() {
                 if glyph.id == 0 { return Err(Unsupported("missing glyph")); }
                 if glyph.advance < 0. { return Err(Unsupported("negative glyph advance")); }
-                advance = bounded(advance + glyph.advance)?;
+                measured.advance(offset(i), glyph.advance)?;
             }
-            if advance <= 0. { return Err(Limit); }
-            if cursor > 0. { cursor += space_advance; }
-            if cursor + advance > width {
+            if run.iter().all(|g| g.advance == 0.) { return Err(Limit); }
+            if measured.x > width {
                 if word.contains(['-', '/']) {
                     return Err(Unsupported("intra-word line breaking"));
                 }
-                if cursor > 0. {
+                if pen.x > 0. {
                     top = paragraph.height;
                     paragraph.height = bounded(top + line_height)?;
-                    cursor = 0.;
+                    origin.x = 0.;
                 }
             }
-            for glyph in run {
+            pen = origin;
+            for (i, glyph) in run.iter().enumerate() {
+                let x = pen.advance(offset(i), glyph.advance)?;
                 paragraph.glyphs.push(PositionedGlyph {
                     id: glyph.id,
-                    x: bounded(cursor + glyph.x_offset)?,
+                    x: bounded(x + glyph.x_offset)?,
                     y: bounded(top + baseline + glyph.y_offset)?,
                     color,
                 });
-                cursor = bounded(cursor + glyph.advance)?;
             }
-            paragraph.width = paragraph.width.max(cursor);
+            paragraph.width = paragraph.width.max(pen.x);
         }
         let index = self.paragraphs.as_slice().len();
         self.paragraphs.push(paragraph);
@@ -234,6 +283,82 @@ mod tests {
         lines.plain("fi a", 13.99)?;
         assert_eq!(lines.paragraphs.as_slice()[1].height, 34.);
         assert_eq!(lines.plain("a-b", 10.), Err(Unsupported("intra-word line breaking")));
+        Ok(())
+    }
+
+    #[test]
+    fn offsets_must_describe_a_complete_ltr_run() -> Result<()> {
+        struct Clusters<'a>(&'a [u32]);
+
+        impl Font for Clusters<'_> {
+            fn metrics(&self) -> Result<Metrics> { Ok(NORMAL) }
+            fn shape(&mut self, _: &str) -> Result<&[Glyph]> { Ok(&[LETTER; 3]) }
+            fn shape_with_clusters(&mut self, _: &str) -> Result<(&[Glyph], Option<&[u32]>)> {
+                Ok((&[LETTER; 3], Some(self.0)))
+            }
+        }
+
+        for map in [&[][..], &[0, 1], &[0, 1, 2, 2], &[1, 1, 2], &[0, 2, 1], &[0, 1, 3], &[0, 1, u32::MAX]] {
+            let mut face = Clusters(map);
+            assert_eq!(Lines::new(Some(&mut face)).plain("abc", 20.),
+                Err(Unsupported("invalid glyph clusters")), "{map:?}");
+        }
+        let mut face = Clusters(&[0, 0, 2]);
+        assert_eq!(Lines::new(Some(&mut face)).plain("abc", 20.)?, Some(0));
+        let mut face = Face { metrics: NORMAL, glyphs: [LETTER; 3] };
+        let mut lines = Lines::new(Some(&mut face));
+        let mut content = Content::new();
+        lines.append(&mut content, "a", BLACK)?;
+        lines.append(&mut content, "bc", BLACK)?;
+        assert_eq!(lines.format(content, 20.), Err(Unsupported("missing glyph clusters")));
+        Ok(())
+    }
+
+    #[test]
+    fn collapsed_trailing_spaces_round_with_their_own_text_node() -> Result<()> {
+        struct Roman;
+
+        impl Font for Roman {
+            fn metrics(&self) -> Result<Metrics> { Ok(Metrics { space_advance: 4.16, ..NORMAL }) }
+            fn shape(&mut self, word: &str) -> Result<&[Glyph]> {
+                match word {
+                    "C" => Ok(&[Glyph { advance: 10.112, x_offset: 0., ..LETTER }]),
+                    "D" => Ok(&[Glyph { advance: 11.68, x_offset: 0., ..LETTER }]),
+                    "E" => Ok(&[Glyph { advance: 8.896, x_offset: 0., ..LETTER }]),
+                    _ => Err(Unsupported("test font")),
+                }
+            }
+        }
+
+        let mut face = Roman;
+        let mut lines = Lines::new(Some(&mut face));
+        let mut content = Content::new();
+        for node in ["  C ", " D  ", "  E"] { lines.append(&mut content, node, BLACK)?; }
+        lines.format(content, 100.)?;
+        lines.plain("C D E", 100.)?;
+        let [split, flat] = lines.paragraphs.as_slice() else { panic!("two paragraphs"); };
+        assert_eq!(split.glyphs.as_slice()[1].x, 14.28125);
+        assert_eq!(8. + split.glyphs.as_slice()[2].x, 38.125);
+        assert!((8. + flat.glyphs.as_slice()[2].x - 38.112).abs() < 1e-12);
+        Ok(())
+    }
+
+    #[test]
+    fn spacing_rounds_at_fragment_boundaries_before_deciding_to_wrap() -> Result<()> {
+        let fractional = Glyph { advance: 1.001, x_offset: 0., ..LETTER };
+        let metrics = Metrics { space_advance: 0.501, ..NORMAL };
+        let mut face = Face { metrics, glyphs: [fractional; 3] };
+        let mut lines = Lines::new(Some(&mut face));
+        for parts in [["a b", "", ""], ["a ", " ", " b"], ["a", " ", "b"]] {
+            let mut content = Content::new();
+            for part in parts { lines.append(&mut content, part, BLACK)?; }
+            lines.format(content, 2.53125)?;
+        }
+        let [flat, joined, separate] = lines.paragraphs.as_slice() else { panic!("three paragraphs"); };
+        assert!((flat.glyphs.as_slice()[1].x - 1.502).abs() < 1e-12);
+        assert_eq!(joined.glyphs.as_slice()[1].x, 1.515625);
+        assert_eq!(separate.glyphs.as_slice()[1].x, 0.);
+        assert_eq!((flat.height, joined.height, separate.height), (17., 17., 34.));
         Ok(())
     }
 
