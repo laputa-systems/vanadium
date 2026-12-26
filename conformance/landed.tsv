@@ -5,6 +5,7 @@ parser
 regexp-engine
 runtime
 script-completion
+web-address-messages
 web-arena-usage
 web-async-messages
 web-attributes
