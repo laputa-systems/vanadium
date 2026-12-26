@@ -89,7 +89,12 @@ fn dispatch(cx: &Context, mut current: Gc<Frame>) -> JsResult<Value> {
     loop {
         cx.poll()?;
         let frame = current.borrow().ok_or(Limit)?;
-        let result = match execute(cx, current, &frame, acc) {
+        let run = || execute(cx, current, &frame, acc);
+        let control = if let Some(f) = frame.callee.get().downcast::<Function>().and_then(Gc::borrow)
+            && !Value::from(cx.realm()).same_bits(f.realm.get().into()) {
+            cx.in_realm(f.realm.get(), run)
+        } else { run() };
+        let result = match control {
             Ok(result) => result,
             Err(error) => {
                 acc = error.exception()?;
@@ -359,8 +364,11 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 let construct = matches!(instruction, Construct(..));
                 let target = if construct { callee } else { Value::undefined() };
                 if let Some(f) = callee.downcast::<Function>().and_then(Gc::borrow)
-                    && f.native.get().is_none() && Value::from(cx.realm()).same_bits(f.realm.get().into()) {
-                    let child = enter(cx, Some(current), callee, receiver, target, args)?;
+                    && f.native.get().is_none() {
+                    let realm = f.realm.get();
+                    let start = || enter(cx, Some(current), callee, receiver, target, args);
+                    let child = if Value::from(cx.realm()).same_bits(realm.into()) { start()? }
+                        else { cx.in_realm(realm, start)? };
                     return Ok(Control::Enter(child));
                 }
                 acc = if construct { cx.construct_list(callee, args, target)? }

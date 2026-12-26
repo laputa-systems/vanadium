@@ -112,6 +112,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn script_frames_alternate_realms_without_native_recursion() {
+        std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+            let cx = Context::new(32 << 20, false).unwrap();
+            host::initialize(&cx).unwrap();
+            let source = r#"
+                const next = $262.createRealm();
+                next.evalScript("function other(n, f) { if (!n) throw this; return f(n-1, other) }");
+                function first(n, f) { return f(n-1, first) }
+                try { first(2001, next.global.other) }
+                catch (error) { error === next.global && globalThis === this }
+            "#;
+            let units: Vec<_> = source.encode_utf16().collect();
+            let result = js_engine::evaluate(&cx, &units, Goal::Script).unwrap();
+            assert_eq!(result.as_bool(), Some(true));
+            assert_eq!(cx.heap().registers().top(), 0);
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
     fn dynamic_functions_use_global_scope_and_respect_source_boundaries() {
         std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
             let cx = Context::new(8 << 20, false).unwrap();
