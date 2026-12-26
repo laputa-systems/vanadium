@@ -1,7 +1,12 @@
 //! A same-origin WindowProxy forwards to the window of this document.
 
+pub(crate) mod request;
+
+#[cfg(test)]
+mod tests;
+
 use js_engine::{Args, Attributes, Context, Descriptor, Gc, JsResult, Object, ObjectKind, Symbol, Value,
-    cell, constant, method};
+    cell};
 
 cell! { struct WindowProxy: Object { window: Value } }
 
@@ -49,7 +54,7 @@ pub(super) fn initialize(cx: &Context) -> JsResult<()> {
         cx.define_property(window, cx.key(name)?, Descriptor::data(proxy, Attributes::ENUMERABLE))?;
     }
     cx.install(window, &[
-        constant(Symbol::ToStringTag, "Window"),
-        method("queueMicrotask", 1, queue_microtask).attributes(Attributes::ORDINARY),
+        js_engine::constant(Symbol::ToStringTag, "Window"),
+        js_engine::method("queueMicrotask", 1, queue_microtask).attributes(Attributes::ORDINARY),
     ])
 }

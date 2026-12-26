@@ -1,7 +1,9 @@
-use super::{Destination, Error, Host, Loader, Source, Viewport, scripts, sheets};
+use super::{Destination, Error, Host, Loader, NetworkError, Source, TextRequest, TextResponse,
+    Viewport, scripts, sheets};
 use super::report::Report;
 use super::scripts::Scripts;
 use super::text::{Font, Masks};
+use std::num::NonZeroU64;
 use js_engine::{Buf, Context, EvaluationError, Value};
 
 mod inspection;
@@ -12,13 +14,25 @@ pub(super) struct Loaded<'a> {
     styles: web_css::Styles,
 }
 
+enum Delivery<'a> { OneShot(Option<&'a Report>), Live }
+
 impl<'a> Loaded<'a> {
-    pub(super) fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<(Self, Option<Scripts>), Error> {
-        Self::load_with_scripts(cx, path, bytes, host, &[], None)
+    pub(super) fn one_shot(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
+        report: Option<&Report>) -> Result<Self, Error> {
+        let (loaded, scripts) = Self::load_with_scripts(cx, path, bytes, host, &[], Delivery::OneShot(report))?;
+        scripts::poll(cx)?;
+        if scripts.is_some_and(|window| window.requests().pending()) {
+            return Err(Error::Unsupported("asynchronous page requests"));
+        }
+        Ok(loaded)
     }
 
-    pub(super) fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
-        initial: &[&[u16]], report: Option<&Report>) -> Result<(Self, Option<Scripts>), Error> {
+    fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
+        initial: &[&[u16]], delivery: Delivery<'_>) -> Result<(Self, Option<Scripts>), Error> {
+        let report = match delivery {
+            Delivery::OneShot(report) => report,
+            Delivery::Live => None,
+        };
         if initial.len() > web_protocol::MAX_PRELOADS { return Err(Error::Limit); }
         let mut remaining = web_protocol::MAX_SCRIPT;
         for &source in initial {
@@ -69,6 +83,12 @@ impl<'a> Loaded<'a> {
             Ok(())
         })?;
         sheets(&tree, next, &mut loader, &mut styles)?;
+        if scripts.is_none() && matches!(delivery, Delivery::Live) {
+            scripts = Some(Scripts::new(cx, &tree)?);
+        }
+        if let Some(window) = &scripts {
+            window.requests().charge_load(loader.requests_left, loader.bytes_left)?;
+        }
         Ok((Self { tree, styles }, scripts))
     }
 
@@ -159,12 +179,43 @@ impl<'a> Page<'a> {
     /// [`Self::load`], including execution stops.
     pub fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
         scripts: &[&[u16]]) -> Result<Self, Error> {
-        let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts, None)?;
-        let scripts = match scripts {
-            Some(scripts) => scripts,
-            None => Scripts::new(cx, &loaded.tree)?,
-        };
+        let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts, Delivery::Live)?;
+        let scripts = scripts.expect("a live document always initializes its window");
         Ok(Self { cx, loaded, scripts })
+    }
+
+    /// Take the oldest queued text GET for this document.
+    /// Resolve the reference against the document URL and enforce browser
+    /// policy before fetching. Up to 64 requests can await extraction or
+    /// completion. Each send counts against [`crate::MAX_REQUESTS`].
+    ///
+    /// ```
+    /// # fn deny(page: &web_page::Page<'_>) -> Result<(), web_page::Error> {
+    /// if let Some(request) = page.take_request()? {
+    ///     page.complete_request(request.serial, Err(web_page::NetworkError))?;
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns an error on cancellation or if the queue cannot be read.
+    pub fn take_request(&self) -> Result<Option<TextRequest>, Error> {
+        self.scripts.requests().take(self.cx)
+    }
+
+    /// Complete one [taken request](Self::take_request) in the document realm.
+    /// Ordinary callback exceptions do not stop subsequent events or jobs.
+    /// After an abort or re-open, deliver one reply as usual to release the
+    /// slot. Its body counts against the page budget and no callback fires.
+    ///
+    /// # Errors
+    /// Rejects unknown, duplicate and untaken serials, invalid statuses and
+    /// responses beyond resource or page limits. Interruptions and execution
+    /// stops propagate, and may occur after the reply has been consumed.
+    pub fn complete_request(&self, serial: NonZeroU64, result: Result<TextResponse<'_>, NetworkError>)
+        -> Result<(), Error> {
+        self.scripts.requests().complete(self.cx, self.scripts.realm(), serial, result)
     }
 
     /// Read the normalized title directly from the live tree without running script.

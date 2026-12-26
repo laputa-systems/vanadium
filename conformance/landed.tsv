@@ -44,6 +44,7 @@ web-protocol
 web-queries
 web-raster-input
 web-realm
+web-request-queue
 web-resources
 web-scripts
 web-selector-api
