@@ -1,3 +1,6 @@
+#[path = "result.rs"]
+mod result;
+
 use super::{Error, Page};
 use crate::scripts::{failure, poll};
 use js_engine::{Buf, Lease};
