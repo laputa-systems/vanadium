@@ -1,3 +1,4 @@
 # name	repository	commit	paths (empty: everything)
 v8	https://github.com/v8/v8	c9b3cfcab30ace06c21f9b48a0f0a34805e81e9d	/src/ /test/test262/ /test/mjsunit/ /LICENSE* /AUTHORS
 test262	https://github.com/tc39/test262	7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd	
+wpt	https://github.com/web-platform-tests/wpt	ce7ec4ba11aa2ceac6c330dbde92af3caa1494bc	/LICENSE* /resources/ /dom/common.js /dom/constants.js /dom/nodes/ /html/syntax/parsing/
