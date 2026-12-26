@@ -59,6 +59,8 @@ fn version_one_browser_packets() {
         (ToPage::CollectGarbage { id }, &b"VP\x01\x01\x1b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::SetIdentity { id, identity: identity() },
             &b"VP\x01\x01\x1d\x01\x02\x03\x04\x05\x06\x07\x08\x01\0A\x01\0B\x02\x02\0fr\x02\0\xc3\xa9"[..], None),
+        (ToPage::SetAddress { id, bytes: 0x010203 },
+            &b"VP\x01\x01\x22\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
         (ToPage::Capture { id, width: 800, height: 600, content_width: 785, content_height: 1200 },
             &b"VP\x01\x01\x1c\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x11\x03\0\0\xb0\x04\0\0"[..], None),
         (ToPage::HitTest { id, width: 800, height: 600, x: 799, y: 599 },
@@ -116,6 +118,7 @@ fn version_one_page_packets() {
             &[24, 4, 3, 2, 1, 5, 6, 7, 8][..], None),
         (FromPage::GarbageCollected { id }, &[25][..], None),
         (FromPage::IdentitySet { id }, &[26][..], None),
+        (FromPage::AddressSet { id }, &[30][..], None),
         (FromPage::Viewport { id, metrics: metrics([85, 65, 258, 515, 1, 300]) },
             &[23, 85, 0, 0, 0, 65, 0, 0, 0, 2, 1, 0, 0, 3, 2, 0, 0, 1, 0, 0, 0, 44, 1, 0, 0][..], None),
         (FromPage::RequestState { id, serial, state: RequestState::Live },
@@ -178,11 +181,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=33).contains(&tag) {
+        if !(1..=34).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=29).contains(&tag) {
+        if !(1..=30).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -411,6 +414,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
         ToPage::Wheel { id, width: 1, height: 1, input: WheelInput::new(0., 0., 0., 1.).unwrap() },
+        ToPage::SetAddress { id, bytes: 11 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
@@ -450,6 +454,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Frame { id, width: 4, height: 3 }, 25),
         (FromPage::IdentitySet { id }, 26),
         (FromPage::WheelProcessed { id }, 27),
+        (FromPage::AddressSet { id }, 28),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -491,7 +496,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
-                  FromPage::IdentitySet { id },
+                  FromPage::IdentitySet { id }, FromPage::AddressSet { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -704,6 +709,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::CollectGarbage { id },
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
+        ToPage::SetAddress { id, bytes: 11 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -1638,4 +1644,73 @@ fn wheel_turn_checks_the_viewport_and_nested_cookie_correlation() {
         packet[17..21].copy_from_slice(&height.to_le_bytes());
         assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
     }
+}
+
+#[test]
+fn address_preserves_browser_serialization_independently_of_commit_path() {
+    for url in [
+        "about:blank", "https://example.org/?q=a%23b", "https://example.org/path?#",
+        "https://example.org:8443/a%2Fb?q=%09#é#two", "data:text/html,%3Cp%3Ehi%3C/p%3E#top",
+    ] {
+        let request = ToPage::SetAddress { id: ID, bytes: url.len() as u32 };
+        let decoded = ToPage::decode(&request.encode().unwrap()).unwrap();
+        assert_eq!(decoded.address_text(url.as_bytes()), Ok(url));
+        assert_eq!(commit(url, 0).encode(), Err(Error::InvalidPath));
+    }
+    assert_eq!(MAX_ADDRESS, 4 << 20);
+    let mut url = String::from("data:text/html,");
+    url.push_str(&"%FF".repeat(MAX_HTML));
+    url.push('#');
+    url.push_str(&"é".repeat((MAX_ADDRESS - url.len()) / 2));
+    assert_eq!(url.len(), MAX_ADDRESS);
+    let request = ToPage::SetAddress { id: ID, bytes: url.len() as u32 };
+    assert_eq!(request.attachment_len(), Ok(Some(MAX_ADDRESS)));
+    let packet = request.encode().unwrap();
+    assert_eq!(packet.len(), 17);
+    assert_eq!(ToPage::decode(&packet).unwrap().address_text(url.as_bytes()), Ok(url.as_str()));
+}
+
+#[test]
+fn address_requires_exact_nonempty_utf8_without_controls() {
+    let address = |bytes| ToPage::SetAddress { id: ID, bytes };
+    for (bytes, error) in [
+        (0, Error::InvalidAddress), (MAX_ADDRESS as u32 + 1, Error::AttachmentTooLarge),
+        (u32::MAX, Error::AttachmentTooLarge),
+    ] {
+        let mut packet = address(1).encode().unwrap();
+        packet[13..].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(error));
+        assert_eq!(address(bytes).encode(), Err(error));
+        assert_eq!(address(bytes).address_text(b""), Err(error));
+        assert_eq!(FromPage::AddressSet { id: ID }.validate_reply(&address(bytes)), Err(error));
+    }
+    assert_eq!(address(2).address_text(b"x"), Err(Error::Truncated));
+    assert_eq!(address(1).address_text("é".as_bytes()), Err(Error::TrailingData));
+    assert_eq!(address(2).address_text(b"\xc0\x80"), Err(Error::InvalidUtf8));
+    for control in ['\0', '\r', '\n', '\t', '\x1f', '\x7f', '\u{85}', '\u{9f}'] {
+        let url = format!("https://example.org/?q=hi#x{control}");
+        assert_eq!(address(url.len() as u32).address_text(url.as_bytes()), Err(Error::InvalidAddress));
+    }
+}
+
+#[test]
+fn other_attachment_roles_cannot_supply_the_document_address() {
+    let id = ID;
+    let serial = NonZeroU32::MIN;
+    let body = b"about:blank#";
+    let bytes = body.len() as u32;
+    for request in [
+        commit("/", bytes),
+        ToPage::Fetched { id, serial, path: "/main.js".into(), bytes },
+        ToPage::Preload { id, bytes },
+        ToPage::Execute { id, bytes },
+        ToPage::Evaluate { id, bytes },
+        ToPage::Query { id, scope: 0, bytes },
+        ToPage::CookieValue { id, serial, bytes },
+        ToPage::Response { id, serial: ID, status: 200, bytes },
+        ToPage::SetIdentity { id, identity: identity() },
+    ] {
+        assert_eq!(request.address_text(body), Err(Error::UnexpectedReply), "{request:?}");
+    }
+    assert_eq!(ToPage::SetAddress { id, bytes }.cookie_text(body), Err(Error::UnexpectedReply));
 }

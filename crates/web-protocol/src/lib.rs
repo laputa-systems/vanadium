@@ -33,6 +33,11 @@
 //! only. The page runs accepted scripts in order on the empty document at
 //! commit. The codec checks each packet independently of this phase and budget.
 //!
+//! [ToPage::SetAddress] supplies the browser's serialized URL for scripts.
+//! The receiver must reject it once commit starts. The browser retains
+//! authority over resource requests and cookies. The [ToPage::Commit] path
+//! remains origin-relative and independent of this address.
+//!
 //! # Parser-blocking resources
 //!
 //! Only a pending [ToPage::Commit] can receive a [FromPage::Fetch]. The
@@ -64,6 +69,7 @@
 //! # Ok::<(), web_protocol::Error>(())
 //! ```
 
+mod address;
 mod boxes;
 mod cookie;
 mod identity;
@@ -74,6 +80,8 @@ mod snapshot;
 mod utf16;
 mod wire;
 
+#[doc(inline)]
+pub use address::MAX_ADDRESS;
 #[doc(inline)]
 pub use boxes::{
     BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, MAX_RECT_BYTES, MAX_RECTS, Rect,
@@ -148,6 +156,7 @@ pub enum Error {
     InvalidIdentity(IdentityError),
     InvalidUtf8,
     InvalidPath,
+    InvalidAddress,
     InvalidNode,
     InvalidSnapshot,
     InvalidBoxes,
@@ -188,6 +197,7 @@ impl fmt::Display for Error {
             Self::InvalidMouseInput => "invalid mouse input",
             Self::InvalidWheelInput => "invalid wheel input",
             Self::InvalidPath => "invalid origin-relative document path",
+            Self::InvalidAddress => "empty document address or control character",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
             Self::UnknownPrimitive(tag) => return write!(f, "unknown primitive tag {tag}"),
@@ -356,6 +366,8 @@ pub enum ToPage {
     CollectGarbage { id: NonZeroU64 },
     /// Set effective navigator values before commit or on a loaded page.
     SetIdentity { id: NonZeroU64, identity: Identity },
+    /// Install the script-visible URL before commit from one sealed UTF-8 attachment.
+    SetAddress { id: NonZeroU64, bytes: u32 },
     /// Complete a page-local request with HTTP status 200 through 599.
     /// Supply one sealed UTF-8 attachment even when the response body is empty.
     Response { id: NonZeroU64, serial: NonZeroU64, status: u16, bytes: u32 },
@@ -423,6 +435,8 @@ pub enum FromPage {
     GarbageCollected { id: NonZeroU64 },
     /// Acknowledge application of [`ToPage::SetIdentity`].
     IdentitySet { id: NonZeroU64 },
+    /// Acknowledge installation of [`ToPage::SetAddress`].
+    AddressSet { id: NonZeroU64 },
     /// Read the current document's script-visible cookie string.
     ReadCookie { id: NonZeroU64, serial: NonZeroU32 },
     /// Process one sealed UTF-8 document cookie assignment, including when empty.
@@ -465,6 +479,7 @@ impl ToPage {
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
             | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
+            | Self::SetAddress { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
@@ -522,6 +537,8 @@ impl ToPage {
             Self::Evaluate { bytes, .. } | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
+            Self::SetAddress { bytes: 0, .. } => Err(Error::InvalidAddress),
+            Self::SetAddress { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
             Self::CookieValue { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::CookieWritten { .. } | Self::CookieFailed { .. } => Ok(None),
             Self::Fetched { path, bytes, .. } => {
@@ -567,6 +584,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
+            | Self::AddressSet { id }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -609,7 +627,8 @@ impl FromPage {
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
-            | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. } => Ok(None),
+            | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
+            | Self::AddressSet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
                 if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
                 Ok(None)
@@ -684,6 +703,7 @@ impl FromPage {
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
+            | (ToPage::SetAddress { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })

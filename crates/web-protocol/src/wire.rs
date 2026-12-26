@@ -30,6 +30,7 @@
 //! ReadCookie and CookieWritten carry only the serial.
 //! SetIdentity carries u16-prefixed UTF-8 user agent and platform, then a u8
 //! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
+//! SetAddress carries the u32 byte count of the UTF-8 address. AddressSet is empty.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
@@ -84,6 +85,7 @@ const COOKIE_VALUE: u8 = 30;
 const COOKIE_WRITTEN: u8 = 31;
 const COOKIE_FAILED: u8 = 32;
 const WHEEL: u8 = 33;
+const SET_ADDRESS: u8 = 34;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -114,6 +116,7 @@ const IDENTITY_SET: u8 = 26;
 const READ_COOKIE: u8 = 27;
 const WRITE_COOKIE: u8 = 28;
 const WHEEL_PROCESSED: u8 = 29;
+const ADDRESS_SET: u8 = 30;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -414,6 +417,7 @@ impl ToPage {
             }
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
+            Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
             Self::SetIdentity { id, identity } => {
                 let mut out = header(Direction::To, SET_IDENTITY, *id, identity.payload_len());
                 identity.write(&mut out)?;
@@ -515,6 +519,7 @@ impl ToPage {
             },
             GET_COUNTERS => Self::Counters { id },
             GET_HEAP_USAGE => Self::HeapUsage { id },
+            SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
@@ -579,6 +584,7 @@ impl FromPage {
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
             Self::ReadCookie { id, serial } => word(Direction::From, READ_COOKIE, id, serial.get()),
             Self::WriteCookie { id, serial, bytes } => pair(Direction::From, WRITE_COOKIE, id, serial.get(), bytes),
+            Self::AddressSet { id } => header(Direction::From, ADDRESS_SET, id, 0),
             Self::IdentitySet { id } => header(Direction::From, IDENTITY_SET, id, 0),
             Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
@@ -648,6 +654,7 @@ impl FromPage {
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
             READ_COOKIE => Self::ReadCookie { id, serial: reader.serial()? },
             WRITE_COOKIE => Self::WriteCookie { id, serial: reader.serial()?, bytes: reader.number()? },
+            ADDRESS_SET => Self::AddressSet { id },
             IDENTITY_SET => Self::IdentitySet { id },
             GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {
