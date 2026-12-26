@@ -65,10 +65,18 @@ impl BackgroundClip {
     }
 }
 
+/// Outer display types supported by normal flow.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Display {
+    None,
+    Inline,
+    Block,
+}
+
 /// Edges are ordered clockwise starting at the top.
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
-    pub visible: bool,
+    pub display: Display,
     pub width: Length,
     pub height: Length,
     pub min_width: Length,
@@ -103,7 +111,7 @@ enum Property {
     Margin(usize, SpecifiedLength),
     MarginTrim(MarginTrim),
     Padding(usize, SpecifiedLength),
-    Display(bool),
+    Display(Display),
     BorderBox(bool),
 }
 
@@ -246,7 +254,12 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
             "min-height" | "min-block-size" => Property::MinHeight(length(value, LengthKind::Size)?),
             "max-width" | "max-inline-size" => Property::MaxWidth(maximum(value)?),
             "max-height" | "max-block-size" => Property::MaxHeight(maximum(value)?),
-            "display" if matches!(value, "block" | "none") => Property::Display(value == "block"),
+            "display" => Property::Display(match value {
+                "block" => Display::Block,
+                "inline" => Display::Inline,
+                "none" => Display::None,
+                _ => return Err(Unsupported("CSS display")),
+            }),
             "box-sizing" if matches!(value, "border-box" | "content-box") => Property::BorderBox(value == "border-box"),
             "margin-trim" => Property::MarginTrim(MarginTrim::parse(value)?),
             _ => {
@@ -284,8 +297,12 @@ impl Cascade {
             _ => [Length::Px(0.); 4],
         };
         let style = Style {
-            visible: !matches!(element.tag.as_str(), "head" | "title" | "style" | "link" | "meta" | "script")
-                && element.attr("hidden").is_none(),
+            display: match element.tag.as_str() {
+                _ if element.attr("hidden").is_some() => Display::None,
+                "head" | "title" | "style" | "link" | "meta" | "script" => Display::None,
+                "span" | "a" | "data" | "time" | "br" => Display::Inline,
+                _ => Display::Block,
+            },
             width: Length::Auto,
             height: Length::Auto,
             min_width: Length::Auto,
@@ -334,7 +351,7 @@ impl Cascade {
                 Property::Background(value) if wins(0) => self.background = value,
                 Property::Width(value) if wins(1) => self.style.width = size(value),
                 Property::Height(value) if wins(2) => self.style.height = size(value),
-                Property::Display(value) if wins(3) => self.style.visible = value,
+                Property::Display(value) if wins(3) => self.style.display = value,
                 Property::BorderBox(value) if wins(4) => self.style.border_box = value,
                 Property::Margin(i, value) if wins(5 + i) => {
                     self.style.margin[i] = value.compute(self.viewport, LengthKind::Margin);
@@ -740,9 +757,9 @@ mod frame_tests {
         for tag in ["head", "style", "link", "meta", "title", "script", "div"] {
             let element = Element { tag: tag.into(), attributes: Buf::new() };
             let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
-            assert_eq!(cascade.style.visible, tag == "div", "{tag}");
+            assert_eq!(cascade.style.display, if tag == "div" { Display::Block } else { Display::None }, "{tag}");
             cascade.apply(declarations("display:block")?.as_slice(), Source::Inline);
-            assert!(cascade.style.visible);
+            assert_eq!(cascade.style.display, Display::Block);
         }
         Ok(())
     }

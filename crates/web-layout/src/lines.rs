@@ -62,6 +62,40 @@ impl Paragraph {
     }
 }
 
+const MAX_GLYPHS: usize = 64 << 10;
+
+enum Item {
+    Word { start: usize, end: usize, color: Color },
+    Break,
+}
+
+pub(super) struct Content {
+    text: String,
+    items: Buf<Item>,
+    word: Option<(usize, Color)>,
+}
+
+impl Content {
+    pub fn new() -> Self {
+        Self { text: String::new(), items: Buf::new(), word: None }
+    }
+
+    fn finish_word(&mut self) -> Result<()> {
+        if let Some((start, color)) = self.word.take() {
+            if self.items.as_slice().len() >= MAX_GLYPHS { return Err(Limit); }
+            self.items.push(Item::Word { start, end: self.text.len(), color });
+        }
+        Ok(())
+    }
+
+    pub fn line_break(&mut self) -> Result<()> {
+        self.finish_word()?;
+        if self.items.as_slice().len() >= MAX_GLYPHS { return Err(Limit); }
+        self.items.push(Item::Break);
+        Ok(())
+    }
+}
+
 pub(super) struct Lines<'a> {
     font: Option<&'a mut dyn Font>,
     bytes: usize,
@@ -71,29 +105,44 @@ pub(super) struct Lines<'a> {
 
 impl<'a> Lines<'a> {
     pub fn new(font: Option<&'a mut dyn Font>) -> Self {
-        Self { font, bytes: 1 << 20, glyphs: 64 << 10, paragraphs: Buf::new() }
+        Self { font, bytes: 1 << 20, glyphs: MAX_GLYPHS, paragraphs: Buf::new() }
     }
 
-    pub fn append(&mut self, text: &mut String, fragment: &str) -> Result<()> {
+    pub fn append(&mut self, content: &mut Content, fragment: &str, color: Color) -> Result<()> {
         self.bytes = self.bytes.checked_sub(fragment.len()).ok_or(Limit)?;
-        text.push_str(fragment);
+        for part in fragment.split_inclusive(|c: char| c.is_ascii_whitespace()) {
+            let word = part.trim_ascii_end();
+            if !word.is_empty() {
+                let (start, ink) = *content.word.get_or_insert((content.text.len(), color));
+                if color != ink { return Err(Unsupported("color change within a word")); }
+                if content.text.len() - start + word.len() > 4096 { return Err(Limit); }
+                content.text.push_str(word);
+            }
+            if word.len() < part.len() { content.finish_word()?; }
+        }
         Ok(())
     }
 
-    pub fn format(&mut self, text: &str, width: f64, color: Color) -> Result<Option<usize>> {
-        let mut words = text.split_ascii_whitespace().peekable();
-        if words.peek().is_none() { return Ok(None); }
+    pub fn format(&mut self, mut content: Content, width: f64) -> Result<Option<usize>> {
+        content.finish_word()?;
+        if content.items.as_slice().is_empty() { return Ok(None); }
         let font = self.font.as_deref_mut().ok_or(Unsupported("text layout"))?;
         let Metrics { baseline, line_height, space_advance } = font.metrics()?;
         if bounded(line_height)? <= 0. || bounded(space_advance)? <= 0.
             || !(0.0..=line_height).contains(&baseline) {
             return Err(Limit);
         }
-        let mut paragraph = Paragraph { height: line_height, width: 0., glyphs: Buf::new() };
+        let mut paragraph = Paragraph { height: 0., width: 0., glyphs: Buf::new() };
         let mut cursor = 0.;
         let mut top = 0.;
-        for word in words {
-            if word.len() > 4096 { return Err(Limit); }
+        for item in content.items.as_slice() {
+            if top == paragraph.height { paragraph.height = bounded(top + line_height)?; }
+            let Item::Word { start, end, color } = *item else {
+                top = paragraph.height;
+                cursor = 0.;
+                continue;
+            };
+            let word = content.text.get(start..end).ok_or(Limit)?;
             if !word.bytes().all(|b| b.is_ascii_graphic()) {
                 return Err(Unsupported("non-Roman text"));
             }
@@ -143,6 +192,14 @@ mod tests {
     const NORMAL: Metrics = Metrics { baseline: 12., line_height: 17., space_advance: 3.5 };
     const LETTER: Glyph = Glyph { id: 7, advance: 5.25, x_offset: -0.25, y_offset: 1. };
 
+    impl Lines<'_> {
+        fn plain(&mut self, text: &str, width: f64) -> Result<Option<usize>> {
+            let mut content = Content::new();
+            self.append(&mut content, text, BLACK)?;
+            self.format(content, width)
+        }
+    }
+
     struct Face {
         metrics: Metrics,
         glyphs: [Glyph; 3],
@@ -164,41 +221,41 @@ mod tests {
     fn shaped_words_fit_exactly_without_leading_or_trailing_spaces() -> Result<()> {
         let mut face = Face { metrics: NORMAL, glyphs: [LETTER; 3] };
         let mut lines = Lines::new(Some(&mut face));
-        let mut text = String::new();
-        lines.append(&mut text, "  f")?;
-        lines.append(&mut text, "i\t\r\n a  bbb \n")?;
         let color = Color([12, 34, 56, 78]);
-        assert_eq!(lines.format(&text, 14., color)?, Some(0));
+        let mut content = Content::new();
+        lines.append(&mut content, "  f", color)?;
+        lines.append(&mut content, "i\t\r\n a  bbb \n", color)?;
+        assert_eq!(lines.format(content, 14.)?, Some(0));
         let paragraph = &lines.paragraphs.as_slice()[0];
         assert_eq!((paragraph.width, paragraph.height), (15.75, 34.));
         let expected = [(-0.25, 13.), (8.5, 13.), (-0.25, 30.), (5., 30.), (10.25, 30.)]
             .map(|(x, y)| PositionedGlyph { id: 7, x, y, color });
         assert_eq!(paragraph.glyphs.as_slice(), expected);
-        lines.format("fi a", 13.99, color)?;
+        lines.plain("fi a", 13.99)?;
         assert_eq!(lines.paragraphs.as_slice()[1].height, 34.);
-        assert_eq!(lines.format("a-b", 10., color), Err(Unsupported("intra-word line breaking")));
+        assert_eq!(lines.plain("a-b", 10.), Err(Unsupported("intra-word line breaking")));
         Ok(())
     }
 
     #[test]
     fn whitespace_needs_no_face_and_no_line() {
         let mut lines = Lines::new(None);
-        assert_eq!(lines.format(" \n\t\r", 0., BLACK), Ok(None));
-        assert_eq!(lines.format(" a ", 20., BLACK), Err(Unsupported("text layout")));
+        assert_eq!(lines.plain(" \n\t\r", 0.), Ok(None));
+        assert_eq!(lines.plain(" a ", 20.), Err(Unsupported("text layout")));
     }
 
     #[test]
     fn work_bounds_apply_across_paragraphs_and_before_shaping() -> Result<()> {
         let mut face = Face { metrics: NORMAL, glyphs: [LETTER; 3] };
         let mut lines = Lines::new(Some(&mut face));
-        lines.bytes = 4;
-        let mut text = String::new();
-        lines.append(&mut text, "a bb")?;
-        assert_eq!(lines.append(&mut text, " "), Err(Limit));
+        assert_eq!(lines.plain(&"x".repeat(4097), 1.), Err(Limit));
+        lines.bytes = 5;
+        let mut text = Content::new();
+        lines.append(&mut text, "a bb", BLACK)?;
+        assert_eq!(lines.append(&mut text, "  ", BLACK), Err(Limit));
         lines.glyphs = 3;
-        lines.format(&text, 0., BLACK)?;
-        assert_eq!(lines.format("a", 1., BLACK), Err(Limit));
-        assert_eq!(lines.format(&"x".repeat(4097), 1., BLACK), Err(Limit));
+        lines.format(text, 0.)?;
+        assert_eq!(lines.plain("a", 1.), Err(Limit));
         Ok(())
     }
 
@@ -206,7 +263,7 @@ mod tests {
     fn reject_unavailable_glyphs_and_invalid_metrics() {
         let mut face = Face { metrics: NORMAL, glyphs: [LETTER; 3] };
         for text in ["!", "あ", "א"] {
-            assert!(matches!(Lines::new(Some(&mut face)).format(text, 20., BLACK), Err(Unsupported(_))));
+            assert!(matches!(Lines::new(Some(&mut face)).plain(text, 20.), Err(Unsupported(_))));
         }
         for metrics in [
             Metrics { baseline: f64::NAN, ..NORMAL },
@@ -215,7 +272,7 @@ mod tests {
             Metrics { space_advance: f64::INFINITY, ..NORMAL },
         ] {
             face.metrics = metrics;
-            assert_eq!(Lines::new(Some(&mut face)).format("a", 20., BLACK), Err(Limit));
+            assert_eq!(Lines::new(Some(&mut face)).plain("a", 20.), Err(Limit));
         }
         face.metrics = NORMAL;
         for glyph in [
@@ -224,7 +281,7 @@ mod tests {
             Glyph { y_offset: f64::NAN, ..LETTER },
         ] {
             face.glyphs[0] = glyph;
-            assert_eq!(Lines::new(Some(&mut face)).format("a", 20., BLACK), Err(Limit));
+            assert_eq!(Lines::new(Some(&mut face)).plain("a", 20.), Err(Limit));
         }
     }
 }
