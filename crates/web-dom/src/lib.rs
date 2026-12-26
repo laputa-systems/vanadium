@@ -47,6 +47,12 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// Total node budget including the document, implied elements and text.
 pub const MAX_NODES: usize = 8192;
 
+/// Maximum growth in live attribute storage per document beyond its source.
+pub const ATTRIBUTE_BUDGET: usize = 1 << 20;
+
+/// The HTML tokenizer admits names up to 128 UTF-8 bytes.
+pub const MAX_ATTRIBUTE_NAME: usize = 128;
+
 /// HTML element names and attributes are stored in normalized form, in source order.
 #[derive(Debug)]
 pub struct Element {
@@ -58,6 +64,26 @@ impl Element {
     /// Value of a normalized attribute name, including the empty string when present.
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attributes.as_slice().iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+    }
+
+    fn check_mutation(&self, name: &str, value: Option<&str>) -> Result<()> {
+        if name.starts_with("on") { return Err(Error::Unsupported("event handler")); }
+        let resource = matches!(name, "src" | "srcset" | "srcdoc" | "href" | "xlink:href" | "action"
+            | "formaction" | "ping" | "poster" | "background" | "manifest" | "nonce" | "attributionsrc");
+        let metadata = matches!(self.tag.as_str(), "link" | "style" | "script" | "meta")
+            && !matches!(name, "id" | "class" | "lang" | "dir" | "hidden")
+            && !name.starts_with("data-") && !name.starts_with("aria-");
+        if resource || metadata { return Err(Error::Unsupported("active or resource attribute")); }
+        if name == "style" && let Some(css) = value {
+            if css.contains(['\\', '@']) { return Err(Error::Unsupported("CSS escape or at-rule")); }
+            for (i, _) in css.match_indices('(') {
+                let function = css[..i].rsplit([':', ' ', '\t', '\n', '\r', '\x0c', ',']).next().unwrap_or("");
+                if !["rgb", "rgba", "hsl", "hsla", "hwb"].iter().any(|f| function.eq_ignore_ascii_case(f)) {
+                    return Err(Error::Unsupported("inline style function"));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -89,12 +115,63 @@ impl fmt::Debug for Node {
 }
 
 impl Node {
-    /// Immutable payload without managed references.
+    /// Snapshot without managed references. Read it again after running script.
     pub fn data(&self) -> impl Deref<Target = Data> + use<> { self.data.get().get() }
+
+    /// Replace or remove a normalized HTML attribute, returning the document's
+    /// remaining growth budget. The caller starts with [`ATTRIBUTE_BUDGET`].
+    /// The old snapshot stays valid until the last reader releases it.
+    ///
+    /// # Errors
+    /// A rejected update leaves the node and budget unchanged. Resource and
+    /// active-content changes need host support. HTML limits also apply here.
+    pub fn update_attribute(&self, name: &str, value: Option<&str>, remaining: usize) -> Result<usize> {
+        let data = self.data();
+        let Data::Element(element) = &*data else { return Err(Error::Unsupported("non-element attribute")); };
+        if name.len() > MAX_ATTRIBUTE_NAME { return Err(Error::Limit); }
+        if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            return Err(Error::Unsupported("non-normalized HTML attribute"));
+        }
+        if value.is_some() && (name.is_empty() || name.contains(['\0', '\t', '\n', '\x0c', '\r', ' ', '/', '>', '='])) {
+            return Err(Error::Unsupported("InvalidCharacterError DOMException"));
+        }
+        let old = element.attr(name);
+        if old.is_none() && value.is_none() { return Ok(remaining); }
+        element.check_mutation(name, value)?;
+        if old == value { return Ok(remaining); }
+        let entries = element.attributes.as_slice();
+        if value.is_some_and(|value| value.len() > ATTRIBUTE_BUDGET) || (old.is_none() && entries.len() >= 64) {
+            return Err(Error::Limit);
+        }
+        let charge = |text: &str| size_of::<(String, String)>() + name.len() + text.len();
+        let remaining = remaining.checked_add(old.map_or(0, charge))
+            .and_then(|available| available.checked_sub(value.map_or(0, charge))).ok_or(Error::Limit)?;
+        let mut attributes = Buf::new();
+        for (key, text) in entries {
+            if key != name {
+                attributes.push((key.clone(), text.clone()));
+            } else if let Some(value) = value {
+                attributes.push((key.clone(), value.to_owned()));
+            }
+        }
+        if old.is_none() && let Some(value) = value {
+            attributes.push((name.to_owned(), value.to_owned()));
+        }
+        self.data.set(Shared::new(Data::Element(Element { tag: element.tag.clone(), attributes })));
+        Ok(remaining)
+    }
 
     /// The parent node number, absent on the document.
     pub fn parent(&self) -> Option<usize> {
         self.parent.get()?.borrow().map(|node| node.number.get())
+    }
+
+    fn checked_parent(&self, number: usize) -> Result<usize> {
+        match self.parent() {
+            Some(parent) if parent < number => Ok(parent),
+            None if number == 0 => Ok(0),
+            _ => Err(Error::Limit),
+        }
     }
 
     /// First node beyond the subtree, after parsing finishes.
@@ -191,17 +268,30 @@ impl<'a> Tree<'a> {
         Ok(())
     }
 
+    /// Publish the current subtree ranges before running script. Walk at most
+    /// one node per open ancestor, leaving the insertion point unchanged.
+    ///
+    /// # Errors
+    /// Returns [`Error::Limit`] for a missing node or an invalid parent.
+    pub fn checkpoint(&self) -> Result<()> {
+        let end = self.count();
+        let mut number = self.current;
+        loop {
+            let node = self.node(number)?;
+            let parent = node.checked_parent(number)?;
+            node.end.set(end);
+            if number == 0 { return Ok(()); }
+            number = parent;
+        }
+    }
+
     /// Finish the current element, or the document when no elements remain open.
     ///
     /// # Errors
     /// Returns [`Error::Limit`] for an unavailable node or invalid parent.
     pub fn close(&mut self) -> Result<()> {
         let node = self.node(self.current)?;
-        self.current = match node.parent() {
-            Some(parent) if parent < self.current => parent,
-            None if self.current == 0 => 0,
-            _ => return Err(Error::Limit),
-        };
+        self.current = node.checked_parent(self.current)?;
         node.end.set(self.count());
         Ok(())
     }
@@ -232,6 +322,51 @@ mod tests {
     }
 
     #[test]
+    fn attribute_growth_is_bounded_and_replacement_releases_storage() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        tree.append(Data::Element(Element { tag: "div".into(), attributes: Buf::new() })).unwrap();
+        let node = tree.node(1).unwrap();
+        let budget = node.update_attribute("id", Some("old"), ATTRIBUTE_BUDGET).unwrap();
+        let snapshot = node.data();
+        let full = "z".repeat(ATTRIBUTE_BUDGET);
+        assert_eq!(node.update_attribute("id", Some(&full), budget), Err(Error::Limit));
+        let Data::Element(unchanged) = &*node.data() else { panic!() };
+        assert_eq!(unchanged.attr("id"), Some("old"));
+        let remaining = node.update_attribute("class", Some(&full[..budget - 5 - size_of::<(String, String)>()]), budget).unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(node.update_attribute("id", Some("longer"), remaining), Err(Error::Limit));
+        let remaining = node.update_attribute("class", None, remaining).unwrap();
+        assert_eq!(remaining, budget);
+        let remaining = node.update_attribute("id", Some("new"), remaining).unwrap();
+        assert_eq!(remaining, budget);
+        let Data::Element(original) = &*snapshot else { panic!() };
+        assert_eq!(original.attr("id"), Some("old"));
+        assert_eq!(node.update_attribute("id", None, remaining), Ok(ATTRIBUTE_BUDGET));
+    }
+
+    #[test]
+    fn checkpoints_publish_only_open_ranges_without_closing_the_tree() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        for tag in ["body", "div"] {
+            tree.append(Data::Element(Element { tag: tag.into(), attributes: Buf::new() })).unwrap();
+        }
+        tree.append(Data::Text("one".into())).unwrap();
+        tree.checkpoint().unwrap();
+        assert_eq!(tree.current(), 2);
+        for i in 0..=2 { assert_eq!(tree.node(i).unwrap().end(), 4); }
+        tree.close().unwrap();
+        tree.append(Data::Text("two".into())).unwrap();
+        tree.checkpoint().unwrap();
+        assert_eq!(tree.current(), 1);
+        assert_eq!(tree.node(0).unwrap().end(), 5);
+        assert_eq!(tree.node(1).unwrap().end(), 5);
+        assert_eq!(tree.node(2).unwrap().end(), 4);
+        assert_eq!(tree.node(4).unwrap().parent(), Some(1));
+    }
+
+    #[test]
     fn closing_cannot_stall_on_a_missing_or_cyclic_parent() {
         let cx = Context::new(8 << 20, false).unwrap();
         let mut tree = Tree::new(&cx).unwrap();
@@ -240,8 +375,10 @@ mod tests {
         let child = tree.index.handle(1).unwrap();
         let node = child.borrow().unwrap();
         node.parent.set(Some(child));
+        assert_eq!(tree.checkpoint(), Err(Error::Limit));
         assert_eq!(tree.close(), Err(Error::Limit));
         node.parent.set(None);
+        assert_eq!(tree.checkpoint(), Err(Error::Limit));
         assert_eq!(tree.close(), Err(Error::Limit));
     }
 }
