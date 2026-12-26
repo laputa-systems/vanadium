@@ -92,6 +92,9 @@ fn one_budget_covers_all_candidates_and_list_members() {
         format!(r#"document.querySelector("{selector}")"#),
         format!(r#"document.querySelector('div').matches("{selector},{selector}")"#),
         format!("document.querySelector('{}html')", "body,".repeat(64)),
+        format!(r#"document.querySelector('div').matches(":not(:is({selector}, :where({selector})))")"#),
+        format!("document.querySelector(':is({}html)')", ".,".repeat(64)),
+        format!("document.querySelector('{}html{}')", ":where(".repeat(17), ")".repeat(17)),
     ] {
         check(&page, &format!("try {{ {query}; false }} catch (e) {{ e instanceof RangeError }}"));
     }
@@ -114,5 +117,82 @@ fn query_and_render_agree_after_attribute_changes() {
         let frame = page.render(view).unwrap();
         assert_eq!(frame.as_slice().len(), 64);
         assert!(frame.as_slice().chunks_exact(4).all(|pixel| pixel == expected));
+    }
+}
+
+#[test]
+fn nested_functions_preserve_scope_sibling_positions_and_tree_order() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<!doctype html><body><main id=box><p id=a class=hit data-x='),]}('></p>text<!--gap-->\
+        <b id=b></b><p id=c class=hit></p></main><p id=d></p>";
+    let page = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    check(&page, "let box = document.getElementById('box'); let rows; box !== null");
+    for (selector, ids) in [
+        (":is(.hit,#b)", "abc"),
+        (":where(:scope > p:not(:last-child, #x), #b)", "ab"),
+        (":not(:is(.hit, #b))", ""),
+        (":is(, #a, .,#c,)", "ac"),
+        (":is()", ""),
+        (":where(!!)", ""),
+        (":is(:unknown, .hit)", "ac"),
+        (":where(:not(, #a), #b)", "b"),
+        (":not(:where(#b, :bad))", "ac"),
+        (":is(main > p:nth-child(3),#a)", "ac"),
+        (":is([data-x='),]}('],#b)", "ab"),
+        ("#a:not(:where(#b)),:is(#c,#d)", "ac"),
+        (":IS(:WHERE(.hit),:not(#b))", "ac"),
+        (":is(::before, #b)", "b"),
+        (":is(> p, #b)", "b"),
+        (":not(#x, .hit)", "b"),
+        (":not(:scope > p)", "b"),
+        (":is(:bad(), :unknown, #c)", "c"),
+        (":is(:unknown(1, #a, .hit), .hit[a, #b, #c])", ""),
+    ] {
+        let mut script = format!(r#"rows = box.querySelectorAll("{selector}"); rows.length === {}"#, ids.len());
+        for (index, id) in ids.chars().enumerate() {
+            script.push_str(&format!(" && rows[{index}].id === '{id}'"));
+        }
+        check(&page, &script);
+    }
+    check(&page, "let first = box.querySelector(':is(body > main > .hit)'); \
+        first.matches(':is(:scope, #x):not(:last-child)') && first.closest(':where(main, #x)') === box");
+    cx.heap().collect();
+    check(&page, "first.removeAttribute('class'); !first.matches(':is(.hit)') && \
+        box.querySelector(':where(.hit)').id === 'c'");
+    for (selector, reason) in [
+        (":not()", "invalid CSS selector"),
+        (":not(#a,)", "invalid CSS selector"),
+        (":not(.hit, :unknown)", "invalid CSS selector"),
+        (":where(*, :hover)", "CSS pseudo-class"),
+        (":is(:not(:has(p)), p)", "CSS pseudo-class"),
+    ] {
+        let script = format!("box.querySelectorAll('{selector}')");
+        assert!(page.evaluate(source(&script).as_slice()).is_err());
+        assert_eq!(cx.take_stop(), Some(Stop::Unsupported(reason)), "{selector}");
+    }
+}
+
+#[test]
+fn cascade_uses_the_strongest_valid_branch_and_zero_for_where() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let red = [255, 0, 0, 255];
+    let blue = [0, 0, 255, 255];
+    for (selector, competitor, expected) in [
+        (":is(#absent,body)", "body.x", blue),
+        (":where(#target)", "body", red),
+        ("body:not(#absent,.other)", "body.x", blue),
+        ("body:is(.x,body)", "body.x", red),
+        ("body:where(.x,#target)", ".x", red),
+        (":is(:where(#target),.x)", "body", blue),
+        (":is(#bogus!,body)", "body.x", red),
+        (":is(#bad:not(),body)", "body.x", red),
+    ] {
+        let html = format!("<!doctype html><style>body{{margin:0}} {selector}{{background:blue}} \
+            {competitor}{{background:red}}</style><body id=target class=x>");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Inline).unwrap();
+        check(&page, &format!("document.body.matches('{selector}')"));
+        let frame = page.render(web_page::Viewport { width: 4, height: 4, scale: 1 }).unwrap();
+        assert_eq!(frame.as_slice().len(), 64);
+        assert!(frame.as_slice().chunks_exact(4).all(|pixel| pixel == expected), "{selector} vs {competitor}");
     }
 }
