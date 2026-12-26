@@ -8,7 +8,12 @@ fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 }
 
 pub fn initialize(cx: &Context) -> JsResult<()> {
+    cx.install_constructor(js_builtins_string::STRING, Intrinsic::String, Intrinsic::StringPrototype)?;
     cx.set_hooks(Hooks { call: js_interpreter::invoke, construct: js_interpreter::invoke, ..Hooks::default() });
+    for (name, value) in [("undefined", Value::undefined()), ("NaN", Value::number(f64::NAN)), ("Infinity", Value::number(f64::INFINITY))] {
+        cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, false, false, false))?;
+    }
+    cx.define_property(cx.global(), cx.key("globalThis")?, Descriptor::data(cx.global_this(), true, false, true))?;
     cx.install(cx.global(), &[method("print", 1, print)])
 }
 
@@ -51,6 +56,8 @@ mod tests {
         assert_eq!(script(&cx, "add(4, 5)")?.as_number(), Some(9.));
         let error = script(&cx, "function fail() { throw 'boom'; } fail()").unwrap_err();
         assert!(cx.strict_equals(error.exception()?, cx.string("boom")?));
+        script(&cx, "try { fail() } catch (e) { print(e) }")?;
+        assert!(cx.strict_equals(cx.state(), cx.string("boom")?));
         assert_eq!(cx.heap().registers().top(), 0);
         Ok(())
     }

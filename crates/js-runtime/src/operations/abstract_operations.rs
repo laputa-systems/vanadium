@@ -11,6 +11,28 @@ fn bigint(v: Value) -> Option<Shared<js_numbers::BigInt>> {
 }
 
 impl Context {
+    pub fn instance_of(&self, value: Value, target: Value) -> JsResult<bool> {
+        if target.downcast::<Object>().is_none() { return Err(self.type_error("Right-hand side of 'instanceof' is not an object")); }
+        let method = self.get(target, self.well_known(Symbol::HasInstance)?)?;
+        if !method.same_bits(Value::undefined()) && !method.same_bits(Value::null()) {
+            return Ok(self.to_boolean(self.call(method, target, &[value])?));
+        }
+        if !self.is_callable(target) { return Err(self.type_error("Right-hand side of 'instanceof' is not callable")); }
+        self.ordinary_has_instance(target, value)
+    }
+
+    pub fn ordinary_has_instance(&self, target: Value, mut value: Value) -> JsResult<bool> {
+        if !self.is_callable(target) || value.downcast::<Object>().is_none() { return Ok(false); }
+        let proto = self.get(target, self.key("prototype")?)?;
+        if proto.downcast::<Object>().is_none() { return Err(self.type_error("Function has non-object prototype in instanceof check")); }
+        loop {
+            self.poll()?;
+            value = self.prototype(value)?;
+            if value.same_bits(Value::null()) { return Ok(false); }
+            if value.same_bits(proto) { return Ok(true); }
+        }
+    }
+
     pub fn type_of(&self, value: Value) -> &'static str {
         if value.same_bits(Value::undefined()) { "undefined" }
         else if value.as_bool().is_some() { "boolean" }

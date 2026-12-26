@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+js-builtins-string = { path = "../js-builtins-string" }
 js-interpreter = { path = "../js-interpreter" }
 js-runtime = { path = "../js-runtime" }
 js-parser = { path = "../js-parser" }

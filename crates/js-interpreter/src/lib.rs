@@ -4,6 +4,7 @@ mod compile;
 mod execute;
 pub use execute::invoke;
 
+use std::cell::Cell;
 use js_parser::Op;
 use js_runtime::{Buf, Context, JsResult, List, Shared, Value, cell};
 
@@ -11,6 +12,17 @@ use js_runtime::{Buf, Context, JsResult, List, Shared, Value, cell};
 enum Instruction {
     Constant(usize),
     Load(usize),
+    LoadOrUndefined(usize),
+    Set(usize),
+    Get(usize),
+    Put(usize),
+    ToKey,
+    Unary(Op),
+    Jump(usize),
+    Branch(bool, usize),
+    SaveEnvironment(usize),
+    Catch(Option<usize>),
+    ExitScope,
     Save(usize),
     This,
     Closure(usize),
@@ -20,11 +32,15 @@ enum Instruction {
     Unsupported(&'static str),
     Binary(Op, usize),
     Call(usize, usize),
+    Construct(usize, usize),
     End,
 }
 
+struct Handler { start: usize, end: usize, target: usize, saved: usize }
+
 struct Code {
-    instructions: Buf<Instruction>,
+    instructions: Buf<Cell<Instruction>>,
+    handlers: Buf<Handler>,
     registers: usize,
     name: String,
     strict: bool,

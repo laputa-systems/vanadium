@@ -101,7 +101,28 @@ fn dispatch(cx: &Context, mut current: Gc<Frame>) -> JsResult<Value> {
     loop {
         cx.poll()?;
         let frame = current.borrow().ok_or(Limit)?;
-        match execute(cx, current, &frame, acc)? {
+        let result = match execute(cx, current, &frame, acc) {
+            Ok(result) => result,
+            Err(error) => {
+                acc = error.exception()?;
+                loop {
+                    cx.poll()?;
+                    let unwinding = current.borrow().ok_or(Limit)?;
+                    let pc = unwinding.pc.get().saturating_sub(1);
+                    let code = unwinding.code.get().borrow().ok_or(Limit)?.code.get().get();
+                    if let Some(handler) = code.handlers.as_slice().iter().find(|h| h.start <= pc && pc < h.end) {
+                        let saved = cx.heap().registers().get(unwinding.base.get() + handler.saved);
+                        unwinding.environment.set(saved.downcast::<Environment>().ok_or(Limit)?);
+                        unwinding.pc.set(handler.target);
+                        break;
+                    }
+                    cx.heap().registers().truncate(unwinding.base.get());
+                    current = unwinding.parent.get().ok_or(error)?;
+                }
+                continue;
+            }
+        };
+        match result {
             Control::Enter(child) => {
                 current = child;
                 acc = Value::undefined();
@@ -124,40 +145,108 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
     let registers = cx.heap().registers();
     let base = frame.base.get();
     let constant = |i| body.constants.get().get(i).ok_or(Limit);
-    let env = frame.environment.get();
     loop {
+        let env = frame.environment.get();
         cx.poll()?;
         let pc = frame.pc.get();
-        let instruction = *code.instructions.as_slice().get(pc).ok_or(Limit)?;
+        let instruction = code.instructions.as_slice().get(pc).ok_or(Limit)?.get();
         frame.pc.set(pc + 1);
         match instruction {
             Constant(i) => acc = constant(i)?,
-            Load(i) => {
+            Load(i) | LoadOrUndefined(i) => {
                 let key = cx.to_property_key(constant(i)?)?;
-                let object = resolve(cx, env, key)?.ok_or_else(|| cx.reference_error("is not defined"))?;
-                acc = cx.get(object, key)?;
+                acc = match resolve(cx, env, key)? {
+                    Some(object) => cx.get(object, key)?,
+                    None if matches!(instruction, LoadOrUndefined(_)) => Value::undefined(),
+                    None => return Err(cx.reference_error("is not defined")),
+                };
             }
+            Set(i) => {
+                let key = cx.to_property_key(constant(i)?)?;
+                let object = match resolve(cx, env, key)? {
+                    Some(object) => object,
+                    None if code.strict => return Err(cx.reference_error("is not defined")),
+                    None => cx.global(),
+                };
+                if !cx.set_with_receiver(object, key, acc, object)? && code.strict {
+                    return Err(cx.type_error("Cannot assign to read only property"));
+                }
+            }
+            ToKey => acc = cx.key_value(cx.to_property_key(acc)?)?,
+            Get(i) => {
+                let receiver = registers.get(base + i);
+                let key = cx.to_property_key(acc)?;
+                acc = if let Some(f) = frame.callee.get().downcast::<Function>() {
+                    cx.get_cached(f, pc, receiver, key)?
+                } else { cx.get(receiver, key)? };
+            }
+            Put(i) => {
+                let receiver = registers.get(base + i);
+                let key = cx.to_property_key(registers.get(base + i + 1))?;
+                if code.strict && let Some(f) = frame.callee.get().downcast::<Function>() {
+                    cx.set_cached(f, pc, receiver, key, acc)?;
+                } else if !cx.set_with_receiver(cx.to_object(receiver)?, key, acc, receiver)? && code.strict {
+                    return Err(cx.type_error("Cannot assign to read only property"));
+                }
+            }
+            Jump(to) => frame.pc.set(to),
+            Branch(test, to) => if cx.to_boolean(acc) == test { frame.pc.set(to); },
+            SaveEnvironment(i) => { registers.set(base + i, env.into()); }
+            Catch(name) => {
+                let bindings = cx.object_with_prototype(Value::null())?;
+                if let Some(i) = name { cx.define(bindings, cx.to_property_key(constant(i)?)?, acc)?; }
+                let receiver = env.borrow().ok_or(Limit)?.receiver.get();
+                frame.environment.set(cx.heap().try_alloc(Environment::new(Some(env), bindings, receiver))?);
+            }
+            ExitScope => frame.environment.set(env.borrow().ok_or(Limit)?.parent.get().ok_or(Limit)?),
+            Unary(op) => acc = match op {
+                Op::Not => Value::bool(!cx.to_boolean(acc)),
+                Op::TypeOf => cx.string(cx.type_of(acc))?,
+                Op::Sub => Value::number(-cx.to_number(acc)?),
+                Op::Add => Value::number(cx.to_number(acc)?),
+                Op::Void => Value::undefined(),
+                _ => return Err(cx.unsupported(op.as_str())),
+            },
             Save(i) => { registers.set(base + i, acc); }
             This => acc = env.borrow().ok_or(Limit)?.receiver.get(),
             Closure(i) => acc = closure(cx, constant(i)?, env)?,
             Declare(i) => cx.define(env.borrow().ok_or(Limit)?.bindings.get(), cx.to_property_key(constant(i)?)?, acc)?,
             Throw => return Err(cx.throw(acc)),
-            Binary(Op::Add, i) => acc = cx.add(registers.get(base + i), acc)?,
-            Binary(op, _) => return Err(cx.unsupported(op.as_str())),
-            Call(i, count) => {
+            Binary(op, i) => {
+                let left = registers.get(base + i);
+                acc = match op {
+                    Op::StrictEq => Value::bool(cx.strict_equals(left, acc)),
+                    Op::StrictNe => Value::bool(!cx.strict_equals(left, acc)),
+                    Op::Add => cx.add(left, acc)?,
+                    Op::Div => Value::number(cx.to_number(left)? / cx.to_number(acc)?),
+                    Op::Sub => Value::number(cx.to_number(left)? - cx.to_number(acc)?),
+                    Op::Mul => Value::number(cx.to_number(left)? * cx.to_number(acc)?),
+                    Op::Comma => acc,
+                    Op::In => {
+                        if acc.downcast::<Object>().is_none() { return Err(cx.type_error("Cannot use 'in' operator")); }
+                        Value::bool(cx.has(acc, cx.to_property_key(left)?)?)
+                    }
+                    Op::InstanceOf => Value::bool(cx.instance_of(left, acc)?),
+                    _ => return Err(cx.unsupported(op.as_str())),
+                };
+            }
+            Call(i, count) | Construct(i, count) => {
                 let args = cx.list();
                 for j in 0..count {
                     cx.poll()?;
-                    args.push(cx.heap(), registers.get(base + i + 1 + j))?;
+                    args.push(cx.heap(), registers.get(base + i + 2 + j))?;
                 }
                 let callee = registers.get(base + i);
-                let receiver = Value::undefined();
+                let receiver = registers.get(base + i + 1);
+                let construct = matches!(instruction, Construct(..));
+                let target = if construct { callee } else { Value::undefined() };
                 if let Some(f) = callee.downcast::<Function>().and_then(Gc::borrow)
                     && f.native.get().is_none() && Value::from(cx.realm()).same_bits(f.realm.get().into()) {
-                    let child = enter(cx, Some(current), callee, receiver, Value::undefined(), args)?;
+                    let child = enter(cx, Some(current), callee, receiver, target, args)?;
                     return Ok(Control::Enter(child));
                 }
-                acc = cx.call_list(callee, receiver, args)?;
+                acc = if construct { cx.construct_list(callee, args, target)? }
+                    else { cx.call_list(callee, receiver, args)? };
             }
             End | Return => return Ok(Control::Return(acc)),
             Unsupported(name) => return Err(cx.unsupported(name)),
