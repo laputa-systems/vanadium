@@ -10,6 +10,7 @@ const CLIMB: &str = env!("CARGO_BIN_EXE_climb");
 const ENGINE: &str = include_str!("engine.sh");
 const PAGE: &str = include_str!("page.sh");
 const HILL: &str = include_str!("../../../scripts/hill.sh");
+const MAKEFILE: &str = include_str!("../../../Makefile");
 
 const TESTS: [(&str, &str); 9] = [
     ("built-ins/Map/good.js", "/*---\nflags: [noStrict]\n---*/\n"),
@@ -179,6 +180,20 @@ fn holds(text: &str, lines: &[&str]) {
     for line in lines {
         assert!(text.contains(line), "no {line:?} in {text}");
     }
+}
+
+#[test]
+fn executable_tests_leave_the_development_shell_for_grading() {
+    let project = Project::new("honest");
+    project.write("Makefile", MAKEFILE);
+    project.write("driver", "set -eu\ncase $1 in\n\
+        test) echo unoptimized >target/debug/vsh; touch tested ;;\n\
+        build) echo development >target/debug/vsh ;;\n\
+        *) exit 1 ;;\n\
+        esac\n");
+    project.command(".", "make", &["CARGO=sh driver", "test"]).succeeds();
+    assert!(project.root.join("tested").is_file());
+    assert_eq!(fs::read_to_string(project.root.join("target/debug/vsh")).unwrap(), "development\n");
 }
 
 #[test]

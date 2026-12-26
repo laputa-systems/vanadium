@@ -18,6 +18,7 @@ build:
 
 test:
 	$(CARGO) test -q
+	$(MAKE) build
 
 sources:
 	sh scripts/sources.sh
@@ -29,7 +30,7 @@ lint:
 	CARGO_BUILD_WARNINGS=deny $(CARGO) check -q --all-targets
 	shellcheck --shell=sh --enable=check-extra-masked-returns scripts/*.sh tools/climb/tests/*.sh
 
-check: build lint test
+check: lint test
 	$(CLIMB) check
 
 next status: build
@@ -47,7 +48,7 @@ web: build
 show: build
 	@$(CLIMB) show '$(C)'
 
-unit: build lint test
+unit: lint test
 	@$(CLIMB) unit '$(U)'
 
 claim: build

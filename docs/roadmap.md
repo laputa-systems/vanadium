@@ -93,6 +93,7 @@ Measure from H3 on, but only to notice a wrong design early. Nothing waits for t
 ## Build loop
 
 - **Layout.** Crates without a heap come first: numbers, regexp, parser. Then one small, stable runtime crate. Then the interpreter and one crate per builtin family. A builtin edit must not rebuild the runtime.
+- **Profile.** Cargo's executable tests install test-profile shells at the development paths. Keep the unoptimized collector checks, then run the development build last. Grade that build on every lane.
 - **Lanes.** Each lane keeps its own target directory, and nothing shares a live one. kache serves dependencies and unchanged crates across lanes. Reuse lanes: the campaign host's disk is ext4, so a new worktree cannot clone a warm target.
 - **Admission.** On the campaign host, builds and test runs go through `cpu-slot` and `agent-admit`. Its agents share 24 processors and 32 GB, so plan for 4 to 6 lanes of 4 processors and 4 to 5 GB.
 - **Compiler.** Compare stock rustc and Forge on the real crates at H3.
