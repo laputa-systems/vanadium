@@ -93,6 +93,12 @@ web-test-report	expert	web-shell-font web-inspection-bounds	crates/web-page/src/
 web-inline-flow	expert	web-shell-font web-box-geometry web-flow	crates/web-layout crates/web-css/src/lib.rs crates/web-page/tests/lines.rs	-	-
 web-font-interface	expert	web-shell-font	crates/web-font crates/web-glyph-outlines crates/web-glyph-masks crates/web-shaping crates/wsh/src/main.rs	-	-
 web-raster-input	expert	web-font-leaves	crates/web-raster-2d	-	-
+web-dom-events	expert	web-node-api web-node-lists web-dom-errors	crates/web-api-dom crates/web-page/tests/events.rs	-	-
+web-pointer-messages	expert	web-box-messages web-fetch-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/input.rs	-	-
+web-request-queue	expert	web-shell-font web-embedder web-test-report	crates/web-page/src/window.rs crates/web-page/src/window/request.rs crates/web-page/src/window/tests.rs crates/web-page/src/live.rs crates/web-page/src/lib.rs crates/web-page/src/scripts.rs crates/web-page/tests/requests.rs	-	-
+web-live-input	expert	web-dom-events web-test-report web-pointer-messages web-inline-flow web-request-queue	crates/web-page/src/live.rs crates/web-page/src/live/input.rs crates/web-page/src/scripts.rs crates/web-page/tests/input.rs	-	-
+web-shell-options	expert	web-shell-font	crates/wsh/src/cli.rs	-	-
+web-async-messages	expert	web-pointer-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/request.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
