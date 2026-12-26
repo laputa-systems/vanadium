@@ -22,7 +22,8 @@ mod exception;
 mod lists;
 mod nodes;
 
-pub use events::{MouseInput, MouseKind, complete, dispatch_mouse};
+#[doc(inline)]
+pub use events::{MouseInput, MouseKind, complete, dispatch_mouse, listener_count};
 
 cell! { struct EventTarget: Object { first: Option<Gc<events::Listener>> } }
 cell! { struct Document: EventTarget {

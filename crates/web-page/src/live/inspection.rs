@@ -1,10 +1,10 @@
 use super::{Error, Page};
-use crate::scripts::poll;
+use crate::scripts::{failure, poll};
 use js_engine::{Buf, Lease};
 use std::num::NonZeroU32;
 use web_css::SelectorQuery;
 use web_dom::{Data, Node};
-use web_protocol::{NodeKind, MAX_DOM, MAX_NODES, MAX_SELECTOR};
+use web_protocol::{NodeKind, MAX_DOM, MAX_LISTENERS, MAX_NODES, MAX_SELECTOR};
 
 struct Entry {
     number: usize,
@@ -48,6 +48,29 @@ impl Page<'_> {
             }
             Ok(entry)
         }))
+    }
+
+    /// Return (node count, listener count) without running script or serializing the tree.
+    /// Include the document itself, implied elements, whitespace and every live
+    /// listener registered on these nodes.
+    ///
+    /// # Errors
+    /// Returns [Error::Interrupted] on cancellation, [Error::Limit] for invalid
+    /// counts or unavailable nodes and [Error::Failed] for invalid wrappers.
+    pub fn counters(&self) -> Result<(u32, u32), Error> {
+        poll(self.cx)?;
+        let tree = &self.loaded.tree;
+        let nodes = tree.count();
+        if !(1..=MAX_NODES).contains(&nodes) { return Err(Error::Limit); }
+        let mut listeners = 0_u32;
+        for number in 0..nodes {
+            let node = tree.node(number)?;
+            let count = web_api_dom::listener_count(self.cx, &node)
+                .map_err(|_| failure(self.cx, "counting event listeners"))?;
+            listeners = listeners.checked_add(u32::try_from(count).map_err(|_| Error::Limit)?)
+                .filter(|&total| total <= MAX_LISTENERS).ok_or(Error::Limit)?;
+        }
+        Ok((nodes as u32, listeners))
     }
 
     /// Copy the current DOM without running script. The document is node zero

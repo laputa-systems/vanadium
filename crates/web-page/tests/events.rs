@@ -1,5 +1,6 @@
 use js_engine::{Buf, Context, Goal, Stop, Value, evaluate, initialize_standard};
 use web_api_dom::{MouseInput, MouseKind, complete, dispatch_mouse, install};
+use web_page::{Answer, Error, FormResponse, Host, Page, Resource};
 
 const ITEM: usize = 4;
 
@@ -60,6 +61,8 @@ fn parser_script_in_a_second_realm_receives_trusted_input_on_the_same_tree() {
         }).unwrap();
         complete(&cx)?;
         complete(&cx)?;
+        assert_eq!(web_api_dom::listener_count(&cx, &tree.node(0).unwrap())?, 3);
+        assert_eq!(web_api_dom::listener_count(&cx, &tree.node(ITEM).unwrap())?, 2);
         check(&cx, "ready === 'loading!' && document.readyState === 'complete' &&
             item instanceof EventTarget && document instanceof EventTarget");
         cx.heap().collect();
@@ -161,6 +164,9 @@ fn full_depth_traversal_is_iterative_and_bad_indices_are_rejected() {
     }
     tree.checkpoint().unwrap();
     install(&cx, &tree).unwrap();
+    let last = tree.node(tree.count() - 1).unwrap();
+    assert_eq!(web_api_dom::listener_count(&cx, &last).unwrap(), 0);
+    assert!(last.wrapper().same_bits(Value::undefined()));
     check(&cx, "let total = 0;
         document.addEventListener('click', function(e) { total += e.eventPhase; }, true);
         document.addEventListener('click', function(e) { total += e.eventPhase; }); true");
@@ -213,4 +219,86 @@ fn unimplemented_dispatch_and_signal_options_are_stops() {
         assert!(evaluate(&cx, units.as_slice(), Goal::Script).is_err());
         assert_eq!(cx.take_stop(), Some(Stop::Unsupported(feature)));
     }
+}
+
+struct Inline;
+
+impl Host for Inline {
+    type Bytes = &'static [u8];
+
+    fn load(&mut self, _: &str, _: &str, _: web_page::Destination) -> Result<Resource<Self::Bytes>, Error> {
+        panic!("unexpected resource")
+    }
+
+    fn submit_form(&mut self, _: &str, _: &str, _: &[u8]) -> Result<FormResponse, Error> {
+        panic!("unexpected submission")
+    }
+
+    fn publish(&mut self, _: &str, _: u32, _: &[u16]) -> Result<(), Error> {
+        panic!("unexpected message")
+    }
+
+    fn present(&mut self, _: Answer<'_>) -> Result<(), Error> {
+        panic!("unexpected answer")
+    }
+}
+
+fn verify(page: &Page<'_>, script: &str) {
+    let mut source = Buf::new();
+    for unit in script.encode_utf16() { source.push(unit); }
+    assert_eq!(page.evaluate(source.as_slice()).unwrap().as_bool(), Some(true), "{script}");
+}
+
+#[test]
+fn document_counters_include_whitespace_and_live_registrations_only() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/a", b"<!doctype html><body> <div id=item><!--a--> </div>", &mut Inline).unwrap();
+    assert_eq!(page.counters(), Ok((9, 0)));
+    verify(&page, "let item = document.getElementById('item');
+        function cb() {}
+        item.addEventListener('click', cb);
+        true");
+    cx.heap().collect();
+    assert_eq!(page.counters(), Ok((9, 1)));
+    verify(&page, "item.addEventListener('click', cb, {once:true});
+        item.addEventListener('click', cb, true);
+        item.addEventListener('ignored', null);
+        document.addEventListener('click', cb);
+        item.firstChild.addEventListener('custom', cb);
+        item.lastChild.addEventListener('custom', cb);
+        true");
+    cx.heap().collect();
+    assert_eq!(page.counters(), Ok((9, 5)));
+    verify(&page, "item.removeEventListener('click', cb);
+        item.removeEventListener('click', cb);
+        let reads = 0;
+        Object.defineProperty(document, 'childNodes', {get() { reads++; throw 1; }});
+        Object.defineProperty(item, 'addEventListener', {get() { reads++; throw 2; }});
+        true");
+    let other = Page::load(&cx, "/b", b"", &mut Inline).unwrap();
+    assert_eq!(other.counters(), Ok((4, 0)));
+    cx.heap().collect();
+    assert_eq!(page.counters(), Ok((9, 4)));
+    verify(&page, "reads === 0");
+    cx.termination_flag().request();
+    assert_eq!(page.counters(), Err(Error::Interrupted));
+    assert_eq!(page.counters(), Ok((9, 4)));
+}
+
+#[test]
+fn counters_follow_once_and_mutation_during_readiness() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/ready", br#"<script>
+        function old() {}
+        function added() {}
+        document.addEventListener('readystatechange', function() {
+            document.removeEventListener('readystatechange', old);
+            document.body.addEventListener('click', added);
+        }, {once:true});
+        document.addEventListener('readystatechange', old);
+    </script>"#, &mut Inline).unwrap();
+    cx.heap().collect();
+    assert_eq!(page.counters(), Ok((6, 1)));
+    verify(&page, "document.body.removeEventListener('click', added); true");
+    assert_eq!(page.counters(), Ok((6, 0)));
 }
