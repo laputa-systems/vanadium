@@ -130,6 +130,8 @@ pub enum Answer<'a> {
 pub enum Error {
     /// The host interrupted loading or execution. Discard the partial document.
     Interrupted,
+    /// The browser could not complete a document cookie exchange.
+    CookieHost,
     Limit,
     Unavailable(String),
     Failed(&'static str),
@@ -140,6 +142,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Interrupted => f.write_str("page execution interrupted"),
+            Self::CookieHost => CookieError::Internal.fmt(f),
             Self::Limit => f.write_str("page resource limit"),
             Self::Unavailable(path) => write!(f, "unavailable resource {path:?}"),
             Self::Failed(reason) => f.write_str(reason),
@@ -148,7 +151,11 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if let Self::CookieHost = self { Some(&CookieError::Internal) } else { None }
+    }
+}
 
 /// The embedder owns all resource bytes and result sinks.
 pub trait Host {

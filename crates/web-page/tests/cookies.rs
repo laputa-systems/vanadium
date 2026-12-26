@@ -173,7 +173,26 @@ fn utf8_limits_and_host_loss_stop_only_the_current_turn() {
     browser.0 = Some(CookieHooks { read: || Err(CookieError::Internal), write: |_| Err(CookieError::Limit) });
     assert!(matches!(Page::load(&cx, "/", over, &mut browser), Err(Error::Limit)));
     let init = source("document.cookie");
-    assert!(matches!(Page::load_with_scripts(&cx, "/", b"", &mut browser, &[init.as_slice()]), Err(Error::Failed(_))));
+    assert!(matches!(Page::load_with_scripts(&cx, "/", b"", &mut browser, &[init.as_slice()]), Err(Error::CookieHost)));
+}
+
+#[test]
+fn cookie_transport_failure_survives_an_initial_script_without_a_live_page() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut browser = Browser(Some(CookieHooks {
+        read: || Err(CookieError::Internal), write: |_| Err(CookieError::Internal),
+    }));
+    let html = b"<script>try {document.cookie = 'a=b'} catch(e) {}</script>";
+    let error = Page::load(&cx, "/", html, &mut browser).err().expect("cookie host stopped loading");
+    assert_eq!(error, Error::CookieHost);
+    assert_eq!(error.to_string(), CookieError::Internal.to_string());
+    let cause = std::error::Error::source(&error).unwrap();
+    assert_eq!(cause.downcast_ref::<CookieError>(), Some(&CookieError::Internal));
+    assert_eq!(cx.take_stop(), None);
+    cx.termination_flag().request();
+    assert!(matches!(Page::load(&cx, "/", html, &mut browser), Err(Error::Interrupted)));
+    let page = Page::load(&cx, "/", b"<script>throw 17</script>", &mut browser).unwrap();
+    check(&page, "document.readyState === 'complete'");
 }
 
 struct Face;
@@ -196,8 +215,9 @@ fn xhr_callbacks_and_mouse_listeners_see_fresh_values_and_propagate_stops() {
         read: || match READS.fetch_add(1, Ordering::Relaxed) {
             0 => Ok("xhr".into()),
             1 => Ok("mouse".into()),
-            2 => Err(CookieError::Internal),
-            _ => Err(CookieError::Limit),
+            2 | 3 => Err(CookieError::Internal),
+            4 => Err(CookieError::Limit),
+            _ => Ok("again".into()),
         },
         write: |_| panic!("unexpected write"),
     }));
@@ -221,7 +241,11 @@ fn xhr_callbacks_and_mouse_listeners_see_fresh_values_and_propagate_stops() {
     finish(&page).unwrap();
     page.mouse(view, &mut Face, input).unwrap();
     check(&page, "send(); log === 'xhrmouse'");
-    assert!(matches!(finish(&page), Err(Error::Failed(_))));
+    assert_eq!(finish(&page), Err(Error::CookieHost));
+    assert_eq!(page.mouse(view, &mut Face, input), Err(Error::CookieHost));
     assert_eq!(page.mouse(view, &mut Face, input), Err(Error::Limit));
     check(&page, "log === 'xhrmouse'");
+    page.mouse(view, &mut Face, input).unwrap();
+    check(&page, "log === 'xhrmouseagain'");
+    assert_eq!(page.cookie_error(), None);
 }
