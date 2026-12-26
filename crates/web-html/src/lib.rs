@@ -22,7 +22,7 @@ use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, MAX_NODES, Result, Tree};
 
 fn space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') }
-fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr" | "input" | "img" | "source") }
+fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr" | "input" | "img" | "source" | "col") }
 fn raw_text(tag: &str) -> bool { matches!(tag, "style" | "script" | "iframe") }
 fn metadata(tag: &str) -> bool { matches!(tag, "title" | "style" | "meta" | "link" | "script") }
 
@@ -201,6 +201,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
             other => other,
         };
         let after_pre = std::mem::take(&mut skip_newline);
+        if flow.in_table() { flow.prepare_table_token(&mut tree, &token)?; }
         match token {
             Token::Doctype if mode == BeforeHtml && !doctype => {
                 tree.append(Data::Doctype)?;
@@ -243,7 +244,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
             Token::End(tag) => {
                 match tag.as_str() {
                     "head" if mode == Head => mode = AfterHead,
-                    "body" | "html" if flow.in_select() => {}
+                    "body" | "html" if flow.in_select() || flow.in_table() => {}
                     "body" | "html" => {
                         flow.flush(&mut tree)?;
                         ensure_body(&mut tree, &mut mode, &mut siblings)?;
@@ -278,6 +279,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
                 let mut external = None;
+                let mut insert_closed = false;
                 match tag.as_str() {
                     "html" if mode == BeforeHtml => mode = BeforeHead,
                     "head" if mode == BeforeHead => mode = Head,
@@ -308,14 +310,18 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                         return Err(Unsupported("image input").into());
                     }
                     _ if mode == Body => {
-                        if let flow::Start::Ignore = flow.start(&mut tree, &tag)? { continue; }
+                        match flow.start(&mut tree, &tag, doctype)? {
+                            flow::Start::Ignore => continue,
+                            flow::Start::InsertClosed => insert_closed = true,
+                            flow::Start::Insert => {}
+                        }
                     }
                     _ => return Err(Unsupported("HTML element or insertion mode").into()),
                 }
                 flow.flush(&mut tree)?;
                 tree.append(Data::Element(element))?;
                 skip_newline = matches!(tag.as_str(), "pre" | "listing");
-                if void(&tag) {
+                if void(&tag) || insert_closed {
                     tree.close()?;
                 } else if tag == "script" {
                     let data = token::script(&mut input)?;
