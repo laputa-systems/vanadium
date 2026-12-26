@@ -295,3 +295,38 @@ fn scripts_and_stylesheets_run_in_source_order_once() {
     check(&page, "a === 2");
     assert!(page.serialize().unwrap().contains("<script></script><script>a++</script></head>"));
 }
+
+struct InterruptClock;
+
+impl js_engine::Host for InterruptClock {
+    fn now(&self, cx: &Context) -> js_engine::JsResult<i128> {
+        cx.termination_flag().request();
+        cx.poll()?;
+        Ok(0)
+    }
+}
+
+#[test]
+fn interruption_during_a_script_or_job_stops_the_parse_and_consumes_the_stop() {
+    let cx = Context::with_host(16 << 20, false, &InterruptClock).unwrap();
+    let mut host = Resources::default();
+    let later = "<link rel=stylesheet href=theme.css>";
+    for script in [
+        "try { Date.now() } catch (e) {}",
+        "queueMicrotask(() => { try { Date.now() } catch (e) {} }); throw 42",
+    ] {
+        let html = format!("<script>{script}</script>{later}");
+        assert_eq!(Page::load(&cx, "/index.html", html.as_bytes(), &mut host).unwrap_err(), Error::Interrupted);
+        assert_eq!(cx.take_stop(), None);
+        let mut source = Buf::new();
+        for unit in script.encode_utf16() { source.push(unit); }
+        let page = Page::load_with_scripts(&cx, "/index.html", later.as_bytes(), &mut host, &[source.as_slice()]);
+        assert_eq!(page.unwrap_err(), Error::Interrupted);
+        assert_eq!(cx.take_stop(), None);
+        assert_eq!(host.loads, 0);
+    }
+    let page = Page::load(&cx, "/", b"<body>", &mut host).unwrap();
+    assert!(run(&page, "Date.now()").is_err());
+    assert_eq!(cx.take_stop(), Some(Stop::Terminated));
+    check(&page, "document.body !== null");
+}

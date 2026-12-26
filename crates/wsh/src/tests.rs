@@ -47,9 +47,9 @@ fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
                 .status().unwrap();
             assert!(status.success());
             before_deadline("SIGINT delivery", || shell_interrupt::interrupted().then_some(()));
-            assert!(matches!(host.load(doc.path, "no-report.html", Destination::ClassicScript), Err(Error::Failed(_))));
-            assert!(matches!(host.submit_form(doc.path, form::PATH, b"x"), Err(Error::Failed(_))));
-            assert!(matches!(host.publish("begin", 0, &[]), Err(Error::Failed(_))));
+            assert!(matches!(host.load(doc.path, "no-report.html", Destination::ClassicScript), Err(Error::Interrupted)));
+            assert!(matches!(host.submit_form(doc.path, form::PATH, b"x"), Err(Error::Interrupted)));
+            assert!(matches!(host.publish("begin", 0, &[]), Err(Error::Interrupted)));
             assert!(host.failure.is_none(), "interrupted work reached the page host");
             eprintln!("provider stopped");
             Ok(())
@@ -176,6 +176,11 @@ fn failures_discard_partial_answers() {
         let output = page.run(mode, |_, _| Err(Error::Unsupported("page rendering")));
         assert_eq!(output, (3, Vec::new(), "wsh: unsupported page rendering\n".into()));
     }
+    let cancelled = page.run("dom", |_, host| {
+        host.present(Answer::Dom("discarded"))?;
+        Err(Error::Interrupted)
+    });
+    assert_eq!(cancelled, (1, Vec::new(), "wsh: page execution interrupted\n".into()));
     let (code, out, _) = page.run("dom", |_, host| {
         host.present(Answer::Dom("partial"))?;
         Err(Error::Failed("evaluation failed"))
@@ -394,7 +399,13 @@ fn form_post_limits_include_the_document_and_worst_case_expansion() {
 #[test]
 fn sigint_reaches_an_active_inline_script() {
     interrupt_script("tests::sigint_reaches_an_active_inline_script",
-        b"<script>queueMicrotask(() => 1); while (true) {}</script>");
+        b"<script>queueMicrotask(() => 1); Date.now(); while (true) {}</script>");
+}
+
+#[test]
+fn sigint_reaches_a_running_job() {
+    interrupt_script("tests::sigint_reaches_a_running_job",
+        b"<script>queueMicrotask(() => { Date.now(); while (true) {} })</script>");
 }
 
 #[test]
@@ -406,15 +417,19 @@ fn interrupt_script(test: &str, html: &[u8]) {
     if let Some(root) = std::env::var_os("WSH_SCRIPT_INTERRUPT_ROOT") {
         struct Agent;
         impl js_engine::Host for Agent {
-            fn job_queued(&self, _: &js_engine::Context) {
+            // The job case must signal readiness inside the callback, after enqueueing.
+            fn now(&self, _: &js_engine::Context) -> js_engine::JsResult<i128> {
                 let root = PathBuf::from(std::env::var_os("WSH_SCRIPT_INTERRUPT_ROOT").unwrap());
-                fs::write(root.join("queued"), []).unwrap();
+                fs::write(root.join("running"), []).unwrap();
+                Ok(0)
             }
         }
         let args = [OsString::from("--root"), root, "--document=pages/input.html".into(), "--dump=dom".into()];
         let result = one_shot(args, |doc, host| {
             let cx = js_engine::Context::with_host(web_page::DEFAULT_HEAP_BYTES, false, &Agent).unwrap();
-            run_document(&cx, doc, host)
+            let result = run_document(&cx, doc, host);
+            assert_eq!(result, Err(Error::Interrupted));
+            result
         }, NoOutput, io::stderr().lock());
         panic!("interrupted shell returned {result:?}");
     }
@@ -422,7 +437,7 @@ fn interrupt_script(test: &str, html: &[u8]) {
     let fixture = Fixture::new();
     let root = fixture.0.join("root");
     fs::write(root.join("pages/input.html"), html).unwrap();
-    fs::write(root.join("pages/loop.js"), b"queueMicrotask(() => 1); while (true) {}").unwrap();
+    fs::write(root.join("pages/loop.js"), b"queueMicrotask(() => 1); Date.now(); while (true) {}").unwrap();
     let diagnostics = fixture.0.join("script.stderr");
     let mut child = Running(Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test, "--nocapture"])
@@ -430,7 +445,7 @@ fn interrupt_script(test: &str, html: &[u8]) {
         .stderr(fs::File::create(&diagnostics).unwrap()).stdout(Stdio::null()).spawn().unwrap());
     before_deadline("script execution", || {
         assert!(child.0.try_wait().unwrap().is_none(), "{}", fs::read_to_string(&diagnostics).unwrap());
-        root.join("queued").try_exists().unwrap().then_some(())
+        root.join("running").try_exists().unwrap().then_some(())
     });
     let sent = Command::new("kill").args(["-s", "INT"]).arg(child.0.id().to_string()).status().unwrap();
     assert!(sent.success());
