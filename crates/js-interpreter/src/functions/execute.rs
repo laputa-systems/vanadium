@@ -59,22 +59,23 @@ impl Incoming {
     }
 }
 
-pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this: Value, target: Value, args: Incoming) -> JsResult<Gc<Frame>> {
+pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Pinned<Function>, this: Value,
+                    target: Value, args: Incoming, returned: Option<Pinned<Frame>>) -> JsResult<Gc<Frame>> {
     cx.check_stack()?;
-    let function = callee.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?;
+    let Pinned { handle: callee, slot: function } = callee;
     let captures = function.data.get().downcast::<Captures>().and_then(Gc::borrow).ok_or(Limit)?;
     let body = captures.code.get().borrow().ok_or(Limit)?;
     let code = body.code.get().get();
     let constructing = !target.same_bits(Value::undefined());
     if let Some(offset) = code.parameter_base && !constructing {
         let stack = cx.heap().registers();
-        let frame = Frame::new(captures.code.get(), captures.environment.get(), parent, stack.top(), 0, callee, false);
-        let frame = cx.heap().try_alloc(frame)?;
+        let frame = Frame::new(captures.code.get(), captures.environment.get(), parent, stack.top(), 0,
+            Some(callee), false, cx.realm()).activate(cx, returned)?;
         let base = stack.push_frame(code.registers.max(1))
             .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
         // The caller's register window stays rooted below the new frame.
         // push_frame has already filled missing arguments with undefined.
-        for i in 0..body.parameters.get().len().min(args.len()) {
+        for i in 0..(code.formal_length as usize).min(args.len()) {
             cx.poll()?;
             stack.set(base + offset + i, args.get(cx, i));
         }
@@ -109,14 +110,15 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
     }
     if code.arguments && !code.arrow && !cx.has(bindings, cx.key("arguments")?)? {
         let arguments = if !code.strict && !code.rest && !code.parameter_defaults {
-            cx.mapped_arguments(args, callee, params, bindings)?
+            cx.mapped_arguments(args, callee.into(), params, bindings)?
         } else { cx.unmapped_arguments(args)? };
         cx.define(bindings, cx.key("arguments")?, arguments)?;
     }
     let variables = if code.parameter_defaults { cx.object_with_prototype(Value::null())? } else { bindings };
     let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver, variables, false))?;
     let stack = cx.heap().registers();
-    let frame = cx.heap().try_alloc(Frame::new(captures.code.get(), environment, parent, stack.top(), 0, callee, constructing))?;
+    let frame = Frame::new(captures.code.get(), environment, parent, stack.top(), 0,
+        Some(callee), constructing, cx.realm()).activate(cx, returned)?;
     let base = stack.push_frame(code.registers.max(1))
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
     if code.parameter_defaults || code.parameter_base.is_some() {
@@ -136,7 +138,8 @@ pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
         list.push(cx.heap(), args.get(i))?;
     }
     let top = cx.heap().registers().top();
-    let result = enter(cx, None, args.callee(), args.this(), args.new_target(), Incoming::Collected(list))
+    let function = args.callee().downcast::<Function>().and_then(Pinned::new).ok_or(Limit)?;
+    let result = enter(cx, None, function, args.this(), args.new_target(), Incoming::Collected(list), None)
         .and_then(|frame| dispatch(cx, frame));
     cx.heap().registers().truncate(top);
     result

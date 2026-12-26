@@ -37,7 +37,7 @@ cell! { struct Environment {
 cell! { struct Captures { code: Gc<Bytecode>, environment: Gc<Environment> } }
 cell! { struct Frame {
     code: Gc<Bytecode>, environment: Gc<Environment>, parent: Option<Gc<Frame>>,
-    base: usize, pc: usize, callee: Value, constructing: bool
+    base: usize, pc: usize, callee: Option<Gc<Function>>, constructing: bool, realm: Gc<js_runtime::Realm>
 } }
 
 fn read_binding(cx: &Context, mut scope: Gc<Environment>, key: Key, frame: &Frame, site: usize) -> JsResult<Option<Value>> {
@@ -45,7 +45,7 @@ fn read_binding(cx: &Context, mut scope: Gc<Environment>, key: Key, frame: &Fram
         cx.poll()?;
         let env = scope.borrow().expect("the active frame traces its environment chain");
         let Some(parent) = env.parent.get() else {
-            return cx.global_binding(frame.callee.get().downcast::<Function>(), site, key);
+            return cx.global_binding(frame.callee.get(), site, key);
         };
         if let Some(binding) = cx.own_property(env.bindings.get(), key)? {
             let value = binding.value.expect("declarative bindings are ordinary data properties");
@@ -93,7 +93,7 @@ pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     let global = globals::current(cx)?;
     global.instantiate(cx, &body)?;
     let env = global.lexical.get();
-    let frame = cx.heap().try_alloc(Frame::new(bytecode, env, None, cx.heap().registers().top(), 0, Value::undefined(), false))?;
+    let frame = cx.heap().try_alloc(Frame::new(bytecode, env, None, cx.heap().registers().top(), 0, None, false, cx.realm()))?;
     let base = cx.heap().registers().push_frame(body.code.get().get().registers)
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
     let result = dispatch(cx, frame);
@@ -101,17 +101,46 @@ pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     result
 }
 
+struct Pinned<T> {
+    handle: Gc<T>,
+    slot: Lease<T>,
+}
+
+impl<T: js_runtime::Trace> Pinned<T> {
+    fn new(handle: Gc<T>) -> Option<Self> {
+        Some(Self { handle, slot: handle.borrow()? })
+    }
+}
+
+impl Frame {
+    fn activate(self, cx: &Context, returned: Option<Pinned<Self>>) -> JsResult<Gc<Self>> {
+        let Some(Pinned { handle, slot }) = returned else { return Ok(cx.heap().try_alloc(self)?); };
+        slot.code.set(self.code.get());
+        slot.environment.set(self.environment.get());
+        slot.parent.set(self.parent.get());
+        slot.base.set(self.base.get());
+        slot.pc.set(self.pc.get());
+        slot.callee.set(self.callee.get());
+        slot.constructing.set(self.constructing.get());
+        slot.realm.set(self.realm.get());
+        Ok(handle)
+    }
+}
+
 enum Control { Enter(Gc<Frame>), Return(Value) }
 
 fn dispatch(cx: &Context, mut current: Gc<Frame>) -> JsResult<Value> {
     let mut acc = Value::undefined();
+    let root = current.borrow().ok_or(Limit)?;
+    let outer = root.environment.get();
+    let mut returned = None;
     loop {
         cx.poll()?;
         let frame = current.borrow().ok_or(Limit)?;
-        let run = || execute(cx, current, &frame, acc);
-        let control = if let Some(f) = frame.callee.get().downcast::<Function>().and_then(Gc::borrow)
-            && !Value::from(cx.realm()).same_bits(f.realm.get().into()) {
-            cx.in_realm(f.realm.get(), run)
+        let mut run = || execute(cx, current, &frame, acc, &mut returned);
+        let realm = frame.realm.get();
+        let control = if !Value::from(cx.realm()).same_bits(realm.into()) {
+            cx.in_realm(realm, run)
         } else { run() };
         let result = match control {
             Ok(result) => result,
@@ -145,13 +174,19 @@ fn dispatch(cx: &Context, mut current: Gc<Frame>) -> JsResult<Value> {
                 } else { value };
                 cx.heap().registers().truncate(frame.base.get());
                 let Some(parent) = frame.parent.get() else { return Ok(acc); };
+                frame.code.set(root.code.get());
+                frame.environment.set(outer);
+                frame.realm.set(root.realm.get());
+                frame.parent.set(None);
+                frame.callee.set(None);
+                returned = Some(Pinned { handle: current, slot: frame });
                 current = parent;
             }
         }
     }
 }
 
-fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Value) -> JsResult<Control> {
+fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Value, returned: &mut Option<Pinned<Frame>>) -> JsResult<Control> {
     let body = frame.code.get().borrow().ok_or(Limit)?;
     let code = body.code.get().get();
     let registers = cx.heap().registers();
@@ -225,7 +260,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                     return Err(cx.type_error("Cannot read properties of null or undefined"));
                 }
                 let key = cx.to_property_key(acc)?;
-                acc = if let Some(f) = frame.callee.get().downcast::<Function>() {
+                acc = if let Some(f) = frame.callee.get() {
                     cx.get_cached(f, pc, receiver, key)?
                 } else { cx.get(receiver, key)? };
             }
@@ -233,7 +268,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 let receiver = registers.get(base + i);
                 let object = cx.to_object(receiver)?;
                 let key = cx.to_property_key(registers.get(base + i + 1))?;
-                if code.strict && object.same_bits(receiver) && let Some(f) = frame.callee.get().downcast::<Function>() {
+                if code.strict && object.same_bits(receiver) && let Some(f) = frame.callee.get() {
                     cx.set_cached(f, pc, receiver, key, acc)?;
                 } else if !cx.set_with_receiver(object, key, acc, receiver)? && code.strict {
                     return Err(cx.type_error("Cannot assign to read only property"));
@@ -309,7 +344,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Variable(i) | Declare(i) => {
                 let key = name(i);
-                if frame.callee.get().same_bits(Value::undefined())
+                if frame.callee.get().is_none()
                     && Value::from(env).same_bits(global_environment(cx)?.into()) {
                     if !cx.define_property(cx.global(), key, Descriptor::data(acc, Attributes::VARIABLE))? {
                         return Err(cx.type_error("Cannot redefine property"));
@@ -385,10 +420,10 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 }
                 let construct = matches!(instruction, Construct(..));
                 let target = if construct { callee } else { Value::undefined() };
-                if let Some(f) = callee.downcast::<Function>().and_then(Gc::borrow)
-                    && f.native.get().is_none() {
-                    let realm = f.realm.get();
-                    let start = || enter(cx, Some(current), callee, receiver, target, args);
+                if let Some(f) = callee.downcast::<Function>().and_then(Pinned::new)
+                    && f.slot.native.get().is_none() {
+                    let realm = f.slot.realm.get();
+                    let start = || enter(cx, Some(current), f, receiver, target, args, returned.take());
                     let child = if Value::from(cx.realm()).same_bits(realm.into()) { start()? }
                         else { cx.in_realm(realm, start)? };
                     return Ok(Control::Enter(child));
