@@ -5,7 +5,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-use super::{Error, Flags, Member, Op, Regex};
+use super::{Error, Feature, Flags, Limit, Member, Op, Regex, SyntaxError};
 
 struct Parser<'a, P> {
     units: &'a [u16],
@@ -40,9 +40,9 @@ pub(super) fn compile<E>(
         for op in chunk {
             if let Op::Backref(id) = *op && id > parser.regex.captures {
                 return Err(if parser.regex.flags.unicode {
-                    parser.syntax("Invalid escape")
+                    parser.syntax(SyntaxError::InvalidEscape)
                 } else {
-                    Error::Unsupported("RegExp legacy decimal escape")
+                    Error::Unsupported(Feature::LegacyDecimalEscape)
                 });
             }
         }
@@ -51,8 +51,8 @@ pub(super) fn compile<E>(
 }
 
 impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
-    fn syntax(&self, message: &'static str) -> Error<E> {
-        Error::Syntax { offset: self.at, message }
+    fn syntax(&self, reason: SyntaxError) -> Error<E> {
+        Error::Syntax { offset: self.at, reason }
     }
 
     fn peek(&self) -> Option<char> {
@@ -69,7 +69,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
 
     fn raw(&mut self) -> Result<u32, Error<E>> {
         let (value, end) = super::read(self.units, self.at, self.regex.flags.unicode)
-            .ok_or_else(|| self.syntax("\\ at end of pattern"))?;
+            .ok_or_else(|| self.syntax(SyntaxError::EscapeAtEndOfPattern))?;
         self.at = end;
         Ok(value)
     }
@@ -109,12 +109,12 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
                     }
                     if self.peek().is_none() {
                         if !parents.is_empty() {
-                            return Err(self.syntax("Unterminated group"));
+                            return Err(self.syntax(SyntaxError::UnterminatedGroup));
                         }
                         self.emit(Op::Accept);
                         return Ok(());
                     }
-                    let parent = parents.pop().ok_or_else(|| self.syntax("Unmatched ')'"))?;
+                    let parent = parents.pop().ok_or_else(|| self.syntax(SyntaxError::UnmatchedParen))?;
                     self.at += 1;
                     match frame.group {
                         Group::Capture(id) => { self.emit(Op::Save(2 * id + 1)); }
@@ -131,7 +131,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
                 }
                 Some('(') => {
                     if parents.len() >= depth {
-                        return Err(Error::Limit("RegExp nesting depth"));
+                        return Err(Error::Limit(Limit::NestingDepth));
                     }
                     self.at += 1;
                     let first_capture = self.regex.captures + 1;
@@ -180,13 +180,13 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             Some('<') => {
                 self.at += 1;
                 Err(Error::Unsupported(if matches!(self.peek(), Some('=' | '!')) {
-                    "RegExp lookbehind"
+                    Feature::Lookbehind
                 } else {
-                    "RegExp named capture"
+                    Feature::NamedCapture
                 }))
             }
-            Some('i' | 'm' | 's' | '-') => Err(Error::Unsupported("RegExp modifiers")),
-            _ => Err(self.syntax("Invalid group")),
+            Some('i' | 'm' | 's' | '-') => Err(Error::Unsupported(Feature::Modifiers)),
+            _ => Err(self.syntax(SyntaxError::InvalidGroup)),
         }
     }
 
@@ -197,9 +197,9 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             '$' => Op::End,
             '.' => Op::Dot,
             '[' => self.class()?,
-            '?' | '*' | '+' => return Err(self.syntax("Nothing to repeat")),
-            '{' if self.interval()?.is_some() => return Err(self.syntax("Nothing to repeat")),
-            '{' | '}' | ']' if self.regex.flags.unicode => return Err(self.syntax("Lone quantifier brackets")),
+            '?' | '*' | '+' => return Err(self.syntax(SyntaxError::NothingToRepeat)),
+            '{' if self.interval()?.is_some() => return Err(self.syntax(SyntaxError::NothingToRepeat)),
+            '{' | '}' | ']' if self.regex.flags.unicode => return Err(self.syntax(SyntaxError::LoneQuantifierBrackets)),
             '\\' => match self.peek() {
                 Some(c @ ('b' | 'B')) => {
                     self.at += 1;
@@ -247,7 +247,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
         } else if self.eat('{') {
             let Some(bounds) = self.interval()? else {
                 if self.regex.flags.unicode {
-                    return Err(self.syntax("Incomplete quantifier"));
+                    return Err(self.syntax(SyntaxError::IncompleteQuantifier));
                 }
                 self.at -= 1;
                 return Ok(());
@@ -257,10 +257,10 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             return Ok(());
         };
         if !allowed {
-            return Err(self.syntax("Invalid quantifier"));
+            return Err(self.syntax(SyntaxError::InvalidQuantifier));
         }
         if min > max {
-            return Err(self.syntax("numbers out of order in {} quantifier"));
+            return Err(self.syntax(SyntaxError::RangeOutOfOrder));
         }
         let lazy = self.eat('?');
         let reg = self.registers(2);
@@ -289,14 +289,14 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             let right = self.class_member()?;
             if let (Member::Range(a, _), Member::Range(b, _)) = (left, right) {
                 if a > b {
-                    return Err(self.syntax("Range out of order in character class"));
+                    return Err(self.syntax(SyntaxError::OutOfOrderCharacterClass));
                 }
                 if self.regex.flags.ignore_case && a != b && b > 127 {
-                    return Err(Error::Unsupported("RegExp non-ASCII case insensitive range"));
+                    return Err(Error::Unsupported(Feature::NonAsciiCaseInsensitiveRange));
                 }
                 members.push(Member::Range(a, b));
             } else if self.regex.flags.unicode {
-                return Err(self.syntax("Invalid character class"));
+                return Err(self.syntax(SyntaxError::InvalidCharacterClass));
             } else {
                 members.extend([left, Member::literal(45), right]);
             }
@@ -306,7 +306,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
 
     fn class_member(&mut self) -> Result<Member, Error<E>> {
         if self.peek().is_none() {
-            return Err(self.syntax("Unterminated character class"));
+            return Err(self.syntax(SyntaxError::UnterminatedCharacterClass));
         }
         if self.eat('\\') {
             self.escape(true)
@@ -338,17 +338,17 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
                 (self.poll)().map_err(Error::Stop)?;
                 cp = cp * 16 + d;
                 if cp > 0x10ffff {
-                    return Err(self.syntax("Invalid Unicode escape"));
+                    return Err(self.syntax(SyntaxError::InvalidUnicodeEscape));
                 }
                 self.at += 1;
             }
             if start == self.at || !self.eat('}') {
-                return Err(self.syntax("Invalid Unicode escape"));
+                return Err(self.syntax(SyntaxError::InvalidUnicodeEscape));
             }
             return Ok(cp);
         }
         let Some(first) = self.hex(4) else {
-            return if unicode { Err(self.syntax("Invalid Unicode escape")) } else { Ok('u' as u32) };
+            return if unicode { Err(self.syntax(SyntaxError::InvalidUnicodeEscape)) } else { Ok('u' as u32) };
         };
         if unicode && (0xd800..=0xdbff).contains(&first) {
             let saved = self.at;
@@ -364,7 +364,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
 
     fn escape(&mut self, class: bool) -> Result<Member, Error<E>> {
         let unicode = self.regex.flags.unicode;
-        let c = self.peek().ok_or_else(|| self.syntax("\\ at end of pattern"))?;
+        let c = self.peek().ok_or_else(|| self.syntax(SyntaxError::EscapeAtEndOfPattern))?;
         self.at += 1;
         let value = match c {
             'd' | 'D' => return Ok(Member::Digit(c == 'd')),
@@ -377,9 +377,9 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             'f' => 12,
             'r' => 13,
             '0' if !matches!(self.peek(), Some('0'..='9')) => 0,
-            '0'..='9' if unicode => return Err(self.syntax("Invalid decimal escape")),
-            '0'..='9' => return Err(Error::Unsupported("RegExp legacy decimal escape")),
-            'p' | 'P' if unicode => return Err(Error::Unsupported("RegExp Unicode property escape")),
+            '0'..='9' if unicode => return Err(self.syntax(SyntaxError::InvalidDecimalEscape)),
+            '0'..='9' => return Err(Error::Unsupported(Feature::LegacyDecimalEscape)),
+            'p' | 'P' if unicode => return Err(Error::Unsupported(Feature::UnicodePropertyEscape)),
             'c' => match self.peek() {
                 Some(letter) if letter.is_ascii_alphabetic()
                     || (!unicode && class && (letter.is_ascii_digit() || letter == '_')) =>
@@ -387,7 +387,7 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
                     self.at += 1;
                     letter as u32 % 32
                 }
-                _ if unicode => return Err(self.syntax("Invalid escape")),
+                _ if unicode => return Err(self.syntax(SyntaxError::InvalidEscape)),
                 _ => {
                     self.at -= 1;
                     '\\' as u32
@@ -395,12 +395,12 @@ impl<E, P: FnMut() -> Result<(), E>> Parser<'_, P> {
             },
             'x' => match self.hex(2) {
                 Some(n) => n,
-                None if unicode => return Err(self.syntax("Invalid escape")),
+                None if unicode => return Err(self.syntax(SyntaxError::InvalidEscape)),
                 None => 'x' as u32,
             },
             'u' => self.unicode_escape()?,
             '-' if class => '-' as u32,
-            _ if unicode && !r"^$\.*+?()[]{}|/".contains(c) => return Err(self.syntax("Invalid escape")),
+            _ if unicode && !r"^$\.*+?()[]{}|/".contains(c) => return Err(self.syntax(SyntaxError::InvalidEscape)),
             _ => self.units[self.at - 1] as u32,
         };
         Ok(Member::literal(value))

@@ -5,7 +5,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-use super::{Error, Match, Member, Op, Regex};
+use super::{Error, Limit, Match, Member, Op, Regex};
 
 fn line(c: u32) -> bool {
     matches!(c, 10 | 13 | 0x2028 | 0x2029)
@@ -69,7 +69,7 @@ impl<E, P: FnMut() -> Result<(), E>> Machine<P> {
         if self.remaining.is_multiple_of(256) {
             (self.poll)().map_err(Error::Stop)?;
         }
-        self.remaining = self.remaining.checked_sub(1).ok_or(Error::Limit("RegExp execution steps"))?;
+        self.remaining = self.remaining.checked_sub(1).ok_or(Error::Limit(Limit::ExecutionSteps))?;
         Ok(())
     }
 
@@ -77,7 +77,7 @@ impl<E, P: FnMut() -> Result<(), E>> Machine<P> {
         let old = &mut self.registers[slot];
         if *old != value {
             if self.undo.len() >= 262_144 {
-                return Err(Error::Limit("RegExp saved registers"));
+                return Err(Error::Limit(Limit::SavedRegisters));
             }
             self.undo.push((slot, *old));
             *old = value;
@@ -87,7 +87,7 @@ impl<E, P: FnMut() -> Result<(), E>> Machine<P> {
 
     fn split(&mut self, pc: usize, pos: usize) -> Result<(), Error<E>> {
         if self.choices.len() >= 131_072 {
-            return Err(Error::Limit("RegExp backtrack stack"));
+            return Err(Error::Limit(Limit::BacktrackStack));
         }
         self.choices.push(Choice { pc, pos, saved: self.undo.len() });
         Ok(())
