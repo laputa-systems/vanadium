@@ -29,8 +29,7 @@ fn javascript_type(value: &str) -> bool {
         "text/x-javascript"].iter().any(|mime| value.eq_ignore_ascii_case(mime))
 }
 
-pub(super) fn classic(element: &Element) -> Result<()> {
-    if element.attr("src").is_some() { return Err(Unsupported("external script")); }
+pub(super) fn classic(element: &Element) -> Result<Option<String>> {
     if ["nomodule", "for", "event", "blocking", "attributionsrc"].iter().any(|name| element.attr(name).is_some()) {
         return Err(Unsupported("script options"));
     }
@@ -40,7 +39,17 @@ pub(super) fn classic(element: &Element) -> Result<()> {
         (None, Some(language)) => javascript_type(&format!("text/{language}")),
     };
     if !valid { return Err(Unsupported("script type")); }
-    Ok(())
+    let Some(src) = element.attr("src") else { return Ok(None) };
+    if ["async", "defer", "crossorigin", "integrity", "referrerpolicy", "fetchpriority"]
+        .iter().any(|name| element.attr(name).is_some()) {
+        return Err(Unsupported("external script options"));
+    }
+    if element.attr("charset").is_some_and(|label| !label.trim_ascii().eq_ignore_ascii_case("utf-8")) {
+        return Err(Unsupported("script encoding"));
+    }
+    let reference = src.trim_ascii();
+    if reference.is_empty() { return Err(Unsupported("empty script URL")); }
+    Ok(Some(reference.into()))
 }
 
 #[cfg(test)]

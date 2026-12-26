@@ -1,4 +1,4 @@
-use super::{Error, Host, Viewport, scripts::Scripts, sheets};
+use super::{Error, Host, Loader, Viewport, scripts::Scripts, sheets};
 use js_engine::{Buf, Context, EvaluationError, Value};
 
 #[derive(Debug)]
@@ -10,19 +10,29 @@ pub(super) struct Loaded<'a> {
 impl<'a> Loaded<'a> {
     pub(super) fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<(Self, Option<Scripts>), Error> {
         let mut scripts = None;
+        let mut loader = Loader::new(cx, host, path, bytes.len())?;
         let mut styles = web_css::Styles::default();
         let mut next = 1;
-        let tree = web_html::parse_with_scripts(cx, bytes, |tree, source| -> Result<(), Error> {
+        let tree = web_html::parse_with_script_sources(cx, bytes, |tree, source| -> Result<(), Error> {
             // Finish blocking sheets in source order before entering the window.
-            sheets(tree, next, path, host, &mut styles)?;
+            sheets(tree, next, &mut loader, &mut styles)?;
             next = tree.count();
+            let external;
+            let text = match source {
+                web_html::Script::Inline(text) => text,
+                web_html::Script::External(reference) => {
+                    external = loader.read(reference)?;
+                    let text = std::str::from_utf8(external.as_ref()).map_err(|_| Error::Unsupported("script encoding"))?;
+                    text.strip_prefix('\u{feff}').unwrap_or(text)
+                }
+            };
             let window = match &scripts {
                 Some(window) => window,
                 None => scripts.insert(Scripts::new(cx, tree)?),
             };
-            window.inline(cx, source)
+            window.execute(cx, text)
         })?;
-        sheets(&tree, next, path, host, &mut styles)?;
+        sheets(&tree, next, &mut loader, &mut styles)?;
         Ok((Self { tree, styles }, scripts))
     }
 
@@ -62,7 +72,7 @@ impl std::fmt::Debug for Page<'_> {
 
 impl<'a> Page<'a> {
     /// Parse HTML, load author styles once and bind the tree to a fresh window.
-    /// Inline classic scripts run in parser order with a job checkpoint after each.
+    /// Inline and external classic scripts run in parser order with a job checkpoint after each.
     /// Ordinary exceptions end the current script or job. Error events are not dispatched.
     /// The host, decoded document path and input bytes are borrowed only for loading.
     ///

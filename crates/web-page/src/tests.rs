@@ -167,12 +167,15 @@ fn failures_leave_no_answer() {
     let cx = Context::new(8 << 20, false).unwrap();
     let mut sink = Sink::new(&cx);
     for source in [
-        "<script src=x></script>", "<div onclick='x()'></div>", "<img src=x>", "<div>text</div>",
-        "<div style='border:solid'></div>", "<style>.missing {display:flex}</style>",
+        "<script src=x async></script>", "<div onclick='x()'></div>", "<img src=x>", "<div>text</div>",
+        "<div style='border:dashed'></div>", "<div style='border:dotted'></div>",
+        "<style>.missing {display:flex}</style>",
         "<style>@import 'a.css';</style>", "<style>*:hover {margin:0}</style>", "<div></aside>",
         "<link rel=stylesheet href=x media=print>", "<div id='unterminated>",
     ] {
         assert!(matches!(sink.evaluate(source.as_bytes(), Request::Pixels), Err(Error::Unsupported(_))), "{source}");
+        assert_eq!(sink.presented, None);
+        assert_eq!(sink.loads, 0);
     }
     assert!(matches!(sink.evaluate(b"<script type=module></script>", Request::Dom), Err(Error::Unsupported(_))));
     assert!(matches!(sink.evaluate(b"", Request::Run), Err(Error::Unsupported(_))));
@@ -377,10 +380,14 @@ fn layout_rejects_incomplete_subtrees_and_missing_containing_blocks() {
 }
 
 #[test]
-fn scripts_stop_before_later_loads_and_never_issue_external_requests() {
+fn unsupported_scripts_stop_before_later_loads_and_never_issue_external_requests() {
     let cx = Context::new(16 << 20, false).unwrap();
     for source in [
-        "<script src=remote></script>", "<script src=''>text</script>", "<script type=module></script>",
+        "<script src=remote defer></script>", "<script src=''>text</script>", "<script type=module></script>",
+        "<script src=remote async></script>", "<script src=remote type=module></script>",
+        "<script src=remote crossorigin></script>", "<script src=remote charset=latin1></script>",
+        "<script src=remote integrity=hash></script>", "<script src=remote referrerpolicy=x></script>",
+        "<script src=remote fetchpriority=high></script>",
         "<script type=importmap>{}</script>", "<script type=application/json>{}</script>",
         "<script nomodule>1</script>", "<script language=vbscript>1</script>",
         "<script>try { document.title = 'unsupported' } catch (_) {}</script><link rel=stylesheet href=x>",
@@ -431,4 +438,124 @@ fn scripts_change_dom_layout_and_pixels_before_one_shot_presentation() {
             Request::Run => unreachable!(),
         }
     }
+}
+
+type Reply<'a> = (&'a str, Result<Source<&'a [u8]>, Error>);
+
+struct Ordered<'a, const N: usize> {
+    cx: &'a Context,
+    replies: std::array::IntoIter<Reply<'a>, N>,
+}
+
+impl<'a, const N: usize> Ordered<'a, N> {
+    fn new(cx: &'a Context, replies: [Reply<'a>; N]) -> Self {
+        Self { cx, replies: replies.into_iter() }
+    }
+}
+
+impl<'a, const N: usize> Host for Ordered<'a, N> {
+    type Bytes = &'a [u8];
+
+    fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error> {
+        let (expected, source) = self.replies.next().expect("unexpected resource request");
+        assert_eq!((base, reference), ("/doc/index.html", expected));
+        self.cx.heap().collect();
+        Ok(Resource { path: format!("/resolved/{reference}"), source: source? })
+    }
+
+    fn submit_form(&mut self, _: &str, _: &str, _: &[u8]) -> Result<FormResponse, Error> {
+        panic!("unexpected submission")
+    }
+
+    fn publish(&mut self, _: &str, _: u32, _: &[u16]) -> Result<(), Error> {
+        panic!("unexpected publication")
+    }
+
+    fn present(&mut self, _: Answer<'_>) -> Result<(), Error> {
+        panic!("unexpected presentation")
+    }
+}
+
+#[test]
+fn external_scripts_share_inline_bindings_and_block_later_tokens_and_sheets() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let first = "\u{feff}let phase = document.body === null && order === 'start';\
+        queueMicrotask(() => { if (phase && !document.getElementById('late')) order += '😀' });";
+    let repeat = b"order += '!'; document.getElementById('late').className = 'done';";
+    let mut host = Ordered::new(&cx, [
+        ("one.css", Ok(Source::Bytes(b"body { margin:0; background:red }"))),
+        ("../first.js?a=1&b=2", Ok(Source::Bytes(first.as_bytes()))),
+        ("two.css", Ok(Source::Bytes(b"body { background:blue } .done { height:2px }"))),
+        ("/repeat.js", Ok(Source::Bytes(repeat))),
+        ("/repeat.js", Ok(Source::Bytes(repeat))),
+    ]);
+    let source = b"<link rel=stylesheet href=one.css><script>let order='start'</script>\
+        <script charset=utf-8 src=' ../first.js?a=1&amp;b=2 '>order='fallback'</script>\
+        <link rel=stylesheet href=two.css><body><div id=late></div>\
+        <script src=/repeat.js></script><script src=/repeat.js></script>\
+        <script>document.body.id = order</script><script src=unfinished.js>";
+    let mut page = Page::load(&cx, "/doc/index.html", source, &mut host).unwrap();
+    assert_eq!(host.replies.len(), 0);
+    cx.heap().collect();
+    let html = page.serialize().unwrap();
+    assert!(html.contains(">order='fallback'</script>"));
+    assert!(html.contains("<body id=\"start😀!!\"><div id=\"late\" class=\"done\"></div>"));
+    assert!(!html.contains("phase"));
+    let mut units = Buf::new();
+    for unit in "phase && order === 'start😀!!'".encode_utf16() { units.push(unit); }
+    assert_eq!(page.evaluate(units.as_slice()).unwrap().as_bool(), Some(true));
+    let pixels = page.render(VIEW).unwrap();
+    assert_eq!(&pixels.as_slice()[..4], &[0, 0, 255, 255]);
+}
+
+#[test]
+fn external_script_failures_stop_parsing_without_fallback_or_injected_bindings() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    for reply in [
+        Err(Error::Unavailable("missing.js".into())), Err(Error::Failed("host read failed")),
+        Ok(Source::HostScript("document.body.id='privileged'")),
+        Ok(Source::Bytes(&b"\xff"[..])),
+    ] {
+        let expected = match &reply {
+            Err(error) => error.clone(),
+            Ok(Source::HostScript(_)) => Error::Unsupported("injected host script"),
+            Ok(Source::Bytes(_)) => Error::Unsupported("script encoding"),
+        };
+        let mut host = Ordered::new(&cx, [("missing.js", reply)]);
+        let html = b"<body><script src=missing.js>document.title='no fallback'</script><script src=later.js></script>";
+        assert_eq!(Page::load(&cx, "/doc/index.html", html, &mut host).unwrap_err(), expected);
+        assert_eq!(host.replies.len(), 0);
+    }
+}
+
+#[test]
+fn external_script_budget_is_shared_with_stylesheets() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut host = Ordered::new(&cx, [
+        ("style.css", Ok(Source::Bytes(b"  "))), ("code.js", Ok(Source::Bytes(b"1"))),
+    ]);
+    let mut loader = Loader::new(&cx, &mut host, "/doc/index.html", MAX_PAGE_BYTES - 2).unwrap();
+    loader.read("style.css").unwrap();
+    assert_eq!(loader.read("code.js"), Err(Error::Limit));
+    loader.requests_left = 0;
+    assert_eq!(loader.read("never.js"), Err(Error::Limit));
+    let oversized = " ".repeat((4 << 20) + 1);
+    let mut host = Ordered::new(&cx, [("large.js", Ok(Source::Bytes(oversized.as_bytes())))]);
+    let page = Page::load(&cx, "/doc/index.html", b"<script src=large.js></script>", &mut host);
+    assert!(matches!(page, Err(Error::Limit)));
+}
+
+#[test]
+fn data_urls_never_reach_the_file_host() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let mut sink = Sink::new(&cx);
+    for source in [
+        "<link rel=stylesheet href='data:text/css,@layer{body{color:red}}'>",
+        "<script src='DaTa:text/javascript,1'></script>",
+    ] {
+        assert_eq!(sink.evaluate(source.as_bytes(), Request::Dom), Err(Error::Unsupported("data URL")));
+    }
+    assert!(matches!(sink.evaluate(b"<script src='data:text/plain#,'></script>", Request::Dom), Err(Error::Failed(_))));
+    assert_eq!(sink.loads, 0);
+    assert_eq!(sink.presented, None);
 }

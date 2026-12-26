@@ -109,7 +109,7 @@ fn rendering_reuses_the_document_and_styles() {
     check(&page, "body === document.body && window.document === document");
     assert_eq!(host.loads, 1);
     assert!(matches!(page.render(Viewport { width: u32::MAX, ..view }), Err(Error::Limit)));
-    for source in ["<script type=module>1</script>", "<script src=remote></script>"] {
+    for source in ["<script type=module>1</script>", "<script async src=remote></script>"] {
         assert!(matches!(Page::load(&cx, "/", source.as_bytes(), &mut host), Err(Error::Unsupported(_))));
     }
     assert_eq!(host.loads, 1);

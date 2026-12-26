@@ -379,11 +379,21 @@ fn form_post_limits_include_the_document_and_worst_case_expansion() {
 
 #[test]
 fn sigint_reaches_an_active_inline_script() {
-    if let Some(root) = std::env::var_os("WSH_INLINE_INTERRUPT_ROOT") {
+    interrupt_script("tests::sigint_reaches_an_active_inline_script",
+        b"<script>queueMicrotask(() => 1); while (true) {}</script>");
+}
+
+#[test]
+fn sigint_reaches_an_active_external_script() {
+    interrupt_script("tests::sigint_reaches_an_active_external_script", b"<script src=loop.js></script>");
+}
+
+fn interrupt_script(test: &str, html: &[u8]) {
+    if let Some(root) = std::env::var_os("WSH_SCRIPT_INTERRUPT_ROOT") {
         struct Agent;
         impl js_engine::Host for Agent {
             fn job_queued(&self, _: &js_engine::Context) {
-                let root = PathBuf::from(std::env::var_os("WSH_INLINE_INTERRUPT_ROOT").unwrap());
+                let root = PathBuf::from(std::env::var_os("WSH_SCRIPT_INTERRUPT_ROOT").unwrap());
                 fs::write(root.join("queued"), []).unwrap();
             }
         }
@@ -397,22 +407,55 @@ fn sigint_reaches_an_active_inline_script() {
 
     let fixture = Fixture::new();
     let root = fixture.0.join("root");
-    fs::write(root.join("pages/input.html"),
-        b"<script>queueMicrotask(() => 1); while (true) {}</script>").unwrap();
-    let diagnostics = fixture.0.join("inline.stderr");
+    fs::write(root.join("pages/input.html"), html).unwrap();
+    fs::write(root.join("pages/loop.js"), b"queueMicrotask(() => 1); while (true) {}").unwrap();
+    let diagnostics = fixture.0.join("script.stderr");
     let mut child = Running(Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "tests::sigint_reaches_an_active_inline_script", "--nocapture"])
-        .env("WSH_INLINE_INTERRUPT_ROOT", &root)
+        .args(["--exact", test, "--nocapture"])
+        .env("WSH_SCRIPT_INTERRUPT_ROOT", &root)
         .stderr(fs::File::create(&diagnostics).unwrap()).stdout(Stdio::null()).spawn().unwrap());
-    before_deadline("inline script execution", || {
+    before_deadline("script execution", || {
         assert!(child.0.try_wait().unwrap().is_none(), "{}", fs::read_to_string(&diagnostics).unwrap());
         root.join("queued").try_exists().unwrap().then_some(())
     });
     let sent = Command::new("kill").args(["-s", "INT"]).arg(child.0.id().to_string()).status().unwrap();
     assert!(sent.success());
-    let status = before_deadline("inline script cancellation", || child.0.try_wait().unwrap());
+    let status = before_deadline("script cancellation", || child.0.try_wait().unwrap());
     let error = fs::read_to_string(diagnostics).unwrap();
     assert_eq!(status.signal(), Some(2), "{error}");
     assert!(error.starts_with("Interrupted."), "{error}");
     assert!(!error.contains("wsh:"), "{error}");
+}
+
+#[test]
+fn ordinary_scripts_load_disk_bytes_without_the_report_binding() {
+    let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).unwrap();
+    let page = Fixture::new();
+    fs::write(page.0.join("root/resources/testharnessreport.js"),
+        b"document.body.id = typeof publish;").unwrap();
+    fs::write(page.0.join("root/pages/input.html"),
+        b"<body><script src='../resources/testharnessreport.js?x#y'>document.body.id='wrong'</script>").unwrap();
+    let (code, output, error) = page.run("dom", |doc, host| web_page::run_in(&cx, doc, host));
+    assert_eq!(code, 0, "{error}");
+    assert_eq!(String::from_utf8(output).unwrap(), concat!(
+        "<html><head></head><body id=\"undefined\"><script src=\"../resources/testharnessreport.js?x#y\">",
+        "document.body.id='wrong'</script></body></html>"));
+    let (code, output, _) = page.run("tests", |doc, host| web_page::run_in(&cx, doc, host));
+    assert_eq!((code, output), (3, Vec::new()));
+}
+
+#[test]
+fn external_script_failures_keep_invalid_files_distinct_from_unsupported_sources() {
+    let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).unwrap();
+    let page = Fixture::new();
+    fs::write(page.0.join("outside.js"), b"document.body.id='escaped'").unwrap();
+    symlink("../../outside.js", page.0.join("root/pages/escape.js")).unwrap();
+    for (resource, expected) in [
+        ("missing.js", 1), ("escape.js", 1), ("../../outside.js", 1), ("https://example.org/x.js", 1),
+        ("bad%xx.js", 1), ("data:text/javascript", 1), ("data:text/javascript,1", 3),
+    ] {
+        fs::write(page.0.join("root/pages/input.html"), format!("<body><script src='{resource}'></script>")).unwrap();
+        let (code, output, diagnostics) = page.run("dom", |doc, host| web_page::run_in(&cx, doc, host));
+        assert_eq!((code, output), (expected, Vec::new()), "{resource} {diagnostics}");
+    }
 }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use web_page::Error;
 
 const MAX_PATH: usize = 4096;
-const MAX_FILE: u64 = 16 << 20;
+const MAX_FILE: u64 = web_page::MAX_RESOURCE_BYTES as u64;
 
 pub struct Files {
     root: File,
@@ -20,7 +20,7 @@ impl Files {
         let root = open_path(&root.canonicalize().map_err(|_| Error::Failed("cannot resolve root"))?)
             .map_err(|_| Error::Failed("cannot open root"))?;
         if !root.metadata().is_ok_and(|m| m.is_dir()) { return Err(Error::Failed("root is not a directory")); }
-        Ok(Self { root, bytes_left: 64 << 20, requests_left: 4096 })
+        Ok(Self { root, bytes_left: web_page::MAX_PAGE_BYTES as u64, requests_left: web_page::MAX_REQUESTS })
     }
 
     pub fn request(&mut self) -> Result<(), Error> {
