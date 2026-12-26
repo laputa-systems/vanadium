@@ -33,11 +33,11 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 | H1 | Harness, pinned sources, tables and controls | done |
 | H2 | Architecture contract, reviewed by a second strong agent | Yes: accept it |
 | H3 | [The core](#h3-the-core), by strong agents | |
-| H4 | Dry run of the worker loop, then a pilot with four worker lanes on 12 builtin units | Yes |
-| H5 | Every admitted test262 case; add V8's mjsunit as a second suite | At milestones |
+| H4 | Dry run of the worker loop, then [a pilot](#h4-the-pilot) with four worker lanes on 12 builtin units | Only after a second failure |
+| H5 | Every admitted test262 case; add V8's mjsunit as a second suite | |
 | H6 | Intl for en-US, then Wasm | |
 
-The pilot passes when 8 of 12 units land, no landed case is later lost, the coordinator edits no worker code and review finds no gamed result. Otherwise fix the briefs or the crate borders and repeat once. A second failure means stronger workers or a stop.
+The pilot passes when 8 of 12 units land, no landed case is later lost, the coordinator edits no worker code and review finds no gamed result. Otherwise fix the briefs or the crate borders and repeat once. After a second failure, stop for the owner. If it passes, go on.
 
 DOM, CSS and layout are steps W1 and D1 in Manganese's roadmap. They use this repository and this loop.
 
@@ -53,11 +53,31 @@ Expert units, one agent each, at most four at a time:
 Requirements beyond the units' own acceptance:
 
 - **First script early.** Get `print(1 + 2)` through all layers before any layer is complete. Then a function call, then an exception.
-- **Heap review.** A second expert reads all of `js-heap`. Its tests include: a container held only by a local variable, a pointer to the end of a cell, references in the frame of the caller of `Context::new`, a value kept as `f64`, and characters borrowed while allocating. They run in debug and optimized builds, and each fails when the stack scan is off.
+- **Heap review.** Stack scanning in optimized Rust is a question of memory safety, not only of correctness. Before H4, a second expert who did not write it reads all of `js-heap` and tries to break its safe interface. Each item below gets a test in debug and optimized builds. The tests of the stack scan must fail when it is off:
+  - a container held only by a local variable; a pointer to the end of a cell; a value kept as `f64`; references in the frame of the caller of `Context::new`
+  - characters borrowed while allocating, and allocation during a callback that re-enters the same object
+  - a freed cell whose place is used again by another type
+  - weak references, table entries whose value refers to the key, and cleanup after collection
+  - references held after the `Context` was dropped
+
+  If the scan misses a case, add an explicit scoped root there and state the rule in the contract. If that is not enough, stop and correct the contract before any worker starts.
 - **Stress.** Measure `climb run --gc-stress` and add it to `make unit`, for all of a unit's cases or a sample.
 - **Speed.** Measure the build limits below on Threadripper, with stock rustc and with Forge.
 
 H3 is done when `make next` offers the 12 pilot units and the build limits hold.
+
+### H4: the pilot
+
+The 12 units were chosen before any code exists, to cover different ways to fail: `math`, `uri` and `json` (plain), `number`, `date` and `string` (exact algorithms), `array` and `proxy` (order of observable steps), `collections` and `array-buffer` (heap), `promise` (jobs), `errors` (messages and stacks). Do not exchange them later.
+
+### Speed
+
+Measure from H3 on, but only to notice a wrong design early. Nothing waits for these numbers, and no unit is judged by them.
+
+- **Scripts:** the shell suites of Ladybird's [js-benchmarks](https://github.com/LadybirdBrowser/js-benchmarks), such as SunSpider, Kraken, Octane, GarBench and AsyncBench. The repository states no licence, so pin and fetch it like the other sources and never commit its files.
+- **Reference:** Node with `--jitless`, which is V8's interpreter alone, and Node as it is. Add Ladybird when Manganese's P4 builds it.
+- **When:** at the end of H3, H4, H5 and H6. Write time, peak memory, processors, load of the host and spread of repeated runs into the commit message, and the conclusion here.
+- **Look into it** when a suite takes more than three times as long as `--jitless`. That number is a first guess.
 
 ## Build loop
 
@@ -76,6 +96,7 @@ Of the pinned suite, 93,004 cases in 48,427 tests are admitted. The rest is left
 - `tools/climb/tests/harness.rs` runs engines that cheat: always success, always SyntaxError, recognising a path, reading a test's metadata, answering only negative tests. It also covers hangs, crashes, early exits, edited suites, edited tables, and units that stray or are unfinished. All are caught.
 - Node 26.14.0 behind `tools/climb/tests/node-shell.mjs` passed all 1,045 cases of `built-ins/Map`, `built-ins/Promise/all`, `language/statements/for-in`, `harness` and `annexB/language/literals` on 2026-12-25. After the harness began to hide metadata, it passed 659 of 660 cases of `harness`, `language/comments`, `built-ins/Map/groupBy` and `built-ins/Function/prototype/toString`; the other is a module, which the adapter does not support.
 - On Threadripper (x86-64 Alpine), the full suite against Node took 4 min 23 s on 20 processors and 0.8 GB, on 2026-12-26: 91,278 of 93,004 cases passed. The adapter lacks modules (713 cases) and dynamic import (about 560 failures). Most of the other 450 failures are features newer than Node's V8 14.6, such as `Iterator.zip`. The rest were not looked at one by one.
+- LibJS, Ladybird's engine, passes 48,405 of the 48,427 admitted tests. This joins the list with [its published results](https://github.com/LadybirdBrowser/libjs-data) of 2026-12-26, which use a newer test262. So the list is reachable, and test262 does not rank engines at that level.
 
 To grade Node yourself, put this in an executable file and pass it to `climb run --engine FILE`:
 
@@ -84,6 +105,6 @@ To grade Node yourself, put this in an executable file and pass it to `climb run
 
 ## Known limits
 
-- Only the engine's own `--max-heap` limits its memory. The harness does not.
+- The harness does not limit an engine's memory. `--max-heap` does, and on Threadripper `agent-admit` limits the whole run.
 - A test that imports files runs under its real path, with its metadata. Only the lint and the review stop an engine from recognising it.
 - The harness is built for careless workers, not hostile ones: building and grading runs their code with your rights.

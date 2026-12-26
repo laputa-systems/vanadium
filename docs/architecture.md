@@ -46,7 +46,8 @@ The browser is another repository, Manganese. It depends on this one, never the 
 - **When it runs.** Only inside an allocation, or when the embedder asks between tasks.
 - **Stack scan.** It covers the native stack from the current position to the thread's real start, which is read from the system before the sandbox closes. First, every callee-saved register is written to the stack, on arm64 also d8 to d15. A word counts, with or without a value's tag, if it lies anywhere from the start of a cell to one past its end.
 - **Exact roots.** The interpreter's register stack up to its top, the job queue, and one cell that belongs to the embedder. New frames are filled with undefined first.
-- **One per thread.** Creating a second `Context` on a thread panics. References cannot be sent to another thread.
+- **One per thread, as long as the thread.** Creating a second `Context` on a thread panics. References cannot be sent to another thread. The heap is freed when the thread ends, not when the `Context` is dropped, because safe code may still hold references then.
+- **Addresses.** Only `js-heap` turns a reference into bits and back, and it exposes the pointer's provenance when it does. Compressed or otherwise changed addresses are not allowed: the scan would miss them.
 - **Weak references.** The heap offers `Weak<T>` and `WeakTable<K, V>` as field types. A table entry lives as long as its key, also when the value refers to the key. `WeakRef` targets stay alive until the current job ends.
 
 ### Storage
