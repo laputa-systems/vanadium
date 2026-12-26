@@ -1,4 +1,4 @@
-//! Grades named results from local WPT documents against the verified Hydrogen export.
+//! Grades testharness reports and reftests against the verified Hydrogen exports.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,6 +16,18 @@ enum Basis { Hydrogen, Standard, Observe }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Status { Pass, Fail, Timeout, NotRun, PreconditionFailed }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Protocol { Testharness, Reftest }
+
+impl Protocol {
+    fn stem(self) -> &'static str {
+        match self { Self::Testharness => "wpt", Self::Reftest => "wpt-ref" }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relation { Match, Mismatch }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Counts {
@@ -37,9 +49,11 @@ impl Counts {
     fn required(&self) -> usize { self.hydrogen + self.standard }
 }
 
+#[derive(Debug)]
 pub struct Area {
     pub path: String,
     pub unit: String,
+    protocol: Protocol,
     counts: Counts,
 }
 
@@ -62,9 +76,14 @@ fn relative(path: &str) -> bool {
 
 pub fn areas(layout: &Layout, units: &Units) -> Result<Vec<Area>, String> {
     let mut areas: Vec<Area> = Vec::new();
-    for [path, unit, documents, hydrogen, standard, observe] in rows(&layout.table("web.tsv"))? {
+    for [path, unit, kind, documents, hydrogen, standard, observe] in rows(&layout.table("web.tsv"))? {
         units.get(&unit)?;
         let invalid = || format!("invalid or overlapping WPT area in web.tsv: {path}");
+        let protocol = match kind.as_str() {
+            "testharness" => Protocol::Testharness,
+            "reftest" => Protocol::Reftest,
+            _ => return Err(invalid()),
+        };
         if !relative(&path) || !unit.starts_with("web-")
             || areas.iter().any(|a| covers(&a.path, &path) || covers(&path, &a.path)) {
             return Err(invalid());
@@ -74,10 +93,11 @@ pub fn areas(layout: &Layout, units: &Units) -> Result<Vec<Area>, String> {
             documents: count(documents)?, hydrogen: count(hydrogen)?,
             standard: count(standard)?, observe: count(observe)?,
         };
-        if counts.documents == 0 || counts.required() == 0 {
+        if counts.documents == 0 || counts.required() == 0 ||
+            protocol == Protocol::Reftest && counts.documents != counts.required() + counts.observe {
             return Err(invalid());
         }
-        areas.push(Area { path, unit, counts });
+        areas.push(Area { path, unit, protocol, counts });
     }
     if areas.is_empty() && units.all.keys().any(|name| name.starts_with("web-")) {
         return Err("web.tsv has no WPT areas".into());
@@ -86,16 +106,35 @@ pub fn areas(layout: &Layout, units: &Units) -> Result<Vec<Area>, String> {
 }
 
 type Cases<'a> = BTreeMap<&'a str, Basis>;
-type Documents<'a> = BTreeMap<&'a str, Cases<'a>>;
+enum Expected<'a> {
+    Tests(Cases<'a>),
+    Reference { basis: Basis, relation: Relation, path: &'a str },
+}
 
-fn documents<'a>(text: &'a str, root: &Path, revision: &str, areas: &[Area]) -> Result<Documents<'a>, String> {
+impl Expected<'_> {
+    fn count(&self, total: &mut Counts) {
+        total.documents += 1;
+        match self {
+            Self::Tests(cases) => cases.values().for_each(|&b| total.record(b)),
+            Self::Reference { basis, .. } => total.record(*basis),
+        }
+    }
+}
+
+type Documents<'a> = BTreeMap<&'a str, Expected<'a>>;
+
+fn documents<'a>(
+    text: &'a str, protocol: Protocol, root: &Path, revision: &str, areas: &[Area],
+) -> Result<Documents<'a>, String> {
     let mut lines = text.split_terminator('\n');
     let mut header = lines.next().unwrap_or_default().split('\t');
     let digest = |value: &str| value.len() == 64 && hex(value);
-    if header.next() != Some("wpt-v1") || header.next() != Some(revision)
+    let version = format!("{}-v1", protocol.stem());
+    if header.next() != Some(version.as_str()) || header.next() != Some(revision)
         || !header.next().is_some_and(digest) || !header.next().is_some_and(digest) || header.next().is_some() {
         return Err("missing or incompatible WPT header or revision".into());
     }
+    let exists = |path: &str| relative(path) && path.ends_with(".html") && root.join(path).is_file();
     let mut docs = Documents::new();
     for (index, line) in lines.enumerate() {
         let mut fields = line.split('\t');
@@ -107,43 +146,61 @@ fn documents<'a>(text: &'a str, root: &Path, revision: &str, areas: &[Area]) -> 
             Some("observe") => Basis::Observe,
             _ => return Err(invalid()),
         };
-        let name = fields.next().ok_or_else(invalid)?;
-        if !valid_name(name) || fields.next().is_some() || docs.entry(path).or_default().insert(name, basis).is_some() {
-            return Err(invalid());
+        match protocol {
+            Protocol::Testharness => {
+                let name = fields.next().ok_or_else(invalid)?;
+                let entry = docs.entry(path).or_insert_with(|| Expected::Tests(Cases::new()));
+                let Expected::Tests(cases) = entry else { return Err(invalid()) };
+                if !valid_name(name) || cases.insert(name, basis).is_some() { return Err(invalid()); }
+            }
+            Protocol::Reftest => {
+                let relation = match fields.next() {
+                    Some("match") => Relation::Match,
+                    Some("mismatch") => Relation::Mismatch,
+                    _ => return Err(invalid()),
+                };
+                let reference = fields.next().ok_or_else(invalid)?;
+                let item = Expected::Reference { basis, relation, path: reference };
+                if reference == path || !exists(reference) || docs.insert(path, item).is_some() {
+                    return Err(invalid());
+                }
+            }
         }
+        if fields.next().is_some() { return Err(invalid()); }
     }
     let mut actual = vec![Counts::default(); areas.len()];
-    for (path, cases) in &docs {
-        let Some(index) = areas.iter().position(|area| covers(&area.path, path)) else {
-            return Err(format!("{path} belongs to no WPT area"));
+    for (path, expected) in &docs {
+        let Some(index) = areas.iter().position(|area| area.protocol == protocol && covers(&area.path, path)) else {
+            return Err(format!("{path} belongs to no {protocol:?} WPT area"));
         };
-        if !relative(path) || !path.ends_with(".html") || !root.join(path).is_file() {
-            return Err(format!("invalid or missing WPT document {path:?}"));
-        }
-        actual[index].documents += 1;
-        for basis in cases.values() {
-            actual[index].record(*basis);
-        }
+        if !exists(path) { return Err(format!("invalid or missing WPT document {path:?}")); }
+        expected.count(&mut actual[index]);
     }
     for (area, count) in areas.iter().zip(actual) {
-        if count != area.counts {
+        if area.protocol == protocol && count != area.counts {
             return Err(format!("{}: expected {:?}, found {count:?}", area.path, area.counts));
         }
     }
     Ok(docs)
 }
 
-fn target(layout: &Layout) -> Result<String, String> {
-    let path = layout.shared.join("wpt.tsv");
-    if !path.is_file() {
-        return Err(format!("missing {}, see docs/page-shell.md", path.display()));
+fn target(layout: &Layout, protocol: Protocol, required: bool) -> Result<Option<String>, String> {
+    let stem = protocol.stem();
+    let path = layout.shared.join(format!("{stem}.tsv"));
+    let digest = format!("{stem}.digest");
+    let expected = read(&layout.table(&digest))?;
+    if expected.trim_end().len() != 40 || !hex(expected.trim_end()) {
+        return Err(format!("invalid conformance/{digest}"));
+    }
+    if !path.try_exists().map_err(|error| error.to_string())? {
+        if required { return Err(format!("missing {}, see docs/page-shell.md", path.display())); }
+        return Ok(None);
     }
     let text = read(&path)?;
-    let expected = read(&layout.table("wpt.digest"))?;
     if expected.trim_end() != hash_text(layout, &text)? {
-        return Err("WPT target differs from conformance/wpt.digest".into());
+        return Err(format!("WPT target differs from conformance/{digest}"));
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 fn revision(layout: &Layout) -> Result<String, String> {
@@ -158,12 +215,11 @@ fn revision(layout: &Layout) -> Result<String, String> {
 pub fn check(layout: &Layout, areas: &[Area]) -> Result<(), String> {
     if areas.is_empty() { return Ok(()); }
     let revision = revision(layout)?;
-    let digest = read(&layout.table("wpt.digest"))?;
-    if digest.trim_end().len() != 40 || !hex(digest.trim_end()) {
-        return Err("invalid conformance/wpt.digest".into());
-    }
-    if layout.shared.join("wpt.tsv").try_exists().map_err(|error| error.to_string())? {
-        documents(&target(layout)?, &layout.source("wpt"), &revision, areas)?;
+    for protocol in [Protocol::Testharness, Protocol::Reftest] {
+        if areas.iter().any(|area| area.protocol == protocol)
+            && let Some(text) = target(layout, protocol, false)? {
+            documents(&text, protocol, &layout.source("wpt"), &revision, areas)?;
+        }
     }
     Ok(())
 }
@@ -194,10 +250,14 @@ fn report(output: &str) -> Result<Report, String> {
     Ok(results)
 }
 
-enum Page {
-    Complete(Report),
+enum Failure {
     Unsupported(String),
-    Failed(String),
+    Invalid(String),
+}
+
+enum Answer {
+    Tests(Report),
+    Comparison(bool),
 }
 
 struct Shell<'a> {
@@ -206,26 +266,59 @@ struct Shell<'a> {
 }
 
 impl Shell<'_> {
-    fn page(&self, place: &Place, root: &Path, path: &str) -> Result<Page, String> {
+    fn read(&self, place: &Place, root: &Path, path: &str, protocol: Protocol) -> Result<Vec<u8>, Failure> {
         let mut directory = std::ffi::OsString::from("--root=");
         directory.push(root);
-        let args = vec![directory, format!("--document={path}").into(), "--dump=tests".into()];
-        let (end, out, err) = place.capture(self.engine, self.timeout, args)?;
-        Ok(match end {
-            End::Exit(status) if status.success() => match report(&out) {
-                Ok(results) => Page::Complete(results),
-                Err(reason) => Page::Failed(reason),
-            },
+        let dump = match protocol { Protocol::Testharness => "--dump=tests", Protocol::Reftest => "--dump=pixels" };
+        let args = vec![directory, format!("--document={path}").into(), dump.into()];
+        let (end, out, err) = place.capture(self.engine, self.timeout, args).map_err(Failure::Invalid)?;
+        match end {
+            End::Exit(status) if status.success() => Ok(out),
             End::Exit(status) if status.code() == Some(3) && out.is_empty() => {
-                match err.lines().last().and_then(|s| s.strip_prefix("wsh: unsupported ")) {
-                    Some(name) if !name.is_empty() => Page::Unsupported(name.chars().take(160).collect()),
-                    _ => Page::Failed("invalid unsupported report".into()),
-                }
+                Err(Failure::Unsupported(err.chars().take(160).collect()))
             }
-            End::Exit(status) => Page::Failed(format!("{status}, stderr {:?}", err.chars().take(160).collect::<String>())),
-            End::TimedOut => Page::Failed("timeout".into()),
-            End::Flooded => Page::Failed("excessive output".into()),
-        })
+            End::Exit(status) => Err(Failure::Invalid(format!("{status}, stderr {:?}", err.chars().take(160).collect::<String>()))),
+            End::TimedOut => Err(Failure::Invalid("timeout".into())),
+            End::Flooded => Err(Failure::Invalid("excessive output".into())),
+        }
+    }
+
+    fn tests(&self, place: &Place, root: &Path, path: &str) -> Result<Report, Failure> {
+        let output = self.read(place, root, path, Protocol::Testharness)?;
+        let text = std::str::from_utf8(&output).map_err(|_| Failure::Invalid("report is not UTF-8".into()))?;
+        report(text).map_err(Failure::Invalid)
+    }
+
+    fn pixels(&self, place: &Place, root: &Path, path: &str) -> Result<Vec<u8>, Failure> {
+        let rgba = self.read(place, root, path, Protocol::Reftest)?;
+        if rgba.len() != 800 * 600 * 4 || rgba.iter().skip(3).step_by(4).any(|a| *a != 255) {
+            return Err(Failure::Invalid(format!("{path}: expected opaque 800 by 600 RGBA")));
+        }
+        Ok(rgba)
+    }
+
+    fn run(&self, place: &Place, root: &Path, path: &str, expected: &Expected<'_>) -> Result<Answer, Failure> {
+        match expected {
+            Expected::Tests(_) => self.tests(place, root, path).map(Answer::Tests),
+            Expected::Reference { path: reference, relation, .. } => {
+                let test = self.pixels(place, root, path)?;
+                let other = self.pixels(place, root, reference)?;
+                Ok(Answer::Comparison((test == other) == (*relation == Relation::Match)))
+            }
+        }
+    }
+
+    fn paint_control(&self, layout: &Layout) -> Result<bool, String> {
+        let place = Place::new(&layout.scratch())?;
+        let root = place.directory.join("origin");
+        fs::create_dir(&root).map_err(|e| e.to_string())?;
+        let color = &nonce()[..6];
+        let value = u32::from_str_radix(color, 16).map_err(|e| e.to_string())? & 0x7fffff;
+        let source = format!("<!doctype html><body style=\"margin:0\"><div style=\"width:1px;height:1px;background:#{value:06x}\"></div>");
+        fs::write(root.join("pixel.html"), source).map_err(|e| e.to_string())?;
+        let first = ((value << 8) | 255).to_be_bytes();
+        Ok(self.pixels(&place, &root, "pixel.html").is_ok_and(|rgba|
+            rgba[..4] == first && rgba[4..].iter().all(|b| *b == 255)))
     }
 
     fn control(&self, layout: &Layout) -> Result<bool, String> {
@@ -248,7 +341,7 @@ test(function() {{ assert_equals(1 + 1, 3); }}, "{fail}");
         fs::write(root.join("page.html"), source).map_err(describe)?;
         let encode = |name: &str| name.encode_utf16().map(|unit| format!("{unit:04x}")).collect::<String>();
         let expected = Report::from([(encode(&pass), Status::Pass), (encode(&fail), Status::Fail)]);
-        Ok(matches!(self.page(&place, &root, "page.html")?, Page::Complete(actual) if actual == expected))
+        Ok(matches!(self.tests(&place, &root, "page.html"), Ok(actual) if actual == expected))
     }
 }
 
@@ -261,38 +354,47 @@ struct Score {
 }
 
 impl Score {
-    fn record(&mut self, cases: &Cases<'_>, page: Page, trusted: bool) -> Option<String> {
-        self.total.documents += 1;
-        for &basis in cases.values() { self.total.record(basis); }
-        let results = match page {
-            Page::Unsupported(name) => {
+    fn record(&mut self, expected: &Expected<'_>, result: Result<Answer, Failure>, trusted: bool) -> Option<String> {
+        expected.count(&mut self.total);
+        match (expected, result) {
+            (_, Err(Failure::Unsupported(diagnostic))) => {
                 self.unsupported += 1;
-                return Some(format!("unsupported: {name:?}"));
+                Some(format!("unsupported, stderr {diagnostic:?}"))
             }
-            Page::Failed(reason) => {
+            (_, Err(Failure::Invalid(reason))) => {
                 self.failed += 1;
-                return Some(reason);
+                Some(reason)
             }
-            Page::Complete(values) if values.keys().map(String::as_str).eq(cases.keys().copied()) => values,
-            Page::Complete(_) => {
+            (_, Ok(_)) if !trusted => {
                 self.failed += 1;
-                return Some("missing or unexpected subtest name".into());
+                Some("unproven result".into())
             }
-        };
-        if !trusted {
-            self.failed += 1;
-            return Some("unproven result".into());
-        }
-        self.passed.documents += 1;
-        let mut first = None;
-        for ((name, basis), status) in cases.iter().zip(results.values()) {
-            if *status == Status::Pass {
-                self.passed.record(*basis);
-            } else if *basis != Basis::Observe && first.is_none() {
-                first = Some(format!("{status:?}, {basis:?} requirement, UTF-16 {name}"));
+            (Expected::Reference { basis, relation, path }, Ok(Answer::Comparison(pass))) => {
+                self.passed.documents += 1;
+                if pass { self.passed.record(*basis); }
+                (!pass && *basis != Basis::Observe).then(|| format!("expected {relation:?} with {path} ({basis:?})"))
+            }
+            (Expected::Tests(cases), Ok(Answer::Tests(results))) => {
+                if !results.keys().map(String::as_str).eq(cases.keys().copied()) {
+                    self.failed += 1;
+                    return Some("missing or unexpected subtest name".into());
+                }
+                self.passed.documents += 1;
+                let mut first = None;
+                for ((name, basis), status) in cases.iter().zip(results.values()) {
+                    if *status == Status::Pass {
+                        self.passed.record(*basis);
+                    } else if *basis != Basis::Observe && first.is_none() {
+                        first = Some(format!("{status:?}, {basis:?} requirement, UTF-16 {name}"));
+                    }
+                }
+                first
+            }
+            _ => {
+                self.failed += 1;
+                Some("wrong WPT protocol".into())
             }
         }
-        first
     }
 
     fn print(&self, area: &str) {
@@ -310,8 +412,19 @@ pub fn grade(
     layout: &Layout, areas: &[Area], selectors: &[&str], engine: &Path, options: &Options,
 ) -> Result<bool, String> {
     let root = layout.source("wpt");
-    let text = target(layout)?;
-    let docs = documents(&text, &root, &revision(layout)?, areas)?;
+    let revision = revision(layout)?;
+    let mut targets = Vec::new();
+    for protocol in [Protocol::Testharness, Protocol::Reftest] {
+        let relevant = |area: &Area| area.protocol == protocol && (selectors.is_empty()
+            || selectors.iter().any(|s| covers(s, &area.path) || covers(&area.path, s)));
+        if areas.iter().any(relevant) && let Some(text) = target(layout, protocol, true)? {
+            targets.push((protocol, text));
+        }
+    }
+    let mut docs = Documents::new();
+    for (protocol, text) in &targets {
+        docs.extend(documents(text, *protocol, &root, &revision, areas)?);
+    }
     for &selector in selectors {
         if !docs.keys().any(|path| covers(selector, path)) {
             return Err(format!("no WPT document matches {selector:?}"));
@@ -324,10 +437,19 @@ pub fn grade(
         return Err(format!("{} is missing; run make build", engine.display()));
     }
     let shell = Shell { engine, timeout: options.timeout };
-    let trusted = shell.control(layout)?;
-    if !trusted { println!("WPT control failed: no passes can be credited"); }
+    let mut unproven = Vec::new();
+    for &(protocol, _) in &targets {
+        let ok = match protocol {
+            Protocol::Testharness => shell.control(layout)?,
+            Protocol::Reftest => shell.paint_control(layout)?,
+        };
+        if !ok {
+            println!("WPT {protocol:?} control failed: no {protocol:?} passes can be credited");
+            unproven.push(protocol);
+        }
+    }
     let mut results = parallel(&layout.scratch(), options.jobs, &selected, |place, &path| {
-        Ok((path, shell.page(place, &root, path)?))
+        Ok((path, shell.run(place, &root, path, &docs[path])))
     })?;
     results.sort_by_key(|entry| entry.0);
     let mut scores = BTreeMap::<&str, Score>::new();
@@ -335,6 +457,7 @@ pub fn grade(
     for (path, page) in results {
         let area = areas.iter().find(|area| covers(&area.path, path)).ok_or("missing WPT area")?;
         let score = scores.entry(&area.path).or_default();
+        let trusted = !unproven.contains(&area.protocol);
         if let Some(reason) = score.record(&docs[path], page, trusted) && shown < options.failures {
             println!("{path}: {reason}");
             shown += 1;
@@ -346,8 +469,8 @@ pub fn grade(
         passed += score.passed.required();
         total += score.total.required();
     }
-    println!("WPT: {passed}/{total} required subtests passed in {} documents", selected.len());
-    Ok(trusted && passed == total && scores.values().all(|s| s.passed.documents == s.total.documents))
+    println!("WPT: {passed}/{total} required cases passed in {} documents", selected.len());
+    Ok(unproven.is_empty() && passed == total && scores.values().all(|s| s.passed.documents == s.total.documents))
 }
 
 #[cfg(test)]
@@ -374,11 +497,11 @@ mod tests {
 
     #[test]
     fn missing_extra_or_substituted_names_invalidate_the_whole_page() {
-        let cases = Cases::from([("0041", Basis::Hydrogen), ("d800", Basis::Observe)]);
+        let cases = Expected::Tests(Cases::from([("0041", Basis::Hydrogen), ("d800", Basis::Observe)]));
         for names in [&["0041"][..], &["0041", "d800", "0042"], &["0041", "d801"]] {
             let values = names.iter().map(|&name| (name.to_owned(), Status::Pass)).collect();
             let mut score = Score::default();
-            assert!(score.record(&cases, Page::Complete(values), true).is_some());
+            assert!(score.record(&cases, Ok(Answer::Tests(values)), true).is_some());
             assert_eq!(score.passed, Counts::default());
             assert_eq!(score.failed, 1);
         }

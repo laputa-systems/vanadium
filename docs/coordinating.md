@@ -30,7 +30,7 @@ The harness catches wrong results, not bad code. Read each branch for:
 | `landed.tsv`, `passing/` | Landed units and passing cases | `make land` |
 | `exclude-*.tsv` | Cases the engine need not pass, each with a reason | Owner's decision |
 | `suite.tsv` | Count and digest of the admitted cases | `climb baseline`, after such a decision |
-| `web.tsv`, `wpt.digest` | Non-overlapping WPT paths, owners, document and subtest counts, and blob ID of the [verified target](page-shell.md#grading-a-page) | Coordinator |
+| `web.tsv`, `wpt.digest`, `wpt-ref.digest` | Non-overlapping WPT paths, owners, protocols, document and case counts, and blob IDs of the [verified targets](page-shell.md#grading-a-page) | Coordinator |
 | `not-needed.tsv` | V8 files outside the project | Coordinator |
 
 When a worker shows that a case needs another unit, add it to `waiting.tsv`.

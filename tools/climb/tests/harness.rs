@@ -77,7 +77,8 @@ impl Project {
 
     fn web(&self) {
         let tree = ".work/src/wpt";
-        for path in ["dom/sample.html", "resources/testharness.js", "resources/testharnessreport.js"] {
+        for path in ["dom/sample.html", "resources/testharness.js", "resources/testharnessreport.js",
+                     "css/a.html", "css/b.html", "css/ref.html"] {
             self.write(&format!("{tree}/{path}"), "");
         }
         self.git(tree, &["init", "-q"]);
@@ -87,7 +88,7 @@ impl Project {
         self.write("sources.tsv", &format!("{sources}wpt\turl\t{}\t\n", pin.trim()));
         let units = fs::read_to_string(self.root.join("conformance/units.tsv")).unwrap();
         self.write("conformance/units.tsv", &format!("{units}web-dom\texpert\t-\tcrates/web-dom\t-\t-\n"));
-        self.write("conformance/web.tsv", "dom\tweb-dom\t1\t1\t1\t1\n");
+        self.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\n");
         self.write(".work/wpt.tsv", &format!(
             "wpt-v1\t{}\t{}\t{}\ndom/sample.html\thydrogen\t0041\ndom/sample.html\tstandard\t0042\ndom/sample.html\tobserve\td800\n",
             pin.trim(), "1".repeat(64), "2".repeat(64),
@@ -99,7 +100,7 @@ impl Project {
     }
 
     fn page_shell(&self, control: &str, standard: &str) {
-        self.write("target/debug/wsh", &PAGE.replace("CANARY", control).replace("STANDARD", standard));
+        self.write("target/debug/wsh", &PAGE.replace("CANARY", control).replace("STANDARD", standard).replace("OTHER", "129"));
         self.command(".", "chmod", &["+x", "target/debug/wsh"]).succeeds();
     }
 
@@ -418,15 +419,64 @@ fn web_grading_requires_a_working_control_and_exactly_the_verified_manifest() {
     web().fails_with("0/2 required");
     project.page_shell("1", "1");
     web().fails_with("1/2 required");
-    project.write("conformance/web.tsv", "dom\tweb-dom\t1\t2\t0\t1\n");
+    project.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t2\t0\t1\n");
     web().fails_with("expected Counts");
-    project.write("conformance/web.tsv", "dom\tweb-dom\t1\t1\t1\t1\ndom/sample.html\tweb-dom\t1\t1\t1\t1\n");
+    project.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\ndom/sample.html\tweb-dom\ttestharness\t1\t1\t1\t1\n");
     web().fails_with("overlapping");
-    project.write("conformance/web.tsv", "dom\tweb-dom\t1\t1\t1\t1\n");
+    project.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\n");
     project.write(".work/wpt.tsv", "");
     web().fails_with("target differs");
     fs::remove_file(project.root.join(".work/wpt.tsv")).unwrap();
     web().fails_with("missing");
+}
+
+#[test]
+fn reference_pairs_use_binary_pixels_and_an_independent_paint_control() {
+    let project = Project::new("honest");
+    project.web();
+    project.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\ncss\tweb-dom\treftest\t2\t1\t1\t0\n");
+    let pin = project.git(".work/src/wpt", &["rev-parse", "HEAD"]);
+    let install = |rows: &str| {
+        project.write(".work/wpt-ref.tsv", &format!("wpt-ref-v1\t{}\t{}\t{}\n{rows}", pin.trim(), "1".repeat(64), "2".repeat(64)));
+        let digest = project.git(".", &["hash-object", "--no-filters", ".work/wpt-ref.tsv"]);
+        project.write("conformance/wpt-ref.digest", &digest);
+    };
+    let a = "css/a.html\thydrogen\tmatch\tcss/ref.html\n";
+    let b = "css/b.html\tstandard\tmismatch\tcss/ref.html\n";
+    let run = || project.command(".", CLIMB, &["web", "css", "--jobs", "2"]);
+    let all = || project.command(".", CLIMB, &["web", "--jobs", "2"]);
+    install(&format!("{a}{b}"));
+    holds(&run().succeeds(), &["2/2 required"]);
+    holds(&all().succeeds(), &["4/4 required"]);
+    project.page_shell("0", "0");
+    all().fails_with("2/4 required");
+    run().succeeds();
+    for (alteration, expected) in [
+        ("rgb=128", "1/2 required"),
+        ("printf x; exit 3", "1 invalid"),
+        ("exit 3", "1 unsupported"),
+        ("exit 0", "expected opaque"),
+        ("echo 'wsh: unsupported layout' >&2; exit 1", "1 invalid"),
+        ("echo 'wsh: unsupported layout' >&2; exit 3", "1 unsupported"),
+    ] {
+        project.write("target/debug/wsh", &PAGE.replace("rgb=OTHER", alteration));
+        run().fails_with(expected);
+    }
+    project.write("target/debug/wsh", &PAGE.replace("OTHER", "129").replace("pixel.html)", "pixel.html) exit 0 ;; unused)"));
+    run().fails_with("0/2 required");
+    for bad in ["css/b.html", "css/no-such.html", "../escape.html", "css/./a.html"] {
+        install(&format!("{a}{}", b.replace("css/ref.html", bad)));
+        run().fails_with("invalid WPT target");
+    }
+    install(&format!("{a}{a}"));
+    run().fails_with("invalid WPT target");
+    install(&format!("{a}{}", b.replace("mismatch", "unknown")));
+    run().fails_with("invalid WPT target");
+    install(&format!("{a}{b}"));
+    project.page_shell("1", "0");
+    fs::remove_file(project.root.join(".work/wpt-ref.tsv")).unwrap();
+    run().fails_with("missing");
+    project.command(".", CLIMB, &["web", "dom"]).succeeds();
 }
 
 #[test]

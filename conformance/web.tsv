@@ -1,3 +1,11 @@
-# WPT path	unit	documents	hydrogen	standard	observe
-dom/nodes	web-dom	254	8426	33	278
-html/syntax/parsing	web-html	35	2386	2	1
+# WPT path	unit	protocol	documents	hydrogen	standard	observe
+dom/nodes	web-dom	testharness	254	8426	33	278
+html/syntax/parsing	web-html	testharness	35	2386	2	1
+css/css-backgrounds	web-paint	reftest	373	276	85	12
+css/css-box	web-layout	reftest	16	16	0	0
+css/css-cascade	web-css	reftest	15	14	1	0
+css/css-color	web-css	reftest	241	228	1	12
+css/css-display	web-css	reftest	52	46	4	2
+css/css-flexbox	web-layout	reftest	603	588	2	13
+css/css-position	web-layout	reftest	98	95	2	1
+css/css-sizing	web-layout	reftest	182	178	0	4
