@@ -37,7 +37,7 @@ pub fn parse(
             scopes: vec![Scope { parent: None, bindings: Default::default() }],
         },
         scope: 0, function_scope: 0, loops: 0, switches: 0, vars: Vec::new(), flavor: Flavor::Normal,
-        super_access: SuperAccess::None, in_params: false,
+        super_access: SuperAccess::None, in_params: false, ban_arguments: false,
         labels: Vec::new(), cover: Cover::default(),
         ordinary_block_functions: BTreeSet::new(), duplicate_proto: Vec::new(),
         private: Vec::new(), new_target: false,
@@ -119,6 +119,7 @@ struct Parser<'a> {
     flavor: Flavor,
     super_access: SuperAccess,
     in_params: bool,
+    ban_arguments: bool,
     labels: Vec<(String, bool)>,
     cover: Cover,
     ordinary_block_functions: BTreeSet<(usize, String)>,
@@ -234,6 +235,13 @@ impl Parser<'_> {
             return Err(self.invalid());
         }
         Ok(())
+    }
+
+    fn check_identifier_reference(&self, name: Symbol) -> Result<()> {
+        if self.ban_arguments && name == Symbol::Arguments {
+            return Err(self.error(ErrorKind::Syntax("'arguments' is not allowed in class field initializers")));
+        }
+        self.check_name(name, false)
     }
 
     fn name(&mut self) -> Result<String> {
@@ -641,6 +649,7 @@ impl Parser<'_> {
         }
         self.expect(Symbol::LParen)?;
         let parent = self.scope();
+        let starts_with_async = self.look.symbol() == Symbol::Async;
         let init = match self.look.symbol() {
             Symbol::Semicolon => None,
             Symbol::Let if !Self::let_declaration(&self.peek_next()?) => {
@@ -656,6 +665,9 @@ impl Parser<'_> {
         if let Some(init) = init && matches!(self.look.symbol(), Symbol::Of | Operator(Op::In)) {
             let of = self.bump()?.symbol() == Symbol::Of;
             if asynchronous && !of {
+                return Err(self.invalid());
+            }
+            if of && !asynchronous && starts_with_async && matches!(self.program.node(init).kind, Kind::Identifier(_)) {
                 return Err(self.invalid());
             }
             match &self.program.node(init).kind {
@@ -808,7 +820,8 @@ impl Parser<'_> {
             Form::DerivedConstructor => (Flavor::Normal, Some(Method::Ordinary), SuperAccess::Constructor),
             Form::Arrow(_, f) => (*f, None, self.super_access),
         };
-        let outer_context = (self.super_access, self.in_params, self.new_target);
+        let outer_context = (self.super_access, self.in_params, self.new_target, self.ban_arguments);
+        self.ban_arguments &= arrow;
         self.new_target |= !arrow;
         let labels = std::mem::take(&mut self.labels);
         let cover = std::mem::take(&mut self.cover);
@@ -869,7 +882,7 @@ impl Parser<'_> {
         }
         let scope = self.scope;
         (self.program.strict, self.function_scope, self.loops, self.switches, self.flavor) = saved;
-        (self.super_access, self.in_params, self.new_target) = outer_context;
+        (self.super_access, self.in_params, self.new_target, self.ban_arguments) = outer_context;
         self.labels = labels;
         self.cover = cover;
         self.scope = parent;
@@ -1181,6 +1194,10 @@ impl Parser<'_> {
                     self.expect(Symbol::Meta)?;
                     return self.node(start, Kind::ImportMeta);
                 }
+                // A constructor operand admits import.meta but excludes a direct ImportCall.
+                if min > 18 {
+                    return Err(self.invalid());
+                }
                 self.expect(Symbol::LParen)?;
                 let args = self.arguments()?;
                 if !(1..=2).contains(&args.len()) || args.iter().any(|id| matches!(self.program.node(*id).kind, Kind::Spread(_))) {
@@ -1245,7 +1262,7 @@ impl Parser<'_> {
                 Symbol::False => Kind::Bool(false),
                 Symbol::Null => Kind::Null,
                 _ => {
-                    self.check_name(Symbol::word(&s), false)?;
+                    self.check_identifier_reference(Symbol::word(&s))?;
                     if Symbol::word(&s) == Symbol::Await {
                         self.cover.await_name = Some(start);
                     }
@@ -1573,6 +1590,7 @@ impl Parser<'_> {
                 }
                 let value = if self.eat(Operator(Op::Assign))? {
                     let saved = (self.super_access, self.new_target, self.flavor, self.function_scope);
+                    let ban_arguments = std::mem::replace(&mut self.ban_arguments, true);
                     let cover = std::mem::take(&mut self.cover);
                     self.super_access = SuperAccess::Property;
                     self.new_target = true;
@@ -1580,6 +1598,7 @@ impl Parser<'_> {
                     self.function_scope = self.scope;
                     let expr = self.expr(2)?;
                     (self.super_access, self.new_target, self.flavor, self.function_scope) = saved;
+                    self.ban_arguments = ban_arguments;
                     self.cover = cover;
                     Some(expr)
                 } else { None };
@@ -1651,7 +1670,7 @@ impl Parser<'_> {
                 }
                 self.expr(2)?
             } else if let Some(name) = shorthand {
-                self.check_name(Symbol::word(&name), false)?;
+                self.check_identifier_reference(Symbol::word(&name))?;
                 if Symbol::word(&name) == Symbol::Await {
                     self.cover.await_name = Some(at);
                 }

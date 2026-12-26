@@ -589,3 +589,40 @@ fn context_sensitive_binding_and_property_names() {
     reject("{function f(){} function f(){}}", Goal::Strict);
     reject("class C { x = await 1 }", Goal::Module);
 }
+
+#[test]
+fn class_field_arguments_follows_lexical_function_boundaries() {
+    for src in [
+        "class C { x = arguments }", r"class C { #x = \u0061rguments }",
+        "class C { static x = () => async () => typeof arguments }",
+        "class C { x = (a = arguments) => a }",
+        "class C { x = ({arguments}) }", "class C { x = ({[arguments]: 1}) }",
+        "class C { x = class { [arguments]() {} } }",
+        "class C { x = [function(){return arguments}, arguments] }",
+    ] {
+        reject(src, Goal::Script);
+    }
+    script("function f(){return class C { [arguments[0]] = 1; x = this.arguments; arguments; }}");
+    script("class C { x = ({arguments: 1, f(){return arguments}}); y = function(a = arguments){return () => arguments} }");
+    script("class C { x = () => ({arguments: this.arguments}); m(){return arguments} }");
+}
+
+#[test]
+fn dynamic_import_is_a_call_not_a_constructor_operand() {
+    for src in ["new import('x')", "new import('x').default()", "async () => await new import('x')"] {
+        reject(src, Goal::Script);
+        reject(src, Goal::Module);
+    }
+    script("import('x').then(f); new (import('x').default)(); new obj.import('x')");
+    program("new import.meta.C(); new (import('x'))", Goal::Module).unwrap();
+}
+
+#[test]
+fn for_of_restricts_the_bare_async_token() {
+    reject("for (async of xs);", Goal::Script);
+    reject("for (async\nof xs);", Goal::Strict);
+    script("for (async in obj); for (async.x of xs); for (obj.async of xs);");
+    script(r"for ((async) of xs); for (\u0061sync of xs); for (let async of xs);");
+    script("async function f(){ for await (async of xs); }");
+    script("for (async of => of; false;);");
+}
