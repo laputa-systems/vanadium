@@ -13,12 +13,12 @@
 //! ```
 
 use std::cell::Cell;
-use web_css::{BackgroundClip, Border, Color, Length, MarginTrim, Style, Styles, Viewport};
+use web_css::{BackgroundClip, Border, Color, Display, Length, MarginTrim, Style, Styles, Viewport};
 use web_dom::Error::{Limit, Unsupported};
-use web_dom::{Buf, Data, Result, Tree};
+use web_dom::{Buf, Data, Element, Result, Tree};
 
 mod lines;
-use lines::Lines;
+use lines::{Content, Lines};
 #[doc(inline)]
 pub use lines::{Font, Glyph, Metrics, PositionedGlyph};
 
@@ -298,9 +298,12 @@ impl Block {
         Ok(())
     }
 
-    fn stack(&mut self, arena: &[Cell<Option<Self>>], tree: &Tree<'_>, root: bool, lines: &mut Lines<'_>) -> Result<()> {
+    fn stack(
+        &mut self, arena: &[Cell<Option<Self>>], inline: &[Option<Inline>],
+        tree: &Tree<'_>, root: bool, lines: &mut Lines<'_>,
+    ) -> Result<()> {
         let i = self.rect.node as usize;
-        let mut text = String::new();
+        let mut content = Content::new();
         let mut has_blocks = false;
         let mut pending = Margin::default();
         let mut j = i + 1;
@@ -315,12 +318,22 @@ impl Block {
                 has_blocks = true;
                 self.place_child(&mut child, &mut pending, root);
                 entry.set(Some(child));
-            } else if let Data::Text(fragment) = &*node.data() {
-                lines.append(&mut text, fragment)?;
+            } else {
+                for (offset, piece) in inline.get(j..node.end()).ok_or(Limit)?.iter().enumerate() {
+                    match piece {
+                        Some(Inline::Text(color)) => {
+                            let data = tree.node(j + offset)?.data();
+                            let Data::Text(text) = &*data else { return Err(Limit); };
+                            lines.append(&mut content, text, *color)?;
+                        }
+                        Some(Inline::Break) => content.line_break()?,
+                        Some(Inline::Span(_)) | None => {}
+                    }
+                }
             }
             j = node.end();
         }
-        self.paragraph = lines.format(&text, self.content_width, self.color)?;
+        self.paragraph = lines.format(content, self.content_width)?;
         if let Some(index) = self.paragraph {
             if has_blocks { return Err(Unsupported("mixed block and inline layout")); }
             if self.italic { return Err(Unsupported("italic text")); }
@@ -361,8 +374,26 @@ impl Block {
     }
 }
 
-// The cascade currently has block defaults only. Visibility alone cannot
-// turn inline content or a list item into a normal flow block.
+#[derive(Clone, Copy)]
+enum Inline {
+    Span(Color),
+    Text(Color),
+    Break,
+}
+
+fn plain_inline(element: &Element, style: Style) -> Result<Inline> {
+    if style.background.0[3] != 0 || style.border.iter().any(|b| b.width != 0.)
+        || style.margin != [Length::Px(0.); 4] || style.padding != [Length::Px(0.); 4] {
+        return Err(Unsupported("inline decoration or spacing"));
+    }
+    match element.tag.as_str() {
+        "br" if element.attr("clear").is_none() => Ok(Inline::Break),
+        "span" | "data" | "time" | "div" | "section" => Ok(Inline::Span(style.color)),
+        "a" if element.attr("href").is_none() => Ok(Inline::Span(style.color)),
+        _ => Err(Unsupported("inline formatting")),
+    }
+}
+
 fn check_block(tag: &str) -> Result<()> {
     match tag {
         "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer"
@@ -408,6 +439,7 @@ fn rebuild(
     styles.begin_layout();
     let viewport = Viewport { width, height };
     let mut blocks: Buf<Cell<Option<Block>>> = Buf::new();
+    let mut inline: Buf<Option<Inline>> = Buf::new();
     let mut canvas = Color::default();
     let mut root = 0;
     let count = tree.count();
@@ -425,21 +457,30 @@ fn rebuild(
         } else {
             blocks.as_slice().get(parent).ok_or(Limit)?.get()
         };
-        let style = styles.resolve(tree, i, parent_block.map(|p| p.color), viewport)?;
-        let container = if parent == 0 {
-            Some((0., f64::from(width), Some(f64::from(height))))
-        } else {
-            parent_block.map(|p| (p.content_x, p.content_width, p.definite_height))
+        let inherited = match inline.as_slice().get(parent) {
+            Some(Some(Inline::Span(color))) => Some(*color),
+            _ => parent_block.map(|p| p.color),
         };
+        let style = styles.resolve(tree, i, inherited, viewport)?;
         let mut result = None;
-        if let Some((x, w, h)) = container {
+        let mut piece = None;
+        if parent == 0 || inherited.is_some() {
             match &*node.data() {
                 Data::Text(text) if parent == 0 && text.split_ascii_whitespace().next().is_some() => {
                     return Err(Unsupported("text layout"));
                 }
+                Data::Text(_) => piece = inherited.map(Inline::Text),
                 Data::Element(element) => {
                     let style = style.ok_or(Limit)?;
-                    if style.visible {
+                    if style.display == Display::Inline {
+                        piece = Some(plain_inline(element, style)?);
+                    } else if style.display == Display::Block {
+                        let (x, w, h) = if parent == 0 {
+                            (0., f64::from(width), Some(f64::from(height)))
+                        } else {
+                            let p = parent_block.ok_or(Unsupported("block inside inline"))?;
+                            (p.content_x, p.content_width, p.definite_height)
+                        };
                         check_block(&element.tag)?;
                         let mut block = Block::new(i, style, x, w, h)?;
                         block.italic = element.tag == "address" || parent_block.is_some_and(|p| p.italic);
@@ -455,11 +496,12 @@ fn rebuild(
             }
         }
         blocks.push(Cell::new(result));
+        inline.push(piece);
     }
     let arena = blocks.as_slice();
     for (i, entry) in arena.iter().enumerate().skip(1).rev() {
         if let Some(mut block) = entry.get() {
-            block.stack(arena, tree, i == root, &mut lines)?;
+            block.stack(arena, inline.as_slice(), tree, i == root, &mut lines)?;
             entry.set(Some(block));
         }
     }
@@ -507,7 +549,7 @@ mod tests {
 
     fn bordered() -> Style {
         Style {
-            visible: true,
+            display: Display::Block,
             width: Length::Px(24.),
             height: Length::Px(20.),
             min_width: Length::Auto,

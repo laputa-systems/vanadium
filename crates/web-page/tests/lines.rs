@@ -216,3 +216,86 @@ fn cancellation_discards_geometry_or_pixels_before_returning_a_result() {
     assert_eq!(cx.take_stop(), None);
     assert_eq!(page.layout_with_text(VIEW, &mut face).unwrap().glyphs().len(), 1);
 }
+
+#[test]
+fn nested_ink_and_spaces_share_one_ligature_and_wrap_at_a_word_boundary() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<style>body{margin:0;color:red}div{width:5px} .blue{color:blue}</style>\
+        <body><div> f<span><span hidden>skip<br></span>i   <span class=blue>\n\
+        <data><time>b</time></data></span> \t </span><a>fi</a></div>";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let mut face = Face::default();
+    let frame = page.layout_with_text(VIEW, &mut face).unwrap();
+    assert_eq!(frame.boxes().len(), 3);
+    assert_eq!(frame.models().count(), 3);
+    assert_eq!(frame.boxes()[2].height, 8.);
+    assert_eq!(face.shapes, 3);
+    check_frame(page.render_with_text(VIEW, &mut face).unwrap(), |x, y| match (x, y) {
+        (0, 1 | 5) | (0 | 1, 2 | 6) => RED,
+        (4, 1) | (3, 2) => BLUE,
+        _ => WHITE,
+    });
+    let mut script = Buf::new();
+    for unit in "document.querySelector('.blue').setAttribute('style','display:none')".encode_utf16() {
+        script.push(unit);
+    }
+    page.evaluate(script.as_slice()).unwrap();
+    let frame = page.layout_with_text(VIEW, &mut face).unwrap();
+    assert_eq!(frame.boxes()[2].height, 4.);
+    assert_eq!(frame.glyphs().len(), 2);
+    assert_eq!(frame.glyphs()[1].x, 3.);
+}
+
+#[test]
+fn consecutive_and_trailing_breaks_keep_blank_lines_without_an_extra_last_line() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0;color:blue'><span>fi \t<br> <br><br hidden> b<br> </span>";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let mut face = Face::default();
+    let frame = page.layout_with_text(VIEW, &mut face).unwrap();
+    assert_eq!(frame.boxes().len(), 2);
+    assert_eq!(frame.boxes()[1].height, 12.);
+    check_frame(page.render_with_text(VIEW, &mut face).unwrap(), |x, y| match (x, y) {
+        (0, 1) | (0 | 1, 2) | (1, 9) | (0, 10) => BLUE,
+        _ => WHITE,
+    });
+    let mut empty = Page::load(&cx, "/", b"<body style='margin:0'><br>", &mut Local).unwrap();
+    assert!(matches!(empty.render(VIEW), Err(Error::Unsupported(_))));
+    let line = empty.layout_with_text(VIEW, &mut face).unwrap();
+    assert_eq!(line.boxes()[1].height, 4.);
+    assert!(line.glyphs().is_empty());
+}
+
+#[test]
+fn unsupported_inline_formatting_never_becomes_plain_text_or_a_block() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    for markup in [
+        "<span style='background:red'>fi</span>", "<span style='border:1px solid'>fi</span>",
+        "<span style='padding:1px'>fi</span>", "<span style='margin:2px'>fi</span>",
+        "<strong>fi</strong>", "<a href='/'>fi</a>", "<br clear=all>", "<em>fi</em>",
+        "f<span style='color:red'>i</span>", "<span><div>fi</div></span>", "<div>fi<div>b</div></div>",
+    ] {
+        let html = format!("<body style='margin:0'>{markup}");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+        let mut face = Face::default();
+        assert!(matches!(page.render_with_text(VIEW, &mut face), Err(Error::Unsupported(_))), "{markup}");
+        assert_eq!(face.masks, 0);
+    }
+}
+
+#[test]
+fn deeply_nested_words_obey_one_word_limit_and_preserve_cancellation() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = format!("<body style='margin:0'>f{}i{}", "<span>".repeat(2000), "</span>".repeat(2000));
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+    let mut face = Face { cancel_shape: Some(cx.termination_flag()), ..Face::default() };
+    assert_eq!(page.render_with_text(VIEW, &mut face).unwrap_err(), Error::Interrupted);
+    assert_eq!((face.shapes, face.masks), (1, 0));
+    face.cancel_shape = None;
+    let layout = page.layout_with_text(VIEW, &mut face).unwrap();
+    assert_eq!((layout.boxes().len(), layout.glyphs().len()), (2, 1));
+    let html = format!("<body style='margin:0'>{}<span>i</span>", "f".repeat(4096));
+    let mut long = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+    assert_eq!(long.layout_with_text(VIEW, &mut face).unwrap_err(), Error::Limit);
+    assert_eq!(face.shapes, 2);
+}
