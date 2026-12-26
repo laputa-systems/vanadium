@@ -1,4 +1,4 @@
-use super::{Error, Match, Regex};
+use super::{Error, Feature, Limit, Match, Regex, SyntaxError};
 
 fn compile(pattern: &[u8], flags: &[u8]) -> Regex {
     Regex::compile(pattern, flags, 128, || Ok::<_, ()>(())).unwrap()
@@ -118,15 +118,41 @@ fn invalid_patterns_are_distinct_from_missing_features() {
     for flags in [b"uv".as_slice(), b"ii", b"z", b"\xff"] {
         assert!(matches!(Regex::compile(b"", flags, 0, || Ok::<_, ()>(())), Err(Error::Syntax { .. })));
     }
-    for pattern in [b"(?<name>x)".as_slice(), b"(?<=x)", br"\p{L}", b"(?i:x)"] {
-        assert!(matches!(Regex::compile(pattern, b"u", 10, || Ok::<_, ()>(())), Err(Error::Unsupported(_))));
+    for (pattern, flags, feature) in [
+        (b"(?<name>x)".as_slice(), b"u".as_slice(), Feature::NamedCapture),
+        (b"(?<=x)", b"u", Feature::Lookbehind),
+        (br"\p{L}", b"u", Feature::UnicodePropertyEscape),
+        (b"(?i:x)", b"u", Feature::Modifiers),
+        (br"\1", b"", Feature::LegacyDecimalEscape),
+        (b"[a-\xff]", b"i", Feature::NonAsciiCaseInsensitiveRange),
+        (b"", b"v", Feature::UnicodeSets),
+        (b"", b"ui", Feature::UnicodeCaseFolding),
+    ] {
+        let error = Regex::compile(pattern, flags, 10, || Ok::<_, ()>(())).unwrap_err();
+        assert_eq!(error, Error::Unsupported(feature));
     }
 }
 
 #[test]
+fn diagnostics_preserve_offsets_and_display_text() {
+    let poll = || Ok::<_, std::convert::Infallible>(());
+    let flags = Regex::compile(b"pattern", b"gii", 1, poll).unwrap_err();
+    assert_eq!(flags, Error::Syntax { offset: 2, reason: SyntaxError::InvalidFlags });
+    assert_eq!(flags.to_string(), "Invalid regular expression flags at offset 2");
+    let pattern = Regex::compile(&[0xd83du16, 0xde00, 40], b"u", 1, poll).unwrap_err();
+    assert_eq!(pattern, Error::Syntax { offset: 3, reason: SyntaxError::UnterminatedGroup });
+    assert_eq!(pattern.to_string(), "Unterminated group at offset 3");
+    let feature = Regex::compile(b"(?<=x)", b"", 1, poll).unwrap_err();
+    assert_eq!(feature.to_string(), "unsupported RegExp lookbehind");
+    let limit = Regex::compile(b"()", b"", 0, poll).unwrap_err();
+    assert_eq!(limit.to_string(), "RegExp nesting depth exceeded");
+}
+
+#[test]
 fn limits_and_interruptions_are_never_reported_as_no_match() {
-    assert!(matches!(Regex::compile(b"((a))", b"", 1, || Ok::<_, ()>(())), Err(Error::Limit(_))));
-    assert!(matches!(Regex::compile(&vec![b'x'; 65_537], b"", 1, || Ok::<_, ()>(())), Err(Error::Limit(_))));
+    let poll = || Ok::<_, ()>(());
+    assert_eq!(Regex::compile(b"((a))", b"", 1, poll).unwrap_err(), Error::Limit(Limit::NestingDepth));
+    assert_eq!(Regex::compile(&vec![b'x'; 65_537], b"", 1, poll).unwrap_err(), Error::Limit(Limit::PatternLength));
     let mut polls = 0;
     let stopped = Regex::compile(b"[abc]", b"", 1, || {
         polls += 1;
@@ -141,13 +167,15 @@ fn limits_and_interruptions_are_never_reported_as_no_match() {
     });
     assert_eq!(stopped, Err(Error::Stop(9)));
     let re = compile(b"(?:){99999999999999999999999999}", b"");
-    assert!(matches!(re.exec(b"", 0, || Ok::<_, ()>(())), Err(Error::Limit(_))));
+    assert_eq!(re.exec(b"", 0, poll), Err(Error::Limit(Limit::SavedRegisters)));
+    let re = compile(b"(?:a|a)*", b"");
+    assert_eq!(re.exec(&vec![b'a'; 65_536], 0, poll), Err(Error::Limit(Limit::BacktrackStack)));
 }
 
 #[test]
 fn adversarial_search_is_bounded_without_an_embedder_stop() {
     let re = compile(b"^(a+)+b", b"");
-    assert!(matches!(re.exec(&[b'a'; 40], 0, || Ok::<_, ()>(())), Err(Error::Limit(_))));
+    assert_eq!(re.exec(&[b'a'; 40], 0, || Ok::<_, ()>(())), Err(Error::Limit(Limit::ExecutionSteps)));
     assert_eq!(re.exec(b"aab", 0, || Ok::<_, ()>(())).unwrap().unwrap().capture(1), Some(0..2));
 }
 
