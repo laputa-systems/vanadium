@@ -59,6 +59,7 @@ web-resources
 web-scripts
 web-scroll-extent
 web-scroll-messages
+web-scroll-paint
 web-selector-api
 web-selectors
 web-shell
