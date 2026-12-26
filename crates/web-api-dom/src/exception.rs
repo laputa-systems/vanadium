@@ -8,6 +8,7 @@ cell! { struct DomException: JsError {} }
 const INVALID_CHARACTER: &str = "InvalidCharacterError";
 const SYNTAX: &str = "SyntaxError";
 const SECURITY: &str = "SecurityError";
+const QUOTA: &str = "QuotaExceededError";
 
 // Web IDL §4.4 retains constants even for three retired exception names.
 const LEGACY: &[(&str, Option<&str>)] = &[
@@ -32,7 +33,7 @@ const LEGACY: &[(&str, Option<&str>)] = &[
     ("NETWORK_ERR", Some("NetworkError")),
     ("ABORT_ERR", Some("AbortError")),
     ("URL_MISMATCH_ERR", Some("URLMismatchError")),
-    ("QUOTA_EXCEEDED_ERR", Some("QuotaExceededError")),
+    ("QUOTA_EXCEEDED_ERR", Some(QUOTA)),
     ("TIMEOUT_ERR", Some("TimeoutError")),
     ("INVALID_NODE_TYPE_ERR", Some("InvalidNodeTypeError")),
     ("DATA_CLONE_ERR", Some("DataCloneError")),
@@ -65,6 +66,27 @@ pub(super) fn syntax(cx: &Context, prototype: Value) -> JsResult<Value> {
 
 pub(super) fn security(cx: &Context, prototype: Value) -> JsResult<Value> {
     create(cx, prototype, cx.string("Access to cookies is denied for this document.")?, cx.string(SECURITY)?)
+}
+
+fn storage_error(cx: &Context, document: Value, name: &str, message: &str) -> JsResult<Value> {
+    let document = super::document_receiver(cx, document)?.borrow().ok_or_else(|| cx.type_error("Illegal invocation"))?;
+    create(cx, document.exception_prototype.get(), cx.string(message)?, cx.string(name)?)
+}
+
+/// Create a SecurityError for denied storage access in the document's realm.
+///
+/// # Errors
+/// Returns an invalid receiver exception, allocation failure or execution stop.
+pub fn storage_denied(cx: &Context, document: Value) -> JsResult<Value> {
+    storage_error(cx, document, SECURITY, "Access to local storage is denied for this document.")
+}
+
+/// Create a QuotaExceededError for a rejected storage write.
+///
+/// # Errors
+/// Returns an invalid receiver exception, allocation failure or execution stop.
+pub fn storage_quota_exceeded(cx: &Context, document: Value) -> JsResult<Value> {
+    storage_error(cx, document, QUOTA, "The local storage quota was exceeded.")
 }
 
 fn construct(cx: &Context, args: Args<'_>) -> JsResult<Value> {

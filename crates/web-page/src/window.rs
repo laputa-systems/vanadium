@@ -3,6 +3,7 @@
 pub(super) mod navigator;
 pub(crate) mod request;
 pub(super) mod scroll;
+pub(super) mod storage;
 
 #[cfg(test)]
 mod tests;
@@ -10,7 +11,7 @@ mod tests;
 use js_engine::{Args, Attributes, Context, Descriptor, Gc, JsResult, Object, ObjectKind, Value,
     cell};
 
-cell! { struct WindowProxy: Object { window: Value, navigator: Value, scroll_x: u32, scroll_y: u32 } }
+cell! { struct WindowProxy: Object { window: Value, navigator: Value, storage: Option<Gc<storage::Storage>>, scroll_x: u32, scroll_y: u32 } }
 
 fn target(value: Value) -> Value {
     value.downcast::<WindowProxy>().and_then(Gc::borrow)
@@ -49,7 +50,7 @@ fn queue_microtask(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 pub(super) fn initialize(cx: &Context, identity: navigator::NavigatorIdentity<'_>) -> JsResult<()> {
     let window = web_api_dom::new_window(cx, |cx| super::scripts::checkpoint(cx).map(|_| ()))?;
     let base = cx.object_base(Value::null(), Some(&PROXY))?;
-    let proxy = cx.heap().try_alloc(WindowProxy::new(base, window, Value::undefined(), 0, 0))?;
+    let proxy = cx.heap().try_alloc(WindowProxy::new(base, window, Value::undefined(), None, 0, 0))?;
     let realm = cx.realm().borrow().expect("the current realm is rooted");
     realm.global.set(window);
     realm.global_this.set(proxy.into());
