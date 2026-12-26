@@ -17,11 +17,14 @@ use js_engine::{
 use web_css::SelectorQuery;
 use web_dom::{ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
+mod cookie;
 mod events;
 mod exception;
 mod lists;
 mod nodes;
 
+#[doc(inline)]
+pub use cookie::{CookieAccess, CookieError, CookieHooks};
 #[doc(inline)]
 pub use events::{MouseInput, MouseKind, complete, dispatch_mouse, listener_count, new_window};
 
@@ -31,7 +34,7 @@ cell! { struct Document: EventTarget {
     doctype_prototype: Value, list_prototype: Value, child_nodes: Value,
     exception_prototype: Value, attribute_budget: usize, character_budget: usize,
     event_prototype: Value, mouse_prototype: Value, readiness: Shared<events::ReadyState>,
-    window: Option<Gc<events::Window>>
+    window: Option<Gc<events::Window>>, cookies: Option<Shared<CookieAccess>>
 } }
 cell! { struct ChildNode: EventTarget { document: Gc<Document>, number: usize, child_nodes: Value } }
 cell! { struct Element: ChildNode {} }
@@ -46,6 +49,17 @@ const PROPERTY: Attributes = Attributes { enumerable: true, ..Attributes::TAG };
 /// Returns allocation and property definition failures. Additional worlds
 /// for an already-bound document are unsupported.
 pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
+    install_with_cookies(cx, tree, None)
+}
+
+/// Bind a tree and its optional document-local cookie hooks to the current realm.
+///
+/// Use a fresh [`CookieAccess`] for each document. Without hooks, cookie
+/// operations report an unsupported feature.
+///
+/// # Errors
+/// Returns the same initialization errors as [`install`].
+pub fn install_with_cookies(cx: &Context, tree: &Tree<'_>, cookies: Option<Shared<CookieAccess>>) -> JsResult<()> {
     let root = tree.node(0).expect("every tree owns a document node");
     if !root.wrapper().same_bits(Value::undefined()) {
         return Err(cx.unsupported("multiple worlds for one document"));
@@ -55,6 +69,7 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     cx.install(document, &[
         constant(Symbol::ToStringTag, "HTMLDocument"),
         accessor("title", Some(title), Some(document_mutation)).attributes(PROPERTY),
+        accessor("cookie", Some(cookie::read), Some(cookie::write)).attributes(PROPERTY),
         getter("readyState", events::ready_state).attributes(PROPERTY),
         getter("documentElement", |cx, args| find_tag(cx, args, "html")).attributes(PROPERTY),
         getter("head", |cx, args| find_tag(cx, args, "head")).attributes(PROPERTY),
@@ -98,7 +113,8 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
         interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception,
         ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET,
-        interfaces.event, interfaces.mouse, Shared::new(events::ReadyState::Loading), cx.global().downcast()))?.into();
+        interfaces.event, interfaces.mouse, Shared::new(events::ReadyState::Loading), cx.global().downcast(),
+        cookies))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }
