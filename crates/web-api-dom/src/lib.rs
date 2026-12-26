@@ -1,4 +1,4 @@
-//! Read-only bindings for a document's own world. Wrappers trace the same nodes as layout.
+//! Live bindings for a document's own world. Wrappers trace the same nodes as layout.
 //!
 //! ```
 //! # fn bind(cx: &js_engine::Context, tree: &web_dom::Tree<'_>) -> js_engine::JsResult<()> {
@@ -14,14 +14,14 @@ use js_engine::{
     Args, Attributes, Context, Descriptor, Gc, JsResult, Lease, Object, Symbol, Value,
     accessor, cell, constant, getter, method,
 };
-use web_dom::{Data, Index, Node, Tree};
+use web_dom::{ATTRIBUTE_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
-cell! { struct Document: Object { index: Gc<Index>, element_prototype: Value } }
+cell! { struct Document: Object { index: Gc<Index>, element_prototype: Value, attribute_budget: usize } }
 cell! { struct Element: Object { document: Gc<Document>, number: usize } }
 
 const PROPERTY: Attributes = Attributes { enumerable: true, ..Attributes::TAG };
 
-/// Bind a finished tree to the current realm after installing the standard globals.
+/// Bind a tree to the current realm after installing the standard globals.
 ///
 /// # Errors
 /// Returns allocation and property definition failures. Additional worlds
@@ -47,13 +47,18 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     cx.install(element, &[
         constant(Symbol::ToStringTag, "Element"),
         getter("tagName", |cx, args| read_element(cx, args.this(), |e| cx.string(&e.tag.to_ascii_uppercase()))).attributes(PROPERTY),
-        accessor("id", Some(|cx, args| read_element(cx, args.this(), |e| cx.string(e.attr("id").unwrap_or("")))),
-            Some(element_mutation)).attributes(PROPERTY),
+        accessor("id", Some(|cx, args| reflected(cx, args, "id")),
+            Some(|cx, args| set_reflected(cx, args, "id"))).attributes(PROPERTY),
+        accessor("className", Some(|cx, args| reflected(cx, args, "class")),
+            Some(|cx, args| set_reflected(cx, args, "class"))).attributes(PROPERTY),
         accessor("textContent", Some(text_content), Some(element_mutation)).attributes(PROPERTY),
         method("getAttribute", 1, get_attribute).attributes(Attributes::ORDINARY),
+        method("hasAttribute", 1, has_attribute).attributes(Attributes::ORDINARY),
+        method("setAttribute", 2, set_attribute).attributes(Attributes::ORDINARY),
+        method("removeAttribute", 1, remove_attribute).attributes(Attributes::ORDINARY),
     ])?;
     let base = cx.object_base(document, None)?;
-    let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element))?.into();
+    let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, ATTRIBUTE_BUDGET))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }
@@ -139,14 +144,72 @@ fn get_by_id(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     wrap(cx, document, number)
 }
 
+fn attribute_name(cx: &Context, name: Value) -> JsResult<Option<String>> {
+    cx.with_str(name, |units| {
+        if units.len() > MAX_ATTRIBUTE_NAME { return None; }
+        let mut name = String::from_utf16(units).ok()?;
+        name.make_ascii_lowercase();
+        Some(name)
+    })
+}
+
+fn reflected(cx: &Context, args: Args<'_>, name: &str) -> JsResult<Value> {
+    read_element(cx, args.this(), |element| cx.string(element.attr(name).unwrap_or("")))
+}
+
 fn get_attribute(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     element_receiver(cx, args.this())?;
-    let name = argument(cx, args)?;
-    let Ok(mut name) = cx.with_str(name, String::from_utf16)? else { return Ok(Value::null()); };
-    name.make_ascii_lowercase();
-    read_element(cx, args.this(), |element| {
-        element.attr(&name).map_or(Ok(Value::null()), |value| cx.string(value))
-    })
+    let Some(name) = attribute_name(cx, argument(cx, args)?)? else { return Ok(Value::null()); };
+    read_element(cx, args.this(), |e| e.attr(&name).map_or(Ok(Value::null()), |value| cx.string(value)))
+}
+
+fn has_attribute(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    element_receiver(cx, args.this())?;
+    let Some(name) = attribute_name(cx, argument(cx, args)?)? else { return Ok(Value::bool(false)); };
+    read_element(cx, args.this(), |e| Ok(Value::bool(e.attr(&name).is_some())))
+}
+
+fn attribute_value(cx: &Context, value: Value) -> JsResult<String> {
+    cx.with_str(value, |units| {
+        if units.len() > ATTRIBUTE_BUDGET { return Err(cx.range_error("Attribute size limit")); }
+        String::from_utf16(units).map_err(|_| cx.unsupported("unpaired surrogate in HTML attribute"))
+    })?
+}
+
+fn update(cx: &Context, element: &Element, name: &str, value: Option<Value>) -> JsResult<Value> {
+    let value = value.map(|v| attribute_value(cx, v)).transpose()?;
+    cx.poll()?;
+    let document = element.document.get().borrow().expect("the element traces its document");
+    let target = node(&index(element.document.get()), element.number.get());
+    let remaining = target.update_attribute(name, value.as_deref(), document.attribute_budget.get())
+        .map_err(|error| match error {
+            web_dom::Error::Limit => cx.range_error("Attribute storage limit"),
+            web_dom::Error::Unsupported(feature) => cx.unsupported(feature),
+        })?;
+    document.attribute_budget.set(remaining);
+    Ok(Value::undefined())
+}
+
+fn set_reflected(cx: &Context, args: Args<'_>, name: &str) -> JsResult<Value> {
+    let element = element_receiver(cx, args.this())?;
+    update(cx, &element, name, Some(cx.to_string(args.get(0))?))
+}
+
+fn set_attribute(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let element = element_receiver(cx, args.this())?;
+    if args.count() < 2 {
+        return Err(cx.type_error(&format!("2 arguments required, but only {} present", args.count())));
+    }
+    let name = cx.to_string(args.get(0))?;
+    let value = cx.to_string(args.get(1))?;
+    let Some(name) = attribute_name(cx, name)? else { return Err(cx.unsupported("HTML attribute name")); };
+    update(cx, &element, &name, Some(value))
+}
+
+fn remove_attribute(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let element = element_receiver(cx, args.this())?;
+    let Some(name) = attribute_name(cx, argument(cx, args)?)? else { return Ok(Value::undefined()); };
+    update(cx, &element, &name, None)
 }
 
 fn text_content(cx: &Context, args: Args<'_>) -> JsResult<Value> {

@@ -110,3 +110,122 @@ fn rendering_reuses_the_document_and_styles() {
     assert!(matches!(page.render(Viewport { width: u32::MAX, ..view }), Err(Error::Limit)));
     assert!(matches!(Page::load(&cx, "/", b"<script>1</script>", &mut host), Err(Error::Unsupported(_))));
 }
+
+#[test]
+fn live_attributes_keep_wrappers_and_source_order_across_collection() {
+    let cx = Context::new(16 << 20, true).unwrap();
+    let mut host = Resources::default();
+    let source = b"<body id=old data-X=a class=first><div id=other></div>";
+    let page = Page::load(&cx, "/", source, &mut host).unwrap();
+    check(&page, "let body = document.body; let child = document.getElementById('other'); \
+        body.className === 'first' && body.hasAttribute('Data-x') && !child.hasAttribute('class')");
+    check(&page, "body.id = 'other'; body.className = 'blue sky'; \
+        body.setAttribute('dAtA-X', '\"&<>') === undefined && body.setAttribute('Extra', 7) === undefined");
+    cx.heap().collect();
+    check(&page, "body === document.body && body === document.getElementById('other') && \
+        document.getElementById('old') === null && body.getAttribute('CLASS') === 'blue sky' && \
+        body.getAttribute('extra') === '7' && body.getAttribute('data-x') === '\"&<>'");
+    assert_eq!(page.serialize().unwrap(), "<html><head></head><body id=\"other\" data-x=\"&quot;&amp;&lt;&gt;\" \
+        class=\"blue sky\" extra=\"7\"><div id=\"other\"></div></body></html>");
+    check(&page, "body.removeAttribute('ID') === undefined && body.removeAttribute('id') === undefined && \
+        body.id === '' && !body.hasAttribute('id') && document.getElementById('other') === child");
+    check(&page, "body.setAttribute('ID', ''); body.removeAttribute('cLASS'); \
+        body.className === '' && body.getAttribute('class') === null && body.hasAttribute('id') && \
+        body.getAttribute('id') === '' && document.getElementById('') === null");
+    assert!(page.serialize().unwrap().contains("extra=\"7\" id=\"\"><div"));
+}
+
+#[test]
+fn conversions_can_mutate_the_same_element_before_the_outer_write() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"<body id=old>", &mut Resources::default()).unwrap();
+    check(&page, "let el = document.body; let name = {toString() { el.id = 'inner'; return 'CLASS' }}; \
+        el.setAttribute(name, {toString() { el.setAttribute('data-y', el.id); return 'outer' }}); \
+        el.id === 'inner' && el.className === 'outer' && el.getAttribute('DATA-Y') === 'inner'");
+    check(&page, "el.getAttribute({toString() { el.id = 'now'; return 'ID' }}) === 'now'");
+    check(&page, "try { el.setAttribute('id', {toString() { throw 42 }}); false } \
+        catch (e) { e === 42 && el.id === 'now' }");
+    for source in [
+        "el.hasAttribute()", "el.removeAttribute()", "el.setAttribute('id')",
+        "el.setAttribute.call(document, 'x', 'y')", "el.removeAttribute.call({}, 'id')",
+        "el.hasAttribute.call({}, 'id')",
+        "Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'className').set.call(document, 'x')",
+    ] {
+        check(&page, &format!("try {{ {source}; false }} catch (e) {{ e instanceof TypeError }}"));
+    }
+}
+
+#[test]
+fn live_selectors_and_inline_styles_change_subsequent_frames() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut host = Resources::default();
+    let source = b"<link rel=stylesheet href=theme.css><style>body {margin:0} #hot {background:red} .dark {background:black}</style><body>";
+    let mut page = Page::load(&cx, "/index.html", source, &mut host).unwrap();
+    let view = Viewport { width: 4, height: 4, scale: 1 };
+    for (script, expected) in [
+        ("let el = document.body", [0, 0, 255, 255]),
+        ("el.className = 'dark'", [0, 0, 0, 255]),
+        ("el.setAttribute('Id', 'hot')", [255, 0, 0, 255]),
+        ("el.setAttribute('style', 'background:white')", [255, 255, 255, 255]),
+        ("el.setAttribute('style', 'background:RGB(1,2,3)')", [1, 2, 3, 255]),
+        ("el.removeAttribute('style'); el.id = 'cold'", [0, 0, 0, 255]),
+        ("el.removeAttribute('CLASS')", [0, 0, 255, 255]),
+    ] {
+        run(&page, script).unwrap();
+        for _ in 0..2 {
+            cx.heap().collect();
+            let frame = page.render(view).unwrap();
+            assert_eq!(frame.as_slice().len(), 64);
+            assert!(frame.as_slice().chunks_exact(4).all(|pixel| pixel == expected), "{script}");
+        }
+    }
+    assert_eq!(host.loads, 1);
+}
+
+#[test]
+fn the_live_attribute_count_limit_allows_replacement_and_removal() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut source = String::from("<body");
+    for i in 0..64 { source.push_str(&format!(" k{i}")); }
+    source.push('>');
+    let page = Page::load(&cx, "/", source.as_bytes(), &mut Resources::default()).unwrap();
+    check(&page, "let el = document.body; el.setAttribute('K0', 'changed'); \
+        try { el.id = 'too-many'; false } catch (e) { e instanceof RangeError && !el.hasAttribute('id') }");
+    check(&page, "el.removeAttribute('k63'); el.id = 'ok'; el.getAttribute('k0') === 'changed' && \
+        el === document.getElementById('ok')");
+}
+
+#[test]
+fn one_document_shares_and_recovers_the_attribute_budget() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"<body><div id=child></div>", &mut Resources::default()).unwrap();
+    let body = run(&page, "let body = document.body; let child = document.getElementById('child'); body").unwrap();
+    let text = cx.string(&"a".repeat(web_dom::ATTRIBUTE_BUDGET / 2)).unwrap();
+    cx.define(body, cx.key("large").unwrap(), text).unwrap();
+    check(&page, "body.id = body.large; try { child.className = body.large; false } \
+        catch (e) { e instanceof RangeError && !child.hasAttribute('class') }");
+    cx.heap().collect();
+    check(&page, "body.removeAttribute('id'); child.className = body.large; child.className === body.large");
+}
+
+#[test]
+fn rejected_updates_preserve_document_and_loaded_resources() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut host = Resources::default();
+    let source = b"<link id=l rel=stylesheet href=theme.css><body id=old>";
+    let page = Page::load(&cx, "/index.html", source, &mut host).unwrap();
+    let html = page.serialize().unwrap();
+    check(&page, "let link = document.getElementById('l'); link.tagName === 'LINK'");
+    for source in [
+        "link.removeAttribute('HrEf')", "link.setAttribute('REL', 'icon')",
+        "link.setAttribute('media', 'print')", "document.body.setAttribute('ONLOAD', '1')",
+        "document.body.setAttribute('style', 'background: url(image)')",
+        "document.body.setAttribute('bad name', 'x')", "document.body.id = '\\ud800'",
+    ] {
+        assert!(run(&page, source).is_err(), "{source}");
+        assert!(matches!(cx.take_stop(), Some(Stop::Unsupported(_))), "{source}");
+        assert_eq!(page.serialize().unwrap(), html);
+        check(&page, "document.body.id === 'old' && link.getAttribute('href') === 'theme.css'");
+    }
+    assert_eq!(host.loads, 1);
+}

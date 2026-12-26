@@ -4,6 +4,7 @@ numbers
 parser
 regexp-engine
 runtime
+web-attributes
 web-colors
 web-depth
 web-evaluation
