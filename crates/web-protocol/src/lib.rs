@@ -35,7 +35,7 @@ pub const MAX_HTML: usize = 1 << 20;
 pub const MAX_DOM: usize = 8 << 20;
 /// Maximum classic script source attachment size in bytes.
 pub const MAX_SCRIPT: usize = 1 << 20;
-/// Maximum string result attachment size in bytes.
+/// Maximum UTF-16LE attachment size in bytes for titles and primitive strings.
 pub const MAX_STRING: usize = 8 << 20;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
@@ -93,7 +93,8 @@ pub enum Failure {
     Resource,
     Limit,
     Internal,
-    /// A script threw during evaluation.
+    /// Evaluation failed without a representable thrown primitive, for example
+    /// a syntax error or a thrown object. Only valid in reply to [ToPage::Evaluate].
     Exception,
 }
 
@@ -109,7 +110,7 @@ impl fmt::Display for Failure {
     }
 }
 
-/// A classic script result. Strings travel separately, even when empty.
+/// A returned or thrown script value. Strings travel separately, even when empty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Primitive {
     Undefined,
@@ -135,6 +136,10 @@ pub enum ToPage {
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
     Evaluate { id: NonZeroU64, bytes: u32 },
+    /// Read the live document title directly, without executing page code.
+    Title { id: NonZeroU64 },
+    /// Serialize the current document after any script mutations.
+    Serialize { id: NonZeroU64 },
 }
 
 /// Terminal replies. Failure and stop carry no attachments.
@@ -150,6 +155,12 @@ pub enum FromPage {
     Stopped { id: NonZeroU64 },
     /// The script completed with a primitive value.
     Evaluated { id: NonZeroU64, value: Primitive },
+    /// One sealed [Utf16::String] attachment containing the document title.
+    Title { id: NonZeroU64, bytes: u32 },
+    /// The script threw a primitive. A string uses one [Utf16::String] attachment.
+    Thrown { id: NonZeroU64, value: Primitive },
+    /// One sealed UTF-8 serialization of the live DOM, at most [MAX_DOM] bytes.
+    Serialized { id: NonZeroU64, bytes: u32 },
 }
 
 fn attachment(bytes: u32, max: usize) -> Result<Option<usize>, Error> {
@@ -178,7 +189,7 @@ impl ToPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id }
-            | Self::Evaluate { id, .. } => *id,
+            | Self::Evaluate { id, .. } | Self::Title { id } | Self::Serialize { id } => *id,
         }
     }
 
@@ -196,7 +207,7 @@ impl ToPage {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
-            Self::Stop { .. } => Ok(None),
+            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } => Ok(None),
             Self::Evaluate { bytes, .. } => Utf16::Script.attachment(*bytes),
         }
     }
@@ -207,7 +218,8 @@ impl FromPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
-            | Self::Stopped { id } | Self::Evaluated { id, .. } => *id,
+            | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Title { id, .. }
+            | Self::Thrown { id, .. } | Self::Serialized { id, .. } => *id,
         }
     }
 
@@ -217,10 +229,14 @@ impl FromPage {
     /// Rejects invalid attachment lengths and frame dimensions.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
-            Self::Loaded { bytes, .. } => attachment(*bytes, MAX_DOM),
+            Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
             Self::Frame { width, height, .. } => frame_bytes(*width, *height).map(Some),
-            Self::Evaluated { value: Primitive::String { bytes }, .. } => Utf16::String.attachment(*bytes),
-            Self::Failed { .. } | Self::Stopped { .. } | Self::Evaluated { .. } => Ok(None),
+            Self::Title { bytes, .. } => Utf16::String.attachment(*bytes),
+            Self::Evaluated { value, .. } | Self::Thrown { value, .. } => match value {
+                Primitive::String { bytes } => Utf16::String.attachment(*bytes),
+                Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
+            },
+            Self::Failed { .. } | Self::Stopped { .. } => Ok(None),
         }
     }
 
@@ -233,9 +249,11 @@ impl FromPage {
         self.attachment_len()?;
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
-            (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
+            | (ToPage::Title { .. }, Self::Title { .. } | Self::Failed { .. })
+            | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Render { .. }, Self::Failed { .. })
             | (ToPage::Stop { .. }, Self::Stopped { .. }) => Ok(()),
             (ToPage::Render { width, height, .. }, Self::Frame { width: w, height: h, .. })
