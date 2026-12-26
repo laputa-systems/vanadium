@@ -27,7 +27,7 @@ pub fn parse(
         return Err(Error { offset: 0, kind: ErrorKind::Limit });
     }
     poll().map_err(|kind| Error { offset: 0, kind })?;
-    let mut scanner = Scanner { source, pos: 0, poll: &mut poll };
+    let mut scanner = Scanner { source, pos: 0, module: goal == Goal::Module, poll: &mut poll };
     let look = scanner.next()?;
     let mut parser = Parser {
         scanner, look, end: 0, goal, check_regexp: &mut check_regexp,
@@ -38,11 +38,19 @@ pub fn parse(
         },
         scope: 0, function_scope: 0, loops: 0, switches: 0, vars: Vec::new(), flavor: Flavor::Normal,
         super_access: SuperAccess::None, in_params: false,
-        labels: Vec::new(),
+        labels: Vec::new(), cover: Cover::default(),
+        ordinary_block_functions: BTreeSet::new(), duplicate_proto: Vec::new(),
         private: Vec::new(), new_target: false,
         cover_defaults: BTreeSet::new(), computed_keys: BTreeSet::new(), trailing_spreads: BTreeSet::new(),
     };
     parser.program.body = parser.body(Symbol::End, true)?;
+    // Only object literals keep the setter flag after cover grammar resolution.
+    for key in parser.duplicate_proto {
+        let node = parser.program.node(key);
+        if node.proto_setter {
+            return Err(Error { offset: node.start, kind: ErrorKind::Syntax("Duplicate __proto__ fields are not allowed in object literals") });
+        }
+    }
     if let Some(&offset) = parser.cover_defaults.first() {
         return Err(Error { offset, kind: ErrorKind::Syntax("Invalid shorthand property initializer") });
     }
@@ -57,6 +65,14 @@ pub fn parse(
         }
     }
     Ok(parser.program)
+}
+
+// A group or async call can become formal parameters when followed by =>.
+// Keep offsets in this function only, so nested function bodies are excluded.
+#[derive(Default)]
+struct Cover {
+    suspend: Option<usize>,
+    await_name: Option<usize>,
 }
 
 #[derive(Default)]
@@ -104,6 +120,9 @@ struct Parser<'a> {
     super_access: SuperAccess,
     in_params: bool,
     labels: Vec<(String, bool)>,
+    cover: Cover,
+    ordinary_block_functions: BTreeSet<(usize, String)>,
+    duplicate_proto: Vec<Id>,
     private: Vec<PrivateScope>,
     new_target: bool,
     cover_defaults: BTreeSet<usize>,
@@ -276,6 +295,11 @@ impl Parser<'_> {
         self.nested(|p| p.statement_inner(list))
     }
 
+    fn let_declaration(next: &Token) -> bool {
+        matches!(next.symbol(), Symbol::LBrace | Symbol::LBracket) ||
+            (matches!(next.value, Value::Word(..)) && !matches!(next.symbol(), Operator(Op::In | Op::InstanceOf)))
+    }
+
     fn statement_inner(&mut self, list: bool) -> Result<Id> {
         let start = self.look.start;
         if self.async_function()? {
@@ -292,7 +316,7 @@ impl Parser<'_> {
             if !list && next.symbol() == Symbol::LBracket {
                 return Err(self.invalid());
             }
-            if !list || (!matches!(next.value, Value::Word(..)) && !matches!(next.symbol(), Symbol::LBrace | Symbol::LBracket)) {
+            if !list || !Self::let_declaration(&next) {
                 let expr = self.expr(1)?;
                 self.semicolon()?;
                 return self.node(start, Kind::Expression(expr));
@@ -619,6 +643,9 @@ impl Parser<'_> {
         let parent = self.scope();
         let init = match self.look.symbol() {
             Symbol::Semicolon => None,
+            Symbol::Let if !Self::let_declaration(&self.peek_next()?) => {
+                Some(self.nested(|p| p.expression(1, false))?)
+            }
             Symbol::Var | Symbol::Let | Symbol::Const => {
                 let at = self.look.start;
                 let decl = self.declaration(true)?;
@@ -705,10 +732,15 @@ impl Parser<'_> {
     }
 
     fn peek_next(&mut self) -> Result<Token> {
+        self.peek_at(self.scanner.pos)
+    }
+
+    fn peek_at(&mut self, start: usize) -> Result<Token> {
         let pos = self.scanner.pos;
-        let next = self.scanner.next()?;
+        self.scanner.pos = start;
+        let next = self.scanner.next();
         self.scanner.pos = pos;
-        Ok(next)
+        next
     }
 
     fn function(&mut self, declaration: bool) -> Result<Id> {
@@ -722,9 +754,17 @@ impl Parser<'_> {
             (false, false) => Flavor::Normal,
         };
         let name = if declaration || self.look.symbol() != Symbol::LParen {
+            let enclosing = self.flavor;
+            if !declaration {
+                self.flavor = flavor;
+            }
             let name = self.name()?;
+            self.flavor = enclosing;
             if declaration {
-                self.declare(&name, Binding::Function)?;
+                let annex_b = self.scope != self.function_scope && !self.program.strict && flavor == Flavor::Normal;
+                if !annex_b || self.ordinary_block_functions.insert((self.scope, name.clone())) {
+                    self.declare(&name, Binding::Function)?;
+                }
             }
             Some(name)
         } else { None };
@@ -771,6 +811,7 @@ impl Parser<'_> {
         let outer_context = (self.super_access, self.in_params, self.new_target);
         self.new_target |= !arrow;
         let labels = std::mem::take(&mut self.labels);
+        let cover = std::mem::take(&mut self.cover);
         self.super_access = access;
         let saved = (self.program.strict, self.function_scope, self.loops, self.switches, self.flavor);
         self.flavor = flavor;
@@ -780,7 +821,12 @@ impl Parser<'_> {
         self.switches = 0;
         self.in_params = true;
         let Parameters { names: params, defaults, rest, patterns } = match form {
-            Form::Arrow(params, _) => params,
+            Form::Arrow(params, _) => {
+                for &(_, pattern) in &params.patterns {
+                    self.arrow_bindings(pattern)?;
+                }
+                params
+            }
             _ => self.params()?,
         };
         self.in_params = false;
@@ -808,7 +854,11 @@ impl Parser<'_> {
         };
         let strict = self.program.strict;
         if let Some(name) = &name {
+            if declaration {
+                self.flavor = saved.4;
+            }
             self.check_name(Symbol::word(name), true)?;
+            self.flavor = flavor;
         }
         let mut seen = BTreeSet::new();
         for param in &params {
@@ -821,6 +871,7 @@ impl Parser<'_> {
         (self.program.strict, self.function_scope, self.loops, self.switches, self.flavor) = saved;
         (self.super_access, self.in_params, self.new_target) = outer_context;
         self.labels = labels;
+        self.cover = cover;
         self.scope = parent;
         self.node(start, Kind::Function(Function { name, params, patterns, defaults, rest, body, strict, scope, declaration, arrow, method, flavor }))
     }
@@ -955,10 +1006,24 @@ impl Parser<'_> {
     fn expression(&mut self, min: u8, accept_in: bool) -> Result<Id> {
         let start = self.look.start;
         let async_head = self.look.symbol() == Symbol::Async;
-        let mut lhs = self.primary(min)?;
+        let mut lhs = if matches!(self.look.value, Value::Private(_)) {
+            if min > 10 || !accept_in {
+                return Err(self.invalid());
+            }
+            let key = self.member_key()?;
+            self.expect(Operator(Op::In))?;
+            let object = self.nested(|p| p.expression(11, accept_in))?;
+            self.node(start, Kind::Binary(Op::In, key, object))?
+        } else {
+            self.primary(min)?
+        };
         let mut nullish = None;
         let mut chain = false;
         loop {
+            if matches!(self.program.node(lhs).kind, Kind::Yield { .. }) &&
+                !self.program.node(lhs).is_parenthesized() && self.look.symbol() != Operator(Op::Comma) {
+                break;
+            }
             if chain && !matches!(self.look.symbol(), Symbol::Dot | Symbol::LBracket | Symbol::LParen | Symbol::Optional) {
                 if matches!(self.look.value, Value::Template(..)) {
                     return Err(self.invalid());
@@ -1082,6 +1147,19 @@ impl Parser<'_> {
         if self.async_function()? {
             return self.function(false);
         }
+        if min <= 2 && self.look.symbol() == Symbol::Async {
+            let next = self.peek_next()?;
+            if !next.newline && matches!(next.value, Value::Word(..)) {
+                let after = self.peek_at(next.end)?;
+                if !after.newline && after.symbol() == Symbol::Arrow {
+                    self.bump()?;
+                    let name = self.name()?;
+                    self.expect(Symbol::Arrow)?;
+                    let params = Parameters { names: vec![name], ..Parameters::default() };
+                    return self.function_body(start, None, Form::Arrow(params, Flavor::Async));
+                }
+            }
+        }
         match self.look.symbol() {
             Symbol::Function => return self.function(false),
             Symbol::New => {
@@ -1121,7 +1199,6 @@ impl Parser<'_> {
             Symbol::LParen => return self.group(start, min),
             Symbol::LBracket => return self.array(start),
             Symbol::LBrace => return self.object(start),
-            Symbol::Spread => return Err(self.error(ErrorKind::Unsupported("rest parameter"))),
             Symbol::Class => return self.class(false),
             Symbol::Super => {
                 self.bump()?;
@@ -1133,6 +1210,7 @@ impl Parser<'_> {
                 return self.node(start, Kind::Super);
             }
             Symbol::Await if self.flavor.is_async() || (self.goal == Goal::Module && self.function_scope == 0) => {
+                self.cover.suspend = Some(start);
                 if min > 16 || self.in_params {
                     return Err(self.invalid());
                 }
@@ -1141,6 +1219,7 @@ impl Parser<'_> {
                 return self.node(start, Kind::Await(value));
             }
             Symbol::Yield if self.flavor.is_generator() => {
+                self.cover.suspend = Some(start);
                 if min > 2 || self.in_params {
                     return Err(self.invalid());
                 }
@@ -1167,6 +1246,9 @@ impl Parser<'_> {
                 Symbol::Null => Kind::Null,
                 _ => {
                     self.check_name(Symbol::word(&s), false)?;
+                    if Symbol::word(&s) == Symbol::Await {
+                        self.cover.await_name = Some(start);
+                    }
                     if min <= 2 && !self.look.newline && self.eat(Symbol::Arrow)? {
                         let params = Parameters { names: vec![s], ..Parameters::default() };
                         return self.function_body(start, None, Form::Arrow(params, Flavor::Normal));
@@ -1233,7 +1315,11 @@ impl Parser<'_> {
     fn arguments(&mut self) -> Result<Vec<Id>> {
         let mut args = Vec::new();
         while !self.eat(Symbol::RParen)? {
-            args.push(self.element()?);
+            let arg = self.element()?;
+            if self.look.symbol() == Operator(Op::Comma) && matches!(self.program.node(arg).kind, Kind::Spread(_)) {
+                self.trailing_spreads.insert(arg.0);
+            }
+            args.push(arg);
             if !self.eat(Operator(Op::Comma))? {
                 self.expect(Symbol::RParen)?;
                 break;
@@ -1242,15 +1328,49 @@ impl Parser<'_> {
         Ok(args)
     }
 
-    fn arrow(&mut self, start: usize, elements: Vec<Id>, flavor: Flavor) -> Result<Id> {
-        let mut params = Parameters::default();
-        for id in elements {
-            if params.rest || self.program.node(id).is_parenthesized() {
+    fn arrow_bindings(&mut self, pattern: Id) -> Result<()> {
+        let mut pending = vec![pattern];
+        let mut visited = 0usize;
+        while let Some(id) = pending.pop() {
+            visited += 1;
+            if visited.is_multiple_of(256) {
+                (self.scanner.poll)().map_err(|kind| self.error(kind))?;
+            }
+            let node = self.program.node(id);
+            if node.is_parenthesized() {
                 return Err(self.invalid());
             }
+            match &node.kind {
+                Kind::Identifier(name) => self.declare_variable(&name.clone(), Binding::Parameter)?,
+                Kind::BindingDefault { target, .. } => pending.push(*target),
+                Kind::ArrayPattern { elements, rest } => {
+                    pending.extend(elements.iter().flatten());
+                    pending.extend(rest);
+                }
+                Kind::ObjectPattern { properties, rest } => {
+                    pending.extend(properties.iter().map(|p| p.target));
+                    pending.extend(rest);
+                }
+                _ => return Err(self.invalid()),
+            }
+        }
+        Ok(())
+    }
+
+    fn arrow(&mut self, start: usize, elements: Vec<Id>, flavor: Flavor) -> Result<Id> {
+        if self.cover.suspend.is_some_and(|at| at >= start) ||
+            (flavor.is_async() && self.cover.await_name.is_some_and(|at| at >= start)) {
+            return Err(self.invalid());
+        }
+        let mut params = Parameters::default();
+        for id in elements {
+            if params.rest || self.program.node(id).is_parenthesized() || self.trailing_spreads.contains(&id.0) {
+                return Err(self.invalid());
+            }
+            let position = params.names.len() + params.patterns.len();
             let target = match self.program.node(id).kind {
                 Kind::Assign(Op::Assign, target, value) => {
-                    params.defaults.push((params.names.len(), value));
+                    params.defaults.push((position, value));
                     target
                 }
                 Kind::Spread(target) => {
@@ -1261,7 +1381,11 @@ impl Parser<'_> {
             };
             match &self.program.node(target).kind {
                 Kind::Identifier(name) if !self.program.node(target).is_parenthesized() => params.names.push(name.clone()),
-                Kind::Object(_) | Kind::Array(_) => return Err(self.error(ErrorKind::Unsupported("arrow parameter pattern"))),
+                Kind::Object(_) | Kind::ObjectWithSpread(_) | Kind::Array(_) => {
+                    self.assignment_target(target)?;
+                    params.patterns.push((position, target));
+                }
+                Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. } => params.patterns.push((position, target)),
                 _ => return Err(self.invalid()),
             }
         }
@@ -1272,23 +1396,22 @@ impl Parser<'_> {
         self.expect(Symbol::LParen)?;
         let mut elements = Vec::new();
         let mut trailing = false;
-        let mut simple = true;
         while !self.eat(Symbol::RParen)? {
-            simple &= matches!(self.look.value, Value::Word(..));
-            elements.push(self.expr(2)?);
+            let element = self.element()?;
+            elements.push(element);
             trailing = self.eat(Operator(Op::Comma))?;
+            if trailing && matches!(self.program.node(element).kind, Kind::Spread(_)) {
+                return Err(self.invalid());
+            }
             if !trailing {
                 self.expect(Symbol::RParen)?;
                 break;
             }
         }
         if min <= 2 && !self.look.newline && self.eat(Symbol::Arrow)? {
-            if !simple {
-                return Err(self.invalid());
-            }
             return self.arrow(start, elements, Flavor::Normal);
         }
-        if trailing {
+        if trailing || elements.last().is_some_and(|&id| matches!(self.program.node(id).kind, Kind::Spread(_))) {
             return Err(self.invalid());
         }
         let mut elements = elements.into_iter();
@@ -1337,6 +1460,7 @@ impl Parser<'_> {
             }
             Value::String(s) | Value::LegacyString(s) => Kind::String(s),
             Value::Number(n) => Kind::Number(n),
+            Value::BigInt(n) => Kind::BigInt(n),
             Value::Symbol(Symbol::Spread) => return Err(self.error(ErrorKind::Unsupported("object spread"))),
             _ => return Err(self.invalid()),
         };
@@ -1346,7 +1470,7 @@ impl Parser<'_> {
     fn method_name(&mut self, class: bool) -> Result<(PropertyName, Option<Method>, Flavor)> {
         let asynchronous = if self.look.symbol() == Symbol::Async {
             let next = self.peek_next()?;
-            !next.newline && (matches!(next.value, Value::Word(..) | Value::Private(_) | Value::String(_) | Value::Number(_))
+            !next.newline && (matches!(next.value, Value::Word(..) | Value::Private(_) | Value::String(_) | Value::Number(_) | Value::BigInt(_))
                 || matches!(next.symbol(), Symbol::LBracket | Operator(Op::Mul)))
         } else { false };
         if asynchronous {
@@ -1360,7 +1484,7 @@ impl Parser<'_> {
         };
         let modifier = self.look.symbol();
         let mut key = self.class_or_property_name(class)?;
-        let accessor = if flavor == Flavor::Normal && !matches!(self.look.symbol(), Symbol::LParen | Symbol::Colon | Operator(Op::Comma) | Symbol::RBrace | Operator(Op::Assign) | Symbol::Semicolon) {
+        let accessor = if flavor == Flavor::Normal && !matches!(self.look.symbol(), Symbol::LParen | Symbol::Colon | Operator(Op::Comma | Op::Mul) | Symbol::RBrace | Operator(Op::Assign) | Symbol::Semicolon) {
             match modifier {
                 Symbol::Get => Some(Method::Get),
                 Symbol::Set => Some(Method::Set),
@@ -1448,11 +1572,15 @@ impl Parser<'_> {
                     return Err(self.invalid());
                 }
                 let value = if self.eat(Operator(Op::Assign))? {
-                    let saved = (self.super_access, self.new_target);
+                    let saved = (self.super_access, self.new_target, self.flavor, self.function_scope);
+                    let cover = std::mem::take(&mut self.cover);
                     self.super_access = SuperAccess::Property;
                     self.new_target = true;
+                    self.flavor = Flavor::Normal;
+                    self.function_scope = self.scope;
                     let expr = self.expr(2)?;
-                    (self.super_access, self.new_target) = saved;
+                    (self.super_access, self.new_target, self.flavor, self.function_scope) = saved;
+                    self.cover = cover;
                     Some(expr)
                 } else { None };
                 self.semicolon()?;
@@ -1516,7 +1644,7 @@ impl Parser<'_> {
             } else if self.eat(Symbol::Colon)? {
                 if !computed && matches!(&self.program.node(key).kind, Kind::String(s) if s.iter().copied().eq("__proto__".encode_utf16())) {
                     if has_proto {
-                        return Err(self.invalid());
+                        self.duplicate_proto.push(key);
                     }
                     has_proto = true;
                     self.program.nodes[key.0].proto_setter = true;
@@ -1524,6 +1652,9 @@ impl Parser<'_> {
                 self.expr(2)?
             } else if let Some(name) = shorthand {
                 self.check_name(Symbol::word(&name), false)?;
+                if Symbol::word(&name) == Symbol::Await {
+                    self.cover.await_name = Some(at);
+                }
                 let target = self.node(at, Kind::Identifier(name))?;
                 if self.eat(Operator(Op::Assign))? {
                     self.reference(target)?;
