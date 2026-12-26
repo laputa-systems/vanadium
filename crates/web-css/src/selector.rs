@@ -47,7 +47,7 @@ fn attribute_value(input: &mut &str) -> Result<String> {
                 Some(escaped @ ('\\' | '\'' | '"')) => text.push(escaped),
                 _ => return Err(Unsupported("CSS attribute escape")),
             },
-            '\0' | '\n' | '\r' | '\x0c' | ',' | '{' => return Err(Unsupported("CSS attribute string")),
+            '\0' | '\n' | '\r' | '\x0c' => return Err(Unsupported("CSS attribute string")),
             _ => text.push(c),
         }
     }
@@ -375,6 +375,10 @@ mod tests {
             ("[data-x = '']", "", true),
             ("[data-x=' value ] x ']", " value ] x ", true),
             (r#"[data-x="a\"b\\c"]"#, "a\"b\\c", true),
+            ("[data-x='a,b']", "a,b", true),
+            ("[data-x='a{b']", "a{b", true),
+            (r#"[data-x="a\"b, { /* literal */ }"]"#, "a\"b, { /* literal */ }", true),
+            (r#"[data-x='a\'b, { /* literal */ }']"#, "a'b, {   }", false),
             ("[data-x=blue]", "Blue", false),
             ("[data-x=blue I]", "Blue", true),
             ("[data-x='Ü'i]", "ü", false),
@@ -464,7 +468,7 @@ mod tests {
     fn unsupported_syntax_cannot_become_a_partial_match() {
         for input in [
             "[]", "[a=]", "[a?=b]", "[a~=]", "[a='x]", "[a='x' t]", "[a i]", "[x='a'i i]",
-            "[x='a\nb']", "[x='a,b']", "[x='a{b']", "[a=42]", "[a=-1]", "[x]x", "[ns|x]",
+            "[x='a\nb']", "[a=42]", "[a=-1]", "[x]x", "[ns|x]",
             ":not(:empty)", "::before", ":root()", ":nth-child", ":nth-child()", ":nth-child(n 3)",
             ":nth-child(2 n)", ":nth-child(n++3)", ":nth-child(n+-2)", ":nth-child(2 of .x)",
             ":nth-child(1.5n)", ":nth-child(2147483648n)", ":nth-child(n-9223372036854775808)",
