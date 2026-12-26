@@ -62,6 +62,9 @@ web-resources	expert	web-scripts	crates/web-html crates/web-page/src/lib.rs crat
 web-inspection	expert	web-evaluation	crates/web-protocol	-	-
 web-queries	expert	web-attributes web-scripts	crates/web-dom crates/web-api-dom crates/web-page/tests/queries.rs	-	-
 web-borders	expert	web-styles web-selectors	crates/web-css crates/web-layout crates/web-paint	-	-
+web-fetch-messages	expert	web-inspection	crates/web-protocol	-	-
+web-embedder	expert	web-queries web-resources web-inspection	crates/web-page crates/wsh	-	-
+web-selector-api	expert	web-borders web-queries	crates/web-css crates/web-api-dom crates/web-dom crates/web-page/tests/selectors.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

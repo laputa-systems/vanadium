@@ -94,6 +94,12 @@ Inline classic scripts landed at `1bc686c`. The parser exposes a partial documen
 - `web-queries` exposes the same document title to the embedder and scripts from the live DOM. Expose parent, child and sibling element navigation on that tree. Check identity, missing nodes, wrapper reuse, order during parsing and collection.
 - `web-borders` adds solid borders to the existing block flow. Test cascaded shorthand and longhand values, box sizing, margin collapse, clipping, paint order and scale. Compare geometry and pixels with Hydrogen.
 
+The first case of a nested exchange is the parser waiting for a script or style sheet. The browser owns the base URL, response policy and resource limits. The page supplies just a reference and destination. Support one blocking request at a time during the commit. Reject unexpected messages and repeated numbers before acting on them. A resource reply does not complete the document request.
+
+- `web-fetch-messages` defines typed resource requests and success and failure replies. Validate the commit and resource numbers, destination, reference, returned path and sealed body length. Exercise malformed data and attempts to use one request's reply for another.
+- `web-embedder` supplies the resource destination to the host and exposes the live document title to the embedder. Test both destinations, the absence of side effects when reading titles and error propagation in the shell.
+- `web-selector-api` shares selector parsing and matching between the cascade and the DOM. Test document and element queries, matching, tree order, scoping and error paths. Hold a wrapper across collections and attribute changes. Limit total work per query.
+
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
