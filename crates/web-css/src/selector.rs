@@ -1,5 +1,23 @@
 use web_dom::Error::{Limit, Unsupported};
-use web_dom::{Buf, Data, Element, Index, Result};
+use web_dom::{Buf, Data, Element, Error, Index, Result};
+
+use crate::syntax;
+use ParseError::Invalid;
+
+#[derive(Clone, Copy, Debug)]
+enum ParseError {
+    Invalid,
+    Failed(Error),
+}
+
+impl From<Error> for ParseError {
+    fn from(error: Error) -> Self { Self::Failed(error) }
+}
+
+type Parsed<T> = std::result::Result<T, ParseError>;
+
+#[derive(Debug)]
+enum Logical { Is, Where, Not }
 
 #[derive(Debug)]
 enum Test {
@@ -8,6 +26,7 @@ enum Test {
     Class(String),
     Attribute(String, Comparison),
     Structural(Structural),
+    Alternatives(Logical, Buf<Selector>),
 }
 
 #[derive(Debug)]
@@ -32,7 +51,7 @@ fn html_insensitive(name: &str) -> bool {
         | "type" | "valign" | "valuetype" | "vlink")
 }
 
-fn attribute_value(input: &mut &str) -> Result<String> {
+fn attribute_value(input: &mut &str) -> Parsed<String> {
     let Some(quote @ ('\'' | '"')) = input.chars().next() else { return ident(input) };
     let mut text = String::new();
     let mut chars = input[1..].chars();
@@ -41,24 +60,27 @@ fn attribute_value(input: &mut &str) -> Result<String> {
             *input = chars.as_str();
             return Ok(text);
         }
-        if text.len() + c.len_utf8() > 1024 { return Err(Limit); }
+        if text.len() + c.len_utf8() > 1024 { return Err(Limit.into()); }
         match c {
             '\\' => match chars.next() {
                 Some(escaped @ ('\\' | '\'' | '"')) => text.push(escaped),
-                _ => return Err(Unsupported("CSS attribute escape")),
+                _ => return Err(Unsupported("CSS attribute escape").into()),
             },
-            '\0' | '\n' | '\r' | '\x0c' => return Err(Unsupported("CSS attribute string")),
+            '\0' | '\n' | '\r' | '\x0c' => return Err(Unsupported("CSS attribute string").into()),
             _ => text.push(c),
         }
     }
-    Err(Unsupported("unterminated attribute string"))
+    Err(Unsupported("unterminated attribute string").into())
 }
 
 impl Comparison {
-    fn parse(input: &mut &str) -> Result<Test> {
-        let error = Unsupported("CSS attribute selector");
+    fn parse(input: &mut &str) -> Parsed<Test> {
         *input = input.trim_ascii_start();
+        if input.starts_with(['|', '*']) { return Err(Unsupported("CSS attribute namespace").into()); }
         let name = ident(input)?.to_ascii_lowercase();
+        if input.starts_with('|') && !input.starts_with("|=") {
+            return Err(Unsupported("CSS attribute namespace").into());
+        }
         *input = input.trim_ascii_start();
         if let Some(rest) = input.strip_prefix(']') {
             *input = rest;
@@ -68,7 +90,7 @@ impl Comparison {
             ("=", Operator::Equal), ("~=", Operator::Word), ("|=", Operator::Dash),
             ("^=", Operator::Prefix), ("$=", Operator::Suffix), ("*=", Operator::Contains),
         ].into_iter().find_map(|(prefix, op)| input.strip_prefix(prefix).map(|rest| (op, rest)))
-            .ok_or(error)?;
+            .ok_or(Invalid)?;
         *input = rest.trim_ascii_start();
         let value = attribute_value(input)?;
         *input = input.trim_ascii_start();
@@ -79,9 +101,9 @@ impl Comparison {
                 *input = input[1..].trim_ascii_start();
                 insensitive
             }
-            _ => return Err(error),
+            _ => return Err(Invalid),
         };
-        *input = input.strip_prefix(']').ok_or(error)?;
+        *input = input.strip_prefix(']').ok_or(Invalid)?;
         Ok(Test::Attribute(name, Self::Value { op, value, insensitive }))
     }
 
@@ -120,31 +142,39 @@ struct Formula { a: i32, b: i32 }
 impl Formula {
     const FIRST: Self = Self { a: 0, b: 1 };
 
-    fn parse(source: &str) -> Result<Self> {
-        if source.len() > 128 { return Err(Limit); }
-        let error = Unsupported("CSS An+B expression");
+    fn parse(source: &str) -> Parsed<Self> {
+        if source.len() > 128 { return Err(Limit.into()); }
+        if source.split_ascii_whitespace().skip(1).any(|word| word.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("of"))) {
+            return Err(Unsupported("CSS filtered sibling position").into());
+        }
+        let integer_error = |error: std::num::ParseIntError| match error.kind() {
+            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
+                Unsupported("CSS An+B coefficient").into()
+            }
+            _ => Invalid,
+        };
         let text = source.trim_ascii();
         if text.eq_ignore_ascii_case("even") { return Ok(Self { a: 2, b: 0 }); }
         if text.eq_ignore_ascii_case("odd") { return Ok(Self { a: 2, b: 1 }); }
         let Some((prefix, tail)) = text.split_once(['n', 'N']) else {
-            return Ok(Self { a: 0, b: text.parse().map_err(|_| error)? });
+            return Ok(Self { a: 0, b: text.parse().map_err(integer_error)? });
         };
         let a = match prefix {
             "" | "+" => 1,
             "-" => -1,
-            _ => prefix.parse().map_err(|_| error)?,
+            _ => prefix.parse().map_err(integer_error)?,
         };
         let tail = tail.trim_ascii_start();
         if tail.is_empty() { return Ok(Self { a, b: 0 }); }
         let sign = match tail.as_bytes()[0] {
             b'+' => 1,
             b'-' => -1,
-            _ => return Err(error),
+            _ => return Err(Invalid),
         };
         let digits = tail[1..].trim_ascii_start();
-        if !digits.bytes().all(|b| b.is_ascii_digit()) { return Err(error); }
-        let magnitude = digits.parse::<i64>().map_err(|_| error)?;
-        Ok(Self { a, b: i32::try_from(sign * magnitude).map_err(|_| error)? })
+        if !digits.bytes().all(|b| b.is_ascii_digit()) { return Err(Invalid); }
+        let magnitude = digits.parse::<i64>().map_err(integer_error)?;
+        Ok(Self { a, b: i32::try_from(sign * magnitude).map_err(|_| Unsupported("CSS An+B coefficient"))? })
     }
 
     fn matches(self, position: usize) -> bool {
@@ -164,10 +194,9 @@ enum Structural {
 }
 
 impl Structural {
-    fn parse(input: &mut &str) -> Result<Self> {
-        let name = ident(input)?.to_ascii_lowercase();
+    fn parse(name: &str, input: &mut &str) -> Parsed<Self> {
         let of_type = name.ends_with("-of-type");
-        match name.as_str() {
+        match name {
             "root" => Ok(Self::Root),
             "scope" => Ok(Self::Scope),
             "empty" => Ok(Self::Empty),
@@ -177,11 +206,22 @@ impl Structural {
             }
             "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
                 let (body, rest) = input.strip_prefix('(').and_then(|s| s.split_once(')'))
-                    .ok_or(Unsupported("CSS positional pseudo-class"))?;
+                    .ok_or(Invalid)?;
                 *input = rest;
                 Ok(Self::Nth { of_type, reverse: name.starts_with("nth-last"), formula: Formula::parse(body)? })
             }
-            _ => Err(Unsupported("CSS pseudo-class")),
+            "active-view-transition" | "active-view-transition-type" | "has-slotted" | "heading"
+            | "interest-source" | "interest-target" | "target-current" | "target-before" | "target-after"
+            | "active" | "any-link" | "autofill" | "blank" | "buffering" | "checked" | "current"
+            | "default" | "defined" | "dir" | "disabled" | "enabled" | "focus" | "focus-visible"
+            | "focus-within" | "fullscreen" | "future" | "has" | "host" | "host-context" | "hover"
+            | "in-range" | "indeterminate" | "invalid" | "lang" | "link" | "local-link" | "modal"
+            | "muted" | "open" | "optional" | "out-of-range" | "past" | "paused" | "picture-in-picture"
+            | "placeholder-shown" | "playing" | "popover-open" | "read-only" | "read-write" | "required"
+            | "seeking" | "stalled" | "state" | "target" | "target-within" | "user-invalid" | "user-valid"
+            | "valid" | "visited" | "volume-locked" => Err(Unsupported("CSS pseudo-class").into()),
+            _ if name.starts_with('-') => Err(Unsupported("vendor CSS pseudo-class").into()),
+            _ => Err(Invalid),
         }
     }
 
@@ -263,13 +303,13 @@ pub(super) fn charge(budget: &mut usize, amount: usize) -> Result<()> {
     Ok(())
 }
 
-fn ident(input: &mut &str) -> Result<String> {
+fn ident(input: &mut &str) -> Parsed<String> {
     let len = input.find(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_' && c != '-')
         .unwrap_or(input.len());
-    if len > 128 { return Err(Limit); }
+    if len > 128 { return Err(Limit.into()); }
     let start = input.strip_prefix('-').unwrap_or(input);
     if len == 0 || &input[..len] == "-" || start.starts_with(|c: char| c.is_ascii_digit()) {
-        return Err(Unsupported("CSS selector identifier"));
+        return Err(Invalid);
     }
     let result = input[..len].into();
     *input = &input[len..];
@@ -277,30 +317,40 @@ fn ident(input: &mut &str) -> Result<String> {
 }
 
 impl Selector {
-    pub fn parse(mut input: &str) -> Result<Self> {
+    pub fn parse(input: &str) -> Result<Self> {
         if input.len() > 4096 { return Err(Limit); }
+        Self::parse_nested(input, 0, &mut 64).map_err(|error| match error {
+            Invalid => Unsupported("invalid CSS selector"),
+            ParseError::Failed(error) => error,
+        })
+    }
+
+    fn parse_nested(mut input: &str, depth: usize, remaining: &mut usize) -> Parsed<Self> {
         let mut chain = Buf::new();
-        let mut specificity = [0; 3];
+        let mut specificity = [0u8; 3];
         let mut child = false;
         loop {
-            if chain.as_slice().len() >= 16 { return Err(Limit); }
+            if chain.as_slice().len() >= 16 { return Err(Limit.into()); }
             let mut tests = Buf::new();
+            if input.starts_with(['&', '|']) { return Err(Unsupported("CSS nesting or namespace").into()); }
             if let Some(tail) = input.strip_prefix('*') {
                 input = tail;
             } else if !input.starts_with(['.', '#', '[', ':']) {
                 tests.push(Test::Tag(ident(&mut input)?.to_ascii_lowercase()));
-                specificity[2] += 1;
+                specificity[2] = specificity[2].checked_add(1).ok_or(Limit)?;
             }
             while let Some(prefix @ ('.' | '#' | '[' | ':')) = input.chars().next() {
-                if tests.as_slice().len() >= 12 { return Err(Limit); }
+                if tests.as_slice().len() >= 12 { return Err(Limit.into()); }
                 input = &input[1..];
-                let test = match prefix {
-                    '#' => Test::Id(ident(&mut input)?),
-                    '.' => Test::Class(ident(&mut input)?),
-                    '[' => Comparison::parse(&mut input)?,
-                    _ => Test::Structural(Structural::parse(&mut input)?),
+                let (test, weight) = match prefix {
+                    '#' => (Test::Id(ident(&mut input)?), [1, 0, 0]),
+                    '.' => (Test::Class(ident(&mut input)?), [0, 1, 0]),
+                    '[' => (Comparison::parse(&mut input)?, [0, 1, 0]),
+                    _ => Self::pseudo(&mut input, depth, remaining)?,
                 };
-                specificity[usize::from(prefix != '#')] += 1;
+                for (total, increment) in specificity.iter_mut().zip(weight) {
+                    *total = total.checked_add(increment).ok_or(Limit)?;
+                }
                 tests.push(test);
             }
             chain.push(Compound { child, tests });
@@ -309,13 +359,48 @@ impl Selector {
             child = tail.starts_with('>');
             if child {
                 input = tail[1..].trim_ascii_start();
+            } else if tail.starts_with(['+', '~', '|', '&']) {
+                return Err(Unsupported("CSS combinator").into());
             } else if tail.len() == input.len() {
-                return Err(Unsupported("CSS combinator"));
+                return Err(Invalid);
             } else {
                 input = tail;
             }
         }
         Ok(Self { chain, specificity })
+    }
+
+    fn pseudo(input: &mut &str, depth: usize, remaining: &mut usize) -> Parsed<(Test, [u8; 3])> {
+        let name = ident(input)?.to_ascii_lowercase();
+        let function = match name.as_str() {
+            "is" => Logical::Is,
+            "where" => Logical::Where,
+            "not" => Logical::Not,
+            _ => return Ok((Test::Structural(Structural::parse(&name, input)?), [0, 1, 0])),
+        };
+        if depth >= 16 { return Err(Limit.into()); }
+        let mut list = input.strip_prefix('(').ok_or(Invalid)?;
+        let mut selectors = Buf::new();
+        let mut weight = [0; 3];
+        loop {
+            charge(remaining, 1)?;
+            let (part, tail) = syntax::selector_part(list)?;
+            match Self::parse_nested(part, depth + 1, remaining) {
+                Ok(selector) => {
+                    weight = weight.max(selector.specificity);
+                    selectors.push(selector);
+                }
+                Err(Invalid) if !matches!(function, Logical::Not) => {}
+                Err(error) => return Err(error),
+            }
+            if let Some(rest) = tail.strip_prefix(')') {
+                *input = rest;
+                break;
+            }
+            list = tail.strip_prefix(',').ok_or(Invalid)?;
+        }
+        if matches!(function, Logical::Where) { weight = [0; 3]; }
+        Ok((Test::Alternatives(function, selectors), weight))
     }
 
     pub fn matches(&self, tree: &Index, mut number: usize, scope: usize, budget: &mut usize) -> Result<bool> {
@@ -353,6 +438,16 @@ impl Compound {
                     comparison.matches(element.attr(name), budget)?
                 }
                 Test::Structural(pseudo) => pseudo.matches(tree, number, &element.tag, scope, budget)?,
+                Test::Alternatives(function, selectors) => {
+                    let mut found = false;
+                    for selector in selectors.as_slice() {
+                        if selector.matches(tree, number, scope, budget)? {
+                            found = true;
+                            break;
+                        }
+                    }
+                    found != matches!(function, Logical::Not)
+                }
                 Test::Tag(tag) => element.tag == *tag,
                 Test::Id(id) => element.attr("id") == Some(id),
                 Test::Class(class) => {
@@ -425,6 +520,49 @@ mod tests {
     }
 
     #[test]
+    fn logical_lists_take_the_maximum_valid_specificity() {
+        for (input, expected) in [
+            (":not(:empty)", [0, 1, 0]),
+            ("main:is(#a, b.c.d.e) > :where(#x, p)", [1, 0, 1]),
+            ("#root:not(:is(a.b, main > div.x), [k])", [1, 1, 2]),
+            ("div:is(#bad!, .x, #bad:not())", [0, 1, 1]),
+            (":where(#x):not(:where(#a), p)", [0, 0, 1]),
+            (":is(.bad[a, #b], :unknown(#x, .y), ::before)", [0, 0, 0]),
+            (":IS(:Where(#a), .b)", [0, 1, 0]),
+            (":is()", [0, 0, 0]),
+            (":is(#x:nth-child(foo), p)", [0, 0, 1]),
+        ] {
+            assert_eq!(Selector::parse(input).unwrap().specificity, expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn forgiving_lists_do_not_hide_feature_gaps_or_limits() {
+        for input in [":not()", ":not(a,)", ":not(,a)", ":not(a, :unknown)", ":is", ":where(", ":not(::before)"] {
+            assert!(matches!(Selector::parse(input), Err(Unsupported("invalid CSS selector"))), "{input}");
+        }
+        for input in [":is(*, :hover)", ":where(.a, :has(.x))", ":not(:is(.x, :focus))"] {
+            assert!(matches!(Selector::parse(input), Err(Unsupported("CSS pseudo-class"))), "{input}");
+        }
+        assert!(matches!(Selector::parse(":is(*, :nth-child(2 of p))"), Err(Unsupported("CSS filtered sibling position"))));
+        for input in [":is(*, p + b)", ":where(a~b)"] {
+            assert!(matches!(Selector::parse(input), Err(Unsupported("CSS combinator"))), "{input}");
+        }
+        let nested = |n| format!("{}p{}", ":is(".repeat(n), ")".repeat(n));
+        assert!(Selector::parse(&nested(16)).is_ok());
+        let ids = format!(":is({})", "#x".repeat(12));
+        for input in [
+            nested(17),
+            format!(":is({}p)", ",".repeat(64)),
+            format!(":where(:is({}p),:not({}p))", "a,".repeat(32), "b,".repeat(32)),
+            format!(":is(p, .{})", "a".repeat(129)),
+            format!("{} {} {}", ids.repeat(10), ids.repeat(10), ids.repeat(10)),
+        ] {
+            assert!(matches!(Selector::parse(&input), Err(Limit)), "{input}");
+        }
+    }
+
+    #[test]
     fn nth_progressions_start_at_zero_and_can_run_backwards() {
         for (expression, expected) in [
             ("odd", &[1, 3, 5][..]), ("EVEN", &[2, 4, 6]), ("+3", &[3]), ("0", &[]),
@@ -449,14 +587,17 @@ mod tests {
             (4, Data::Comment("ignored".into())), (5, element("aside")), (6, element("div")),
             (7, Data::Text("text".into())),
         ];
-        for (mut name, number, tag, matched) in [
+        for (name, number, tag, matched) in [
             ("first-child", 1, "div", true), ("last-child", 5, "div", true),
             ("only-child", 4, "aside", false), ("only-of-type", 4, "aside", true),
             ("nth-child(2)", 4, "aside", true), ("nth-last-child(2)", 4, "aside", true),
             ("nth-last-child(2)", 1, "div", false), ("nth-of-type(2)", 5, "div", true),
             ("nth-last-of-type(even)", 1, "div", true), ("last-of-type", 1, "div", false),
         ] {
-            let pseudo = Structural::parse(&mut name).unwrap();
+            let selector = Selector::parse(&format!(":{name}")).unwrap();
+            let Test::Structural(pseudo) = &selector.chain.as_slice()[0].tests.as_slice()[0] else {
+                panic!("expected positional test for {name}");
+            };
             let result = pseudo.scan(0..nodes.len(), number, tag, &mut 500, |i| Ok((nodes[i].0, &nodes[i].1)));
             assert_eq!(result, Ok(matched), "{pseudo:?}");
         }
@@ -472,7 +613,7 @@ mod tests {
         for input in [
             "[]", "[a=]", "[a?=b]", "[a~=]", "[a='x]", "[a='x' t]", "[a i]", "[x='a'i i]",
             "[x='a\nb']", "[a=42]", "[a=-1]", "[x]x", "[ns|x]",
-            ":not(:empty)", "::before", ":root()", ":nth-child", ":nth-child()", ":nth-child(n 3)",
+            ":not(:empty,)", "::before", ":root()", ":nth-child", ":nth-child()", ":nth-child(n 3)",
             ":nth-child(2 n)", ":nth-child(n++3)", ":nth-child(n+-2)", ":nth-child(2 of .x)",
             ":nth-child(1.5n)", ":nth-child(2147483648n)", ":nth-child(n-9223372036854775808)",
         ] {

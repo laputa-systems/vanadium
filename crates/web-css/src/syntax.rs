@@ -1,7 +1,7 @@
-use web_dom::Error::Unsupported;
+use web_dom::Error::{Limit, Unsupported};
 use web_dom::Result;
 
-fn find_unquoted(input: &str, matches: impl Fn(char, &str) -> bool) -> Result<Option<usize>> {
+fn find_unquoted(input: &str, mut matches: impl FnMut(char, &str) -> bool) -> Result<Option<usize>> {
     let mut chars = input.char_indices();
     while let Some((index, c)) = chars.next() {
         match c {
@@ -41,18 +41,39 @@ pub(super) fn uncomment(mut input: &str) -> Result<String> {
     Ok(out)
 }
 
+pub(super) fn selector_part(input: &str) -> Result<(&str, &str)> {
+    let mut closing = [' '; 16];
+    let mut depth = 0;
+    let end = find_unquoted(input, |c, _| {
+        match c {
+            '(' | '[' => {
+                if depth == closing.len() { return true; }
+                closing[depth] = if c == '(' { ')' } else { ']' };
+                depth += 1;
+            }
+            ')' | ']' if depth != 0 && closing[depth - 1] == c => depth -= 1,
+            ',' | ')' if depth == 0 => return true,
+            '{' | '}' => return true,
+            _ => {}
+        }
+        false
+    })?.unwrap_or(input.len());
+    let (part, tail) = input.split_at(end);
+    if tail.starts_with(['(', '[']) { return Err(Limit); }
+    if depth != 0 { return Err(Unsupported("unclosed CSS selector block")); }
+    Ok((part.trim_ascii(), tail))
+}
+
 pub(super) fn selector_list(mut input: &str, mut selector: impl FnMut(&str) -> Result<()>) -> Result<Option<&str>> {
     loop {
-        let end = find_unquoted(input, |c, _| matches!(c, ',' | '{' | '}'))?.unwrap_or(input.len());
-        let part = input[..end].trim_ascii();
-        if part.is_empty() || input.as_bytes().get(end) == Some(&b'}') {
+        let (part, tail) = selector_part(input)?;
+        if part.is_empty() || tail.starts_with(['}', ')']) {
             return Err(Unsupported("CSS selector list"));
         }
         selector(part)?;
-        if end == input.len() { return Ok(None); }
-        let rest = &input[end + 1..];
-        if input.as_bytes()[end] == b'{' { return Ok(Some(rest)); }
-        input = rest;
+        if tail.is_empty() { return Ok(None); }
+        if let Some(rest) = tail.strip_prefix('{') { return Ok(Some(rest)); }
+        input = &tail[1..];
     }
 }
 
@@ -81,6 +102,25 @@ mod tests {
         assert_eq!(expected.next(), None);
         assert_eq!(body, "width:1px");
         assert_eq!(tail, "b{}");
+        Ok(())
+    }
+
+    #[test]
+    fn logical_selector_lists_only_split_at_their_own_commas() -> Result<()> {
+        let first = r#":is([x="),\"],{"], :not(a,b), .x[a, #b])"#;
+        let second = ":where(.y, :is(a, b))";
+        let source = format!("{first},{second}{{color:red}} p{{}}");
+        let mut expected = [first, second].into_iter();
+        let (body, tail) = rule(&source, |part| {
+            assert_eq!(expected.next(), Some(part));
+            Ok(())
+        })?;
+        assert_eq!(expected.next(), None);
+        assert_eq!(body, "color:red");
+        assert_eq!(tail, "p{}");
+        for bad in [":is(a,b {} p{})", "p:not(a)){}", "p:where([x,y){}", ":is(a,b{color:red} q{}"] {
+            assert!(matches!(rule(bad, |_| Ok(())), Err(Unsupported(_))), "{bad}");
+        }
         Ok(())
     }
 
