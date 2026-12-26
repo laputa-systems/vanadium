@@ -6,6 +6,7 @@ use js_engine::{
 cell! { struct DomException: JsError {} }
 
 const INVALID_CHARACTER: &str = "InvalidCharacterError";
+const SECURITY: &str = "SecurityError";
 
 // Web IDL §4.4 retains constants even for three retired exception names.
 const LEGACY: &[(&str, Option<&str>)] = &[
@@ -26,7 +27,7 @@ const LEGACY: &[(&str, Option<&str>)] = &[
     ("INVALID_ACCESS_ERR", Some("InvalidAccessError")),
     ("VALIDATION_ERR", None),
     ("TYPE_MISMATCH_ERR", Some("TypeMismatchError")),
-    ("SECURITY_ERR", Some("SecurityError")),
+    ("SECURITY_ERR", Some(SECURITY)),
     ("NETWORK_ERR", Some("NetworkError")),
     ("ABORT_ERR", Some("AbortError")),
     ("URL_MISMATCH_ERR", Some("URLMismatchError")),
@@ -55,6 +56,10 @@ fn create(cx: &Context, prototype: Value, message: Value, name: Value) -> JsResu
 
 pub(super) fn invalid_character(cx: &Context, prototype: Value) -> JsResult<Value> {
     create(cx, prototype, cx.string("Invalid attribute local name")?, cx.string(INVALID_CHARACTER)?)
+}
+
+pub(super) fn security(cx: &Context, prototype: Value) -> JsResult<Value> {
+    create(cx, prototype, cx.string("Access to cookies is denied for this document.")?, cx.string(SECURITY)?)
 }
 
 fn construct(cx: &Context, args: Args<'_>) -> JsResult<Value> {

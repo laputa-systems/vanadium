@@ -24,6 +24,8 @@ mod window;
 #[doc(inline)]
 pub use live::Page;
 #[doc(inline)]
+pub use web_api_dom::{CookieError, CookieHooks};
+#[doc(inline)]
 pub use web_protocol::Destination;
 #[doc(inline)]
 pub use window::navigator::NavigatorIdentity;
@@ -151,6 +153,15 @@ impl std::error::Error for Error {}
 /// The embedder owns all resource bytes and result sinks.
 pub trait Host {
     type Bytes: AsRef<[u8]>;
+
+    /// Supply synchronous document cookie hooks for this window.
+    ///
+    /// The window copies the functions before any initialization scripts run.
+    /// The host must scope access to the active document, bound the number of
+    /// exchanges in a turn and limit each UTF-8 value to [`web_protocol::MAX_COOKIE`]
+    /// bytes. Return [`CookieError::Internal`] if that scope is no longer active.
+    /// The default leaves cookie access explicitly unsupported.
+    fn cookie_hooks(&self) -> Option<CookieHooks> { None }
 
     /// Resolve a reference against the decoded path of its requesting resource.
     /// The requesting element specifies the destination independently of the URL.
