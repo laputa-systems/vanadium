@@ -161,10 +161,40 @@ pub(super) fn parse(text: &str) -> Result<Color> {
         "whitesmoke" => 0xf5f5f5,
         "yellow" => 0xffff00,
         "yellowgreen" => 0x9acd32,
-        _ => return Err(error),
+        _ => return system_color(text).ok_or(error),
     };
     let [_, r, g, b] = packed.to_be_bytes();
     Ok(Color([r, g, b, 255]))
+}
+
+// Fixed light desktop palette measured in Hydrogen. Keep roles separate even
+// when their colors coincide. Only CSS Color 4 Appendix A aliases share arms.
+// https://www.w3.org/TR/css-color-4/#deprecated-system-colors
+fn system_color(text: &str) -> Option<Color> {
+    Some(Color(match text {
+        "accentcolor" => [0, 117, 255, 255],
+        "accentcolortext" => [255; 4],
+        "activetext" => [255, 0, 0, 255],
+        "buttonborder" | "activeborder" | "inactiveborder" | "threeddarkshadow"
+        | "threedhighlight" | "threedlightshadow" | "threedshadow" | "windowframe" => [0, 0, 0, 255],
+        "buttonface" | "buttonhighlight" | "buttonshadow" | "threedface" => [239, 239, 239, 255],
+        "buttontext" => [0, 0, 0, 255],
+        "canvas" | "activecaption" | "appworkspace" | "background" | "inactivecaption"
+        | "infobackground" | "menu" | "scrollbar" | "window" => [255; 4],
+        "canvastext" | "captiontext" | "infotext" | "menutext" | "windowtext" => [0, 0, 0, 255],
+        "field" => [255; 4],
+        "fieldtext" => [0, 0, 0, 255],
+        "graytext" | "inactivecaptiontext" => [128, 128, 128, 255],
+        "highlight" => [0, 65, 198, 204],
+        "highlighttext" => [255; 4],
+        "linktext" => [0, 0, 238, 255],
+        "mark" => [255, 255, 0, 255],
+        "marktext" => [0, 0, 0, 255],
+        "selecteditem" => [25, 103, 210, 255],
+        "selecteditemtext" => [255; 4],
+        "visitedtext" => [85, 26, 139, 255],
+        _ => return None,
+    }))
 }
 
 fn number(text: &str) -> Option<f64> {
@@ -489,6 +519,51 @@ mod tests {
     }
 
     #[test]
+    fn light_desktop_system_colors_and_deprecated_equivalents() -> Result<()> {
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        for (names, expected) in [
+            ("AccentColor", [0, 117, 255, 255]),
+            ("ActiveText", [255, 0, 0, 255]),
+            ("ButtonFace ButtonHighlight ButtonShadow ThreeDFace", [239, 239, 239, 255]),
+            ("GrayText InactiveCaptionText", [128, 128, 128, 255]),
+            ("Highlight", [0, 65, 198, 204]),
+            ("LinkText", [0, 0, 238, 255]),
+            ("Mark", [255, 255, 0, 255]),
+            ("SelectedItem", [25, 103, 210, 255]),
+            ("VisitedText", [85, 26, 139, 255]),
+            ("AccentColorText Field HighlightText SelectedItemText", [255; 4]),
+            ("Canvas ActiveCaption AppWorkspace Background InactiveCaption InfoBackground Menu Scrollbar Window", [255; 4]),
+            ("ButtonText FieldText MarkText", [0, 0, 0, 255]),
+            ("CanvasText CaptionText InfoText MenuText WindowText", [0, 0, 0, 255]),
+            ("ButtonBorder ActiveBorder InactiveBorder ThreeDDarkShadow ThreeDHighlight ThreeDLightShadow ThreeDShadow WindowFrame", [0, 0, 0, 255]),
+        ] {
+            for name in names.split_ascii_whitespace() {
+                let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
+                let inline = declarations(&format!("color: {name}; background-color: currentColor"))?;
+                cascade.apply(inline.as_slice(), Source::Inline);
+                let style = cascade.compute(None);
+                assert_eq!(style.color, Color(expected), "{name}");
+                assert_eq!(style.background, style.color, "{name}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn system_colors_in_shorthands_keep_straight_alpha() -> Result<()> {
+        let mut styles = Styles::default();
+        styles.add(b"div { background: HiGhLiGhT; border: 2px solid SELECTEDITEM }")?;
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
+        cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
+        let style = cascade.compute(None);
+        assert_eq!(style.background, Color([0, 65, 198, 204]));
+        assert!(style.border.iter().all(|edge| edge.color == Color([25, 103, 210, 255])));
+        assert!(declarations("color-scheme: dark").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn srgb_units_aliases_clamping_and_missing_components() {
         check("rgb(50%, 10%, 30%, 50%)", [128, 26, 77, 128]);
         check("rgba(-1.2, 2.5, 1e3)", [0, 3, 255, 255]);
@@ -643,6 +718,8 @@ mod tests {
     fn rejects_invalid_literals_and_unsupported_expressions() {
         for input in [
             "current-color", "dark gray", "bluish", "#12345", "#ggg", "rgb()", "rgb(0 0)",
+            "Canvas-Text", "GreyText", "ButtonFace()", "SelectedItem Text", "Highlight / .5",
+            "AccentColorExtra", "Window\u{422}ext", "ThreeDLight", "system-color(Canvas)",
             "rgb(1 2 3 4)", "rgb(1 2 3 /)", "rgb(1 2 3/0/0)", "rgb(1,2,3,)", "rgb(1,,3)",
             "rgb(1%, 2, 3)", "rgb(1, 2 3)", "rgb(1 2 3, 1)", "rgb(1,2,3 / 40%)",
             "rgba(1,2,none)", "rgba(1,2,3,none)", "rgb(1. 2 3)", "rgb(1.e2 2 3)",
