@@ -1,5 +1,26 @@
 use crate::{Error, FromPage, ToPage};
 
+/// Current state of a taken asynchronous GET awaiting one completion.
+///
+/// ```
+/// use std::num::NonZeroU64;
+/// use web_protocol::{FromPage, RequestState, ToPage};
+/// let id = NonZeroU64::MIN;
+/// let serial = NonZeroU64::MAX;
+/// let check = ToPage::CheckRequest { id, serial };
+/// let reply = FromPage::RequestState { id, serial, state: RequestState::Aborted };
+/// reply.validate_reply(&check)?;
+/// # Ok::<(), web_protocol::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestState {
+    /// The page is still awaiting the transfer.
+    Live,
+    /// The request was aborted or reopened. Cancel the transfer and release
+    /// the slot with [`ToPage::NetworkError`].
+    Aborted,
+}
+
 impl ToPage {
     /// Match a completion to a queued [`FromPage::Request`] by page-local serial.
     /// The poll and completion use independent message IDs. The

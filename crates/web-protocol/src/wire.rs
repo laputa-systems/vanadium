@@ -19,10 +19,15 @@
 //! TakeRequest, Idle and Completed have no payload. Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
+//! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
+//! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
 //! Selected carries a u32 element index or zero for no match.
 
-use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, MouseAction, MouseInput, Primitive, ToPage};
+use crate::{
+    Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET,
+    MouseAction, MouseInput, Primitive, RequestState, ToPage,
+};
 use std::num::{NonZeroU32, NonZeroU64};
 
 const MAGIC: [u8; 3] = *b"VP\x01";
@@ -53,6 +58,7 @@ const NETWORK_ERROR: u8 = 18;
 const GET_COUNTERS: u8 = 19;
 const HIT_TEST: u8 = 20;
 const GET_RECTS: u8 = 21;
+const CHECK_REQUEST: u8 = 22;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -75,6 +81,27 @@ const COMPLETED: u8 = 18;
 const COUNTERS: u8 = 19;
 const HIT: u8 = 20;
 const RECTS: u8 = 21;
+const REQUEST_STATE: u8 = 22;
+
+impl RequestState {
+    const LIVE: u8 = 1;
+    const ABORTED: u8 = 2;
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Live => Self::LIVE,
+            Self::Aborted => Self::ABORTED,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self, Error> {
+        match code {
+            Self::LIVE => Ok(Self::Live),
+            Self::ABORTED => Ok(Self::Aborted),
+            _ => Err(Error::UnknownRequestState(code)),
+        }
+    }
+}
 
 impl MouseAction {
     const MOVE: u8 = 1;
@@ -317,6 +344,11 @@ impl ToPage {
                 out.extend_from_slice(&bytes.to_le_bytes());
                 out
             }
+            Self::CheckRequest { id, serial } => {
+                let mut out = header(Direction::To, CHECK_REQUEST, *id, 8);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out
+            }
             Self::NetworkError { id, serial } => {
                 let mut out = header(Direction::To, NETWORK_ERROR, *id, 8);
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -380,6 +412,7 @@ impl ToPage {
             RESPONSE => Self::Response {
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
             },
+            CHECK_REQUEST => Self::CheckRequest { id, serial: reader.request_serial()? },
             NETWORK_ERROR => Self::NetworkError { id, serial: reader.request_serial()? },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
             FETCH_FAILED => Self::FetchFailed {
@@ -423,6 +456,12 @@ impl FromPage {
             Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
+            Self::RequestState { id, serial, state } => {
+                let mut out = header(Direction::From, REQUEST_STATE, id, 9);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.push(state.code());
+                out
+            }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
             Self::Request { id, serial, ref reference } => {
                 let mut out = header(Direction::From, REQUEST, id, 10 + reference.len());
@@ -471,6 +510,9 @@ impl FromPage {
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            REQUEST_STATE => Self::RequestState {
+                id, serial: reader.request_serial()?, state: RequestState::from_code(reader.byte()?)?,
+            },
             COMPLETED => Self::Completed { id },
             FETCH => Self::Fetch {
                 id, serial: reader.serial()?, destination: Destination::from_code(reader.byte()?)?,

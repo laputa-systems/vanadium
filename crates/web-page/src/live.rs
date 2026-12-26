@@ -210,6 +210,19 @@ impl<'a> Page<'a> {
         self.scripts.requests().take(self.cx)
     }
 
+    /// Check one [taken request](Self::take_request) without running script or consuming it.
+    ///
+    /// After an abort or reopen, cancel the transfer and call
+    /// [`Self::complete_request`] once with [`NetworkError`] to release the slot.
+    /// A live result applies only until the next opportunity to run page code.
+    ///
+    /// # Errors
+    /// Rejects untaken, completed and unknown serials, including serials from
+    /// another page. Propagates execution stops, including cancellation.
+    pub fn request_state(&self, serial: NonZeroU64) -> Result<web_protocol::RequestState, Error> {
+        self.scripts.requests().state(self.cx, serial)
+    }
+
     /// Complete one [taken request](Self::take_request) in the document realm.
     /// Ordinary callback exceptions do not stop subsequent events or jobs.
     /// After an abort or re-open, deliver one reply as usual to release the
