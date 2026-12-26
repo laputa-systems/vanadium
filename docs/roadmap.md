@@ -2,7 +2,11 @@
 
 ## Status
 
-**2026-12-26: the harness (H1) and the [architecture contract](architecture.md) (H2) are done, and the owner accepted the contract on 2026-12-26. No engine code exists yet.** H3 is next.
+**2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers and the regexp engine landed. Neither has standalone test262 cases. Their Rust tests cover UTF-16 number conversion, signed BigInt arithmetic and bounded pattern execution. The parser and heap come next, then runtime and core. The shell still reports unsupported evaluation.
+
+Use checked cell leases as described in [Values](architecture.md#values). A copied address alone cannot guarantee that the allocation survived. The independent heap review and compiler matrix remain required before H4.
+
+The builtin units still owe BigInt bitwise operations, fixed and precision formatting, and comparisons of platform power results with V8. RegExp currently reports unsupported for Unicode sets and properties, Unicode case folding, named captures, lookbehind, inline modifiers and legacy decimal or octal escapes. Extend the lower crates when needed. Do not implement second versions in builtins.
 
 The product, its scope and the reasons are in Manganese's roadmap, under "Campaign: native engine". This page covers the engine only.
 
@@ -63,7 +67,7 @@ Requirements beyond the units' own acceptance:
 
   If the scan misses a case, add an explicit scoped root there and state the rule in the contract. If that is not enough, stop and correct the contract before any worker starts.
 - **Stress.** Measure `climb run --gc-stress` and add it to `make unit`, for all of a unit's cases or a sample.
-- **Speed.** Measure the build limits below on Threadripper, with stock rustc and with Forge. Forge is not installed there yet; its repository has the fleet's `setup/`.
+- **Speed.** Measure the build limits below on Threadripper, with stock rustc and with Forge. The Forge repository's tools lock at `2487a256` selects release `a64817340a324123b77c432f0c6c04350fe098a2`. Its x86-64 musl archive and the matching nightly of 2026-11-09 built the empty shell with fallback disabled. This only checks setup.
 
 H3 is done when `make next` offers the 12 pilot units and the build limits hold.
 

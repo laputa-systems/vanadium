@@ -37,7 +37,7 @@ The browser is another repository, Manganese. It depends on this one, never the 
 - Every NaN is stored as one bit pattern. `Value::number` and the reads of float arrays do this: otherwise a script could forge a reference.
 - `hole` marks an absent array element or an uninitialized binding. It never reaches a script. Accessors turn it into undefined or an error.
 - `Value` has no `==`. Say which comparison you mean: `strict_equals`, `same_value`, `same_value_zero` or `same_bits`.
-- `Gc<T>` is a typed reference to a cell: `Copy`, 8 bytes, dereferences to `&T`. `value.downcast::<Map>()` gives `Option<Gc<Map>>`.
+- `Gc<T>` is an eight-byte, copyable, thread-local cell address. `value.downcast::<Map>()` gives `Option<Gc<Map>>`. To read fields, call `gc.borrow()`. It checks the live allocation and its type and returns an `Option<Lease<T>>`. Only the lease dereferences to `&T`. Keep it for the duration of the read.
 - A property key is `Key`: an array index below 2^32 - 1, or an interned string or symbol. Two keys are equal when their bits are.
 
 ## Heap
@@ -46,6 +46,7 @@ The browser is another repository, Manganese. It depends on this one, never the 
 - **When it runs.** Only inside an allocation, or when the embedder asks between tasks.
 - **Stack scan.** It covers the native stack from the current position to the thread's real start, which is read from the system before the sandbox closes. First, every callee-saved register is written to the stack, on arm64 also d8 to d15. A word counts, with or without a value's tag, if it lies anywhere from the start of a cell to one past its end.
 - **Exact roots.** The interpreter's register stack up to its top, the job queue, and one cell that belongs to the embedder. New frames are filled with undefined first.
+- **Borrowed cells.** Each lease pins its allocation and the collector traces its fields, including during reentrant calls. Pinning does not freeze a field. Read it again after calling script. A lease keeps its allocation alive even during thread-local destruction.
 - **One per thread, as long as the thread.** Creating a second `Context` on a thread panics. References cannot be sent to another thread. The heap is freed when the thread ends, not when the `Context` is dropped, because safe code may still hold references then.
 - **Addresses.** Only `js-heap` turns a reference into bits and back, and it exposes the pointer's provenance when it does. Compressed or otherwise changed addresses are not allowed: the scan would miss them.
 - **Weak references.** The heap offers `Weak<T>` and `WeakTable<K, V>` as field types. A table entry lives as long as its key, also when the value refers to the key. `WeakRef` targets stay alive until the current job ends.
@@ -134,7 +135,8 @@ There are three: a missing feature, the memory limit, and termination by the emb
 
 ```rust
 fn has(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let map = args.this().downcast::<Map>().ok_or_else(|| cx.incompatible("Map.prototype.has", args.this()))?;
+    let map = args.this().downcast::<Map>().and_then(|gc| gc.borrow())
+        .ok_or_else(|| cx.incompatible("Map.prototype.has", args.this()))?;
     Ok(Value::bool(map.entries().contains(cx, args.get(0))))
 }
 
@@ -280,6 +282,7 @@ The rest is for reviewers.
 ## Why
 
 - **Conservative scanning.** Rooting mistakes are the most common and worst memory bugs of engines, and weak agents would make many. A prototype in Rust ran 5,544 forced collections with plain copied references, in debug and optimized builds on arm64 macOS and x86-64 musl. The same code failed on arm64 once the stack scan was turned off. WebKit and v8-blood work this way. The price is that objects cannot move, and that a dead object sometimes survives a little longer.
+- **Checked access.** A safe caller outside the engine can hide a copy in untraced storage. A direct `Deref` on that copy could read freed memory. Checking the type on lookup and owning the allocation throughout each borrow makes that misuse memory safe. An unrooted address may still name a later allocation of the same type. It cannot implement identity or weak-reference semantics. Keep the storage rules above and use `Weak` for weak references.
 - **Storage as cells.** In the prototype, buffers owned by cells lost their contents when only a local variable held them, and one such failure showed in optimized builds alone.
 - **`&Context` instead of `&mut`.** Exclusive borrows would fight every callback from native code into script.
 - **Unsupported as an error.** The harness can only sort missing work if the engine names it.
