@@ -1,6 +1,6 @@
 //! Intrinsic tables for proxy.
 
-use js_runtime::*;
+use js_runtime::{Attributes, Entry, EntryKey, EntryValue, Symbol, unsupported_method};
 
 pub const PROXY: &[Entry] = &[
     unsupported_method("revocable", 2, "Proxy.revocable"),

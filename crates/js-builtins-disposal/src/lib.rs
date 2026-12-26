@@ -1,6 +1,9 @@
 //! Intrinsic tables for disposal.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Intrinsic, Symbol, constructor, getter,
+    unsupported_method,
+};
 
 const DISPOSABLE_STACK_PROTOTYPE: &[Entry] = &[
     unsupported_method("use", 1, "DisposableStack.prototype.use"),

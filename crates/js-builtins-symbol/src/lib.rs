@@ -1,6 +1,9 @@
 //! Intrinsic tables for symbol.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Attributes, Constructor, Context, Entry, EntryKey, EntryValue, Gc, JsResult, JsSymbol,
+    Limit, Symbol, Value, constructor, getter, method, unsupported_method,
+};
 
 const SYMBOL_STATICS: &[Entry] = &[
     unsupported_method("for", 1, "Symbol.for"),

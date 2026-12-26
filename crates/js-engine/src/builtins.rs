@@ -1,6 +1,8 @@
 //! Partial port of V8 src/init/bootstrapper.cc: missing generator and async function prototypes.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Context, Descriptor, Entry, Function, Gc, Intrinsic, JsResult, Value,
+};
 
 const CONSTRUCTORS: &[(Constructor, Intrinsic, Intrinsic)] = &[
     (js_builtins_errors::ERROR, Intrinsic::Error, Intrinsic::ErrorPrototype),

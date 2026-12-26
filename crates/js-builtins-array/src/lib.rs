@@ -1,6 +1,10 @@
 //! Intrinsic tables for array.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Array, Attributes, Constructor, Context, Entry, EntryKey, EntryValue, Gc, Intrinsic,
+    JsResult, Key, Limit, Object, Symbol, Value, cell, constant, constructor, getter, method,
+    unsupported_method,
+};
 
 const ARRAY_STATICS: &[Entry] = &[
     method("isArray", 1, |_, args| Ok(Value::bool(args.get(0).downcast::<Array>().is_some()))),

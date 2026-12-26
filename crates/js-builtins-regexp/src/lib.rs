@@ -1,6 +1,9 @@
 //! Intrinsic tables for regexp.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Constructor, Context, Entry, Gc, JsResult, Object, RegExp, Symbol, Value, accessor,
+    constant, constructor, getter, method, unsupported_method,
+};
 
 const REG_EXP_STATICS: &[Entry] = &[
     accessor("input", Some(|cx, _| Err(cx.unsupported("RegExp.input"))), Some(|cx, _| Err(cx.unsupported("RegExp.input")))),

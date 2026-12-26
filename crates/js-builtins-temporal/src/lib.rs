@@ -1,6 +1,9 @@
 //! Intrinsic tables for temporal.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Intrinsic, Symbol, constant,
+    constructor, getter, unsupported_method,
+};
 
 pub const NOW: &[Entry] = &[
     unsupported_method("instant", 0, "Temporal.Now.instant"),

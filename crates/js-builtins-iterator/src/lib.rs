@@ -1,6 +1,9 @@
 //! Intrinsic tables for iterator.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Constructor, Context, Entry, Intrinsic, JsResult, Key, Object, Symbol, Value, accessor,
+    constant, constructor, method, unsupported_method,
+};
 
 const ITERATOR_STATICS: &[Entry] = &[
     unsupported_method("from", 1, "Iterator.from"),

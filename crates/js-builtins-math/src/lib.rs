@@ -1,6 +1,6 @@
 //! Intrinsic tables for math.
 
-use js_runtime::*;
+use js_runtime::{Attributes, Entry, EntryKey, EntryValue, Symbol, Value, method, unsupported_method};
 
 pub const MATH: &[Entry] = &[
     unsupported_method("abs", 1, "Math.abs"),

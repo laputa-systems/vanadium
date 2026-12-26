@@ -1,6 +1,9 @@
 //! Intrinsic tables for errors.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Attributes, Constructor, Context, Descriptor, Entry, EntryKey, EntryValue, Intrinsic,
+    JsError, JsResult, Object, Value, constructor, method,
+};
 
 const ERROR_STATICS: &[Entry] = &[
     method("captureStackTrace", 2, |cx, args| (cx.hooks().capture_stack)(cx, args)),

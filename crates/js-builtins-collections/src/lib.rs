@@ -1,6 +1,9 @@
 //! Intrinsic tables for collections.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Symbol, constant, constructor, getter,
+    unsupported_method,
+};
 
 const MAP_STATICS: &[Entry] = &[
     unsupported_method("groupBy", 2, "Map.groupBy"),
