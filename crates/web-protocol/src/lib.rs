@@ -65,12 +65,15 @@
 //! ```
 
 mod boxes;
+mod input;
 mod snapshot;
 mod utf16;
 mod wire;
 
 #[doc(inline)]
 pub use boxes::{BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, Rect, decode_boxes, encode_boxes};
+#[doc(inline)]
+pub use input::{MouseAction, MouseInput};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 pub use utf16::Utf16;
 
@@ -119,6 +122,7 @@ pub enum Error {
     InvalidNode,
     InvalidSnapshot,
     InvalidBoxes,
+    InvalidMouseInput,
     AttachmentTooLarge,
     OddUtf16Length,
     UnknownPrimitive(u8),
@@ -144,6 +148,7 @@ impl fmt::Display for Error {
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
             Self::InvalidBoxes => "invalid box geometry",
+            Self::InvalidMouseInput => "invalid mouse input",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
@@ -241,6 +246,8 @@ pub enum ToPage {
     Render { id: NonZeroU64, width: u32, height: u32 },
     /// Inspect layout at this CSS viewport, subject to the same area limit as rendering.
     Boxes { id: NonZeroU64, width: u32, height: u32 },
+    /// Process mouse input against current layout at this CSS viewport.
+    Mouse { id: NonZeroU64, width: u32, height: u32, input: MouseInput },
     /// Stop the page and acknowledge with [FromPage::Stopped].
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
@@ -295,6 +302,8 @@ pub enum FromPage {
     Snapshot { id: NonZeroU64, bytes: u32 },
     /// Sealed attachment of box models in document order. Validate with [`decode_boxes`].
     Boxes { id: NonZeroU64, bytes: u32 },
+    /// Processing finished. This grants no gesture authority and reports no target.
+    MouseProcessed { id: NonZeroU64 },
     /// A matching element number or no match. No attachment in either case.
     Selected { id: NonZeroU64, node: Option<NonZeroU32> },
     /// Acknowledge [ToPage::Preload] without an attachment or execution result.
@@ -335,6 +344,7 @@ impl ToPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
+            | Self::Mouse { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -351,7 +361,8 @@ impl ToPage {
                 validate_path(path)?;
                 attachment(*bytes, MAX_HTML)
             }
-            Self::Render { width, height, .. } | Self::Boxes { width, height, .. } => {
+            Self::Render { width, height, .. } | Self::Boxes { width, height, .. }
+            | Self::Mouse { width, height, .. } => {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
@@ -399,7 +410,7 @@ impl FromPage {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
-            | Self::Snapshot { id, .. } | Self::Boxes { id, .. }
+            | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
         }
     }
@@ -430,7 +441,8 @@ impl FromPage {
                 Primitive::String { bytes } => Utf16::String.attachment(*bytes),
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
-            Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. } => Ok(None),
+            Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
+            | Self::MouseProcessed { .. } => Ok(None),
             Self::Fetch { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
@@ -474,6 +486,7 @@ impl FromPage {
             (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })
             | (ToPage::Boxes { .. }, Self::Boxes { .. } | Self::Failed { .. })
+            | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
             | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })
