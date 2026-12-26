@@ -19,6 +19,16 @@
 //! # Ok::<(), web_protocol::Error>(())
 //! ```
 //!
+//! # Installation before commit
+//!
+//! The browser may send [ToPage::Preload] before [ToPage::Commit]. The
+//! receiver must reject installation once commit starts. It enforces at
+//! most [MAX_PRELOADS] scripts and [MAX_SCRIPT] bytes in total, counting
+//! empty scripts toward the script limit. Each request supplies one sealed
+//! [Utf16::Script] attachment. [FromPage::Prepared] acknowledges installation
+//! only. The page runs accepted scripts in order on the empty document at
+//! commit. The codec checks each packet independently of this phase and budget.
+//!
 //! # Parser-blocking resources
 //!
 //! Only a pending [ToPage::Commit] can receive a [FromPage::Fetch]. The
@@ -68,7 +78,9 @@ pub const MAX_RESOURCE: usize = 16 << 20;
 pub const MAX_HTML: usize = 1 << 20;
 /// Maximum serialized DOM attachment size in bytes.
 pub const MAX_DOM: usize = 8 << 20;
-/// Maximum classic script source attachment size in bytes.
+/// Maximum number of scripts installed before one commit.
+pub const MAX_PRELOADS: usize = 128;
+/// Maximum bytes per classic script and across all preloads for one commit.
 pub const MAX_SCRIPT: usize = 1 << 20;
 /// Maximum UTF-16LE attachment size in bytes for titles and primitive strings.
 pub const MAX_STRING: usize = 8 << 20;
@@ -213,6 +225,9 @@ pub enum ToPage {
     Title { id: NonZeroU64 },
     /// Serialize the current document after any script mutations.
     Serialize { id: NonZeroU64 },
+    /// Install one main-world initialization script before commit. Supply
+    /// a sealed UTF-16LE attachment, even if the script is empty.
+    Preload { id: NonZeroU64, bytes: u32 },
     /// Reply with a decoded origin-relative path and one sealed body.
     Fetched { id: NonZeroU64, serial: NonZeroU32, path: String, bytes: u32 },
     /// Reply without an attachment. The commit remains pending.
@@ -238,6 +253,8 @@ pub enum FromPage {
     Thrown { id: NonZeroU64, value: Primitive },
     /// One sealed UTF-8 serialization of the live DOM, at most [MAX_DOM] bytes.
     Serialized { id: NonZeroU64, bytes: u32 },
+    /// Acknowledge [ToPage::Preload] without an attachment or execution result.
+    Prepared { id: NonZeroU64 },
     /// A nonempty UTF-8 reference without control characters. The page
     /// supplies neither an origin nor a base URL. The ID names the commit.
     Fetch { id: NonZeroU64, serial: NonZeroU32, destination: Destination, reference: String },
@@ -270,7 +287,7 @@ impl ToPage {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id }
             | Self::Evaluate { id, .. } | Self::Title { id } | Self::Serialize { id }
-            | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
+            | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
         }
     }
 
@@ -289,7 +306,7 @@ impl ToPage {
                 Ok(None)
             }
             Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } => Ok(None),
-            Self::Evaluate { bytes, .. } => Utf16::Script.attachment(*bytes),
+            Self::Evaluate { bytes, .. } | Self::Preload { bytes, .. } => Utf16::Script.attachment(*bytes),
             Self::Fetched { path, bytes, .. } => {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
@@ -321,7 +338,8 @@ impl FromPage {
         match self {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Title { id, .. }
-            | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Fetch { id, .. } => *id,
+            | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
+            | Self::Fetch { id, .. } => *id,
         }
     }
 
@@ -338,7 +356,7 @@ impl FromPage {
                 Primitive::String { bytes } => Utf16::String.attachment(*bytes),
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
-            Self::Failed { .. } | Self::Stopped { .. } => Ok(None),
+            Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } => Ok(None),
             Self::Fetch { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
@@ -375,6 +393,7 @@ impl FromPage {
             (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
+            | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })
             | (ToPage::Title { .. }, Self::Title { .. } | Self::Failed { .. })
             | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Render { .. }, Self::Failed { .. })

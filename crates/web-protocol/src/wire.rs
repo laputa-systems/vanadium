@@ -3,7 +3,8 @@
 //! byte count and UTF-8 path. Loaded carries a u32 byte count. Render and
 //! Frame carry two u32 dimensions. Failed carries a single reason byte.
 //! Title and Serialize requests have no payload. Their replies and Evaluate
-//! carry a u32 byte count. Evaluated and Thrown carry one primitive tag,
+//! carry a u32 byte count. Preload also carries a u32 byte count and
+//! Prepared has no payload. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings.
 //! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
@@ -27,6 +28,7 @@ const GET_TITLE: u8 = 5;
 const SERIALIZE: u8 = 6;
 const FETCHED: u8 = 7;
 const FETCH_FAILED: u8 = 8;
+const PRELOAD: u8 = 9;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -37,6 +39,7 @@ const TITLE: u8 = 6;
 const THROWN: u8 = 7;
 const SERIALIZED: u8 = 8;
 const FETCH: u8 = 9;
+const PREPARED: u8 = 10;
 
 impl Destination {
     const STYLE: u8 = 1;
@@ -211,6 +214,7 @@ impl ToPage {
             Self::Render { id, width, height } => dimensions(Direction::To, RENDER, *id, *width, *height),
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
             Self::Evaluate { id, bytes } => byte_count(Direction::To, EVALUATE, *id, *bytes),
+            Self::Preload { id, bytes } => byte_count(Direction::To, PRELOAD, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
             Self::Fetched { id, serial, path, bytes } => {
@@ -242,6 +246,7 @@ impl ToPage {
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
             STOP => Self::Stop { id },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
+            PRELOAD => Self::Preload { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
@@ -272,6 +277,7 @@ impl FromPage {
                 out
             }
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
+            Self::Prepared { id } => header(Direction::From, PREPARED, id, 0),
             Self::Evaluated { id, value } => value.reply(EVALUATED, id),
             Self::Title { id, bytes } => byte_count(Direction::From, TITLE, id, bytes),
             Self::Thrown { id, value } => value.reply(THROWN, id),
@@ -302,6 +308,7 @@ impl FromPage {
                 Self::Failed { id, reason }
             }
             STOPPED => Self::Stopped { id },
+            PREPARED => Self::Prepared { id },
             EVALUATED => Self::Evaluated { id, value: Primitive::read(&mut reader)? },
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
