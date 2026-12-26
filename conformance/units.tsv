@@ -124,7 +124,7 @@ web-system-colors	expert	web-color-lab	crates/web-css/src/color.rs	-	-
 web-feature-queries	expert	web-selector-functions web-system-colors web-styles	crates/web-css/src/lib.rs crates/web-css/src/syntax.rs crates/web-css/src/supports.rs	-	-
 web-heap-usage	expert	web-document-counts web-scroll-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs	-	-
 web-navigator	expert	web-window-events web-request-abort	crates/web-page/src/scripts.rs crates/web-page/src/window.rs crates/web-page/src/window/navigator.rs crates/web-page/src/live.rs crates/web-page/src/lib.rs crates/web-page/tests/navigator.rs	-	-
-web-identity-messages	expert	web-navigator web-heap-usage	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/identity.rs	-	-
+web-identity-messages	expert	web-navigator web-heap-usage	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/identity.rs crates/web-page/src/window/navigator.rs	-	-
 web-quad-messages	expert	web-content-quads web-identity-messages web-page-scroll	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/boxes.rs crates/web-page/src/live/input.rs crates/web-page/tests/input.rs	-	-
 web-arena-usage	expert	heap web-heap-usage	crates/js-heap/src/arena.rs crates/js-heap/src/collector.rs crates/js-heap/src/tests.rs	-	-
 web-capture-messages	expert	web-scroll-messages web-heap-usage	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs	-	-
@@ -132,6 +132,13 @@ web-capture	expert	web-page-scroll web-capture-messages	crates/web-paint crates/
 web-window-scroll	expert	web-page-scroll web-navigator	crates/web-page/src/scripts.rs crates/web-page/src/live.rs crates/web-page/src/live/scroll.rs crates/web-page/src/window.rs crates/web-page/src/window/scroll.rs crates/web-page/tests/scroll.rs	-	-
 web-wheel-messages	expert	web-capture-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/input.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs	-	-
 web-wheel	expert	web-wheel-messages web-window-scroll	crates/web-api-dom crates/web-page/src/live/input.rs crates/web-page/src/live/scroll.rs crates/web-page/tests/input.rs crates/web-page/tests/scroll.rs	-	-
+web-node-identity	expert	web-character-data web-inspection-bounds web-page-scroll	crates/web-dom/src/lib.rs crates/web-protocol/src/snapshot.rs crates/web-protocol/src/tests/nodes.rs crates/web-page/src/live/inspection.rs crates/web-page/tests/inspection.rs	-	-
+web-cookie-messages	expert	web-heap-usage web-request-queue	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/cookie.rs	-	-
+web-document-cookie	expert	web-navigator web-dom-errors web-cookie-messages	crates/web-api-dom/src/lib.rs crates/web-api-dom/src/exception.rs crates/web-api-dom/src/cookie.rs crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/scripts.rs crates/web-page/src/live/inspection.rs crates/web-page/tests/cookies.rs	-	-
+web-flow-elements	expert	web-select-markup web-block-edges web-inline-fit	crates/web-layout/src/lib.rs crates/web-layout/src/lines.rs crates/web-css/src/lib.rs crates/web-page/tests/flow_elements.rs	-	-
+web-intrinsic-width	expert	web-flow-elements web-content-quads web-block-edges	crates/web-css/src/lib.rs crates/web-css/src/values.rs crates/web-css/src/values crates/web-layout crates/web-page/tests/intrinsic.rs	-	-
+web-selector-errors	expert	web-selector-siblings web-dom-errors	crates/web-css/src/lib.rs crates/web-css/src/selector.rs crates/web-css/src/syntax.rs crates/web-api-dom/src/lib.rs crates/web-api-dom/src/exception.rs crates/web-page/src/live/inspection.rs crates/web-page/tests/selectors.rs crates/web-page/tests/dom_errors.rs crates/web-page/tests/inspection.rs	-	-
+web-table-markup	expert	web-select-markup	crates/web-html	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
