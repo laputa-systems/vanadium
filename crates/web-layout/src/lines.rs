@@ -75,6 +75,7 @@ impl Paragraph {
 }
 
 const MAX_GLYPHS: usize = 64 << 10;
+const FIT_ALLOWANCE: f64 = 1. / 64.;
 
 enum Item {
     Word { start: usize, end: usize, color: Color },
@@ -240,7 +241,9 @@ impl<'a> Lines<'a> {
                 measured.advance(offset(i), glyph.advance)?;
             }
             if run.iter().all(|g| g.advance == 0.) { return Err(Limit); }
-            if measured.x > width {
+            // Hydrogen accepts one layout unit of overflow at a line break.
+            // Keep the actual advance for glyph placement and scroll extents.
+            if measured.x > width + FIT_ALLOWANCE {
                 if word.contains(['-', '/']) {
                     return Err(Unsupported("intra-word line breaking"));
                 }
@@ -318,8 +321,14 @@ mod tests {
         let expected = [(-0.25, 13.), (8.5, 13.), (-0.25, 30.), (5., 30.), (10.25, 30.)]
             .map(|(x, y)| PositionedGlyph { id: 7, x, y, color });
         assert_eq!(paragraph.glyphs.as_slice(), expected);
-        lines.plain("fi a", 13.99)?;
-        assert_eq!(lines.paragraphs.as_slice()[1].height, 34.);
+        for (width, expected_height, expected_width) in [
+            (14., 17., 14.), (13.99, 17., 14.), (13.984375, 17., 14.),
+            (13.984374, 34., 5.25), (13.96875, 34., 5.25),
+        ] {
+            let index = lines.plain("fi a", width)?.ok_or(Limit)?;
+            let paragraph = &lines.paragraphs.as_slice()[index];
+            assert_eq!((paragraph.height, paragraph.width), (expected_height, expected_width), "{width}");
+        }
         assert_eq!(lines.plain("a-b", 10.), Err(Unsupported("intra-word line breaking")));
         Ok(())
     }
@@ -386,17 +395,19 @@ mod tests {
         let fractional = Glyph { advance: 1.001, x_offset: 0., ..LETTER };
         let metrics = Metrics { space_advance: 0.501, ..NORMAL };
         let mut face = Face { metrics, glyphs: [fractional; 3] };
-        let mut lines = Lines::new(Some(&mut face));
-        for parts in [["a b", "", ""], ["a ", " ", " b"], ["a", " ", "b"]] {
-            let mut content = Content::new();
-            for part in parts { lines.append(&mut content, part, BLACK)?; }
-            lines.format(content, 2.53125, &mut || Ok(()))?;
+        for (width, last_x, last_height) in [(2.53125, 1.53125, 17.), (2.515625, 0., 34.)] {
+            let mut lines = Lines::new(Some(&mut face));
+            for parts in [["a b", "", ""], ["a ", " ", " b"], ["a", " ", "b"]] {
+                let mut content = Content::new();
+                for part in parts { lines.append(&mut content, part, BLACK)?; }
+                lines.format(content, width, &mut || Ok(()))?;
+            }
+            let [flat, joined, separate] = lines.paragraphs.as_slice() else { panic!("three paragraphs"); };
+            assert!((flat.glyphs.as_slice()[1].x - 1.502).abs() < 1e-12);
+            assert_eq!(joined.glyphs.as_slice()[1].x, 1.515625);
+            assert_eq!(separate.glyphs.as_slice()[1].x, last_x);
+            assert_eq!((flat.height, joined.height, separate.height), (17., 17., last_height));
         }
-        let [flat, joined, separate] = lines.paragraphs.as_slice() else { panic!("three paragraphs"); };
-        assert!((flat.glyphs.as_slice()[1].x - 1.502).abs() < 1e-12);
-        assert_eq!(joined.glyphs.as_slice()[1].x, 1.515625);
-        assert_eq!(separate.glyphs.as_slice()[1].x, 0.);
-        assert_eq!((flat.height, joined.height, separate.height), (17., 17., 34.));
         Ok(())
     }
 

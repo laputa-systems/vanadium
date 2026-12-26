@@ -335,6 +335,48 @@ fn deeply_nested_words_obey_one_word_limit_and_preserve_cancellation() {
 }
 
 #[test]
+fn nested_word_fit_keeps_the_measured_fragment_width_and_glyph_positions() {
+    struct Roman;
+
+    impl Font for Roman {
+        fn metrics(&self) -> text::Result<Metrics> {
+            Ok(Metrics { baseline: 17., line_height: 22., space_advance: 272630. / 65536. })
+        }
+
+        fn shape(&mut self, word: &str) -> text::Result<&[Glyph]> {
+            assert_eq!(word, "mm");
+            Ok(&[Glyph { id: 1, advance: 980421. / 65536., x_offset: 0., y_offset: 0. }; 2])
+        }
+
+        fn shape_with_clusters(&mut self, word: &str) -> text::Result<(&[Glyph], Option<&[u32]>)> {
+            Ok((self.shape(word)?, Some(&[0, 1])))
+        }
+    }
+
+    let cx = Context::new(16 << 20, false).unwrap();
+    let viewport = Viewport { width: 800, height: 600, scale: 1 };
+    for (css, used, height, measured, last_x) in [
+        ("64.03125", 64.03125, 22., 64.03125, 42.234375),
+        ("64.015625", 64.015625, 22., 64.03125, 42.234375),
+        ("64.015", 64., 44., 29.9375, 8.125),
+        ("64", 64., 44., 29.9375, 8.125),
+    ] {
+        let html = format!("<!doctype html><div style='margin-left:.125px;width:{css}px'>\
+            <span>m<span>m</span> <span>mm</span></span></div>");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+        let layout = page.layout_with_text(viewport, &mut Roman).unwrap();
+        let [_, _, block, outer, first, last] = layout.boxes() else { panic!("three blocks and three spans"); };
+        assert_eq!((block.width, block.height), (used, height), "{css}");
+        assert_eq!((outer.x, outer.width, outer.height), (8.125, measured, height), "{css}");
+        assert_eq!((first.x, first.width), (23.09375, 14.96875));
+        assert_eq!((last.x, last.y, last.width), (last_x, 8. + height - 22., 29.921875));
+        let [a, b, c, d] = layout.glyphs() else { panic!("two shaped words"); };
+        assert_eq!((a.x, b.x, c.x, d.x), (8.125, 23.09375, last_x, last_x + 980421. / 65536.));
+        assert_eq!((a.y, b.y, c.y, d.y), (25., 25., last.y + 17., last.y + 17.));
+    }
+}
+
+#[test]
 fn nested_wrapped_spans_report_only_their_own_line_rectangles() {
     let cx = Context::new(16 << 20, false).unwrap();
     let html = b"<body style='margin:0'><div style='width:5px;margin-left:.125px'>\
