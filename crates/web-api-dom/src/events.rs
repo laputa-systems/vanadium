@@ -15,9 +15,11 @@ pub(super) enum ReadyState { Loading, Interactive, Complete }
 type Checkpoint = fn(&Context) -> JsResult<()>;
 cell! { pub(super) struct Window: EventTarget { checkpoint: Shared<Checkpoint> } }
 
-/// Create a Window global in a fresh realm, before its standard globals
-/// and DOM are installed. The embedder provides a job checkpoint to run
-/// after each listener returns and JavaScript has left the stack.
+/// Create a Window global in a fresh realm.
+///
+/// Call before installing the standard globals and DOM. The embedder
+/// supplies a job checkpoint to run after each listener returns and
+/// JavaScript has left the stack.
 ///
 /// # Errors
 /// Returns allocation failures and execution stops.
@@ -166,9 +168,12 @@ pub fn complete(cx: &Context) -> JsResult<()> {
     Ok(())
 }
 
-/// Dispatch trusted input to an element by insertion number in the current
-/// realm's document. Returns true unless canceled. Call from the page loop,
-/// which performs the job checkpoint and any default action.
+/// Dispatch trusted mouse input to an element in the current document.
+///
+/// The target is the element's insertion number. A Window created by
+/// [`new_window`] runs its job checkpoint after each listener, while the
+/// current target and phase are still set. Returns true unless canceled.
+/// The page loop handles the final job checkpoint and any default action.
 ///
 /// # Errors
 /// Fails without a document, for invalid or non-element targets, or on an
