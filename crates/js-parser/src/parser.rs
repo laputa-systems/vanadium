@@ -11,7 +11,8 @@ type Result<T> = std::result::Result<T, Error>;
 type RegExpCheck<'a> = dyn FnMut(&[u16], &[u16]) -> std::result::Result<(), ErrorKind> + 'a;
 
 /// Parse one UTF-16 source, checking each regexp body and flags with the caller.
-/// Nesting is capped at 48 recursive productions, 4 Mi code units and 256 Ki nodes.
+/// Both recursive productions and pending groups are bounded by the requested
+/// depth (at most 48). Input is capped at 4 Mi code units and 256 Ki nodes.
 ///
 /// # Errors
 /// Reports syntax errors, unsupported constructs, limits and callback failures
@@ -29,9 +30,10 @@ pub fn parse(
     poll().map_err(|kind| Error { offset: 0, kind })?;
     let mut scanner = Scanner { source, pos: 0, module: goal == Goal::Module, poll: &mut poll };
     let look = scanner.next()?;
+    let depth = depth_limit.min(48);
     let mut parser = Parser {
         scanner, look, end: 0, goal, check_regexp: &mut check_regexp,
-        depth: depth_limit.min(48),
+        depth, groups_left: depth,
         program: Program {
             nodes: Vec::new(), body: Vec::new(), strict: goal != Goal::Script,
             scopes: vec![Scope { parent: None, bindings: Default::default() }],
@@ -118,6 +120,7 @@ struct Parser<'a> {
     goal: Goal,
     check_regexp: &'a mut RegExpCheck<'a>,
     depth: usize,
+    groups_left: usize,
     program: Program,
     scope: usize,
     function_scope: usize,
@@ -378,7 +381,7 @@ impl Parser<'_> {
                 return Err(self.invalid());
             }
             if !list || !Self::let_declaration(&next) {
-                let expr = self.expr(1)?;
+                let expr = self.expression(1, true)?;
                 self.semicolon()?;
                 return self.node(start, Kind::Expression(expr));
             }
@@ -479,7 +482,8 @@ impl Parser<'_> {
                 Kind::With(self.condition()?, self.statement(false)?)
             }
             _ => {
-                let expr = self.expr(1)?;
+                // The statement already owns the recursive production.
+                let expr = self.expression(1, true)?;
                 self.semicolon()?;
                 Kind::Expression(expr)
             }
@@ -1083,9 +1087,37 @@ impl Parser<'_> {
     }
 
     fn expression(&mut self, min: u8, accept_in: bool) -> Result<Id> {
+        // Consecutive opening parentheses suspend only the outer expression
+        // tails. Parse the first operand once, then resume each tail in turn.
+        let mut groups = Vec::new();
+        while self.look.symbol() == Symbol::LParen {
+            if self.groups_left == 0 {
+                return Err(self.error(ErrorKind::Limit));
+            }
+            self.groups_left -= 1;
+            groups.push(self.bump()?.start);
+        }
+        if groups.is_empty() {
+            return self.operand_and_tail(min, accept_in);
+        }
+        let mut first = if matches!(self.look.symbol(), Symbol::RParen | Symbol::Spread) {
+            None
+        } else {
+            Some(self.operand_and_tail(2, true)?)
+        };
+        while let Some(start) = groups.pop() {
+            let outer = groups.is_empty();
+            let prec = if outer { min } else { 2 };
+            let grouped = self.finish_group(start, prec, first)?;
+            first = Some(self.expression_tail(start, prec, !outer || accept_in, false, grouped)?);
+        }
+        first.ok_or_else(|| self.invalid())
+    }
+
+    fn operand_and_tail(&mut self, min: u8, accept_in: bool) -> Result<Id> {
         let start = self.look.start;
         let async_head = self.look.symbol() == Symbol::Async;
-        let mut lhs = if matches!(self.look.value, Value::Private(_)) {
+        let lhs = if matches!(self.look.value, Value::Private(_)) {
             if min > 10 || !accept_in {
                 return Err(self.invalid());
             }
@@ -1096,6 +1128,10 @@ impl Parser<'_> {
         } else {
             self.primary(min)?
         };
+        self.expression_tail(start, min, accept_in, async_head, lhs)
+    }
+
+    fn expression_tail(&mut self, start: usize, min: u8, accept_in: bool, async_head: bool, mut lhs: Id) -> Result<Id> {
         let mut nullish = None;
         let mut chain = false;
         loop {
@@ -1279,7 +1315,6 @@ impl Parser<'_> {
                 self.bump()?;
                 return self.node(start, kind);
             }
-            Symbol::LParen => return self.group(start, min),
             Symbol::LBracket => return self.array(start),
             Symbol::LBrace => return self.object(start),
             Symbol::Class => return self.class(false),
@@ -1475,12 +1510,14 @@ impl Parser<'_> {
         self.function_body(start, None, Form::Arrow(params, flavor))
     }
 
-    fn group(&mut self, start: usize, min: u8) -> Result<Id> {
-        self.expect(Symbol::LParen)?;
+    fn finish_group(&mut self, start: usize, min: u8, mut first: Option<Id>) -> Result<Id> {
         let mut elements = Vec::new();
         let mut trailing = false;
-        while !self.eat(Symbol::RParen)? {
-            let element = self.element()?;
+        while first.is_some() || !self.eat(Symbol::RParen)? {
+            let element = match first.take() {
+                Some(value) => value,
+                None => self.element()?,
+            };
             elements.push(element);
             trailing = self.eat(Operator(Op::Comma))?;
             if trailing && matches!(self.program.node(element).kind, Kind::Spread(_)) {
@@ -1491,6 +1528,7 @@ impl Parser<'_> {
                 break;
             }
         }
+        self.groups_left += 1;
         if min <= 2 && !self.look.newline && self.eat(Symbol::Arrow)? {
             return self.arrow(start, elements, Flavor::Normal);
         }
