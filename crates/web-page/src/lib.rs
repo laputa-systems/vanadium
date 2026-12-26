@@ -119,6 +119,8 @@ pub enum Answer<'a> {
 /// Page and host failures are distinct from missing engine features.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
+    /// The host interrupted loading or execution. Discard the partial document.
+    Interrupted,
     Limit,
     Unavailable(String),
     Failed(&'static str),
@@ -128,6 +130,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Interrupted => f.write_str("page execution interrupted"),
             Self::Limit => f.write_str("page resource limit"),
             Self::Unavailable(path) => write!(f, "unavailable resource {path:?}"),
             Self::Failed(reason) => f.write_str(reason),
@@ -149,7 +152,8 @@ pub trait Host {
     /// scripts. Only the test reporter can consume a [`Source::HostScript`].
     ///
     /// # Errors
-    /// Returns an error for unavailable or denied resources.
+    /// Returns an error for unavailable or denied resources. Report cancellation
+    /// with [`Error::Interrupted`].
     fn load(&mut self, base: &str, reference: &str, destination: Destination) -> Result<Resource<Self::Bytes>, Error>;
 
     /// Resolve the form action against the decoded document path and POST
@@ -208,6 +212,7 @@ struct Loader<'a, H> {
 
 impl<'a, H: Host> Loader<'a, H> {
     fn new(cx: &'a js_engine::Context, host: &'a mut H, path: &'a str, size: usize) -> Result<Self, Error> {
+        scripts::poll(cx)?;
         let bytes_left = MAX_PAGE_BYTES.checked_sub(size).ok_or(Error::Limit)?;
         Ok(Self { cx, host, path, requests_left: MAX_REQUESTS - 1, bytes_left })
     }
@@ -215,9 +220,10 @@ impl<'a, H: Host> Loader<'a, H> {
     fn read(&mut self, reference: &str, destination: Destination) -> Result<H::Bytes, Error> {
         scripts::poll(self.cx)?;
         self.requests_left = self.requests_left.checked_sub(1).ok_or(Error::Limit)?;
-        let resource = self.host.load(self.path, reference, destination)?;
+        let resource = self.host.load(self.path, reference, destination);
+        // A cancelled host read can also report an ordinary resource failure.
         scripts::poll(self.cx)?;
-        let Source::Bytes(bytes) = resource.source else {
+        let Source::Bytes(bytes) = resource?.source else {
             return Err(Error::Unsupported("injected host script"));
         };
         let size = bytes.as_ref().len();
@@ -230,6 +236,7 @@ impl<'a, H: Host> Loader<'a, H> {
 fn sheets(tree: &web_dom::Tree<'_>, next: usize, loader: &mut Loader<'_, impl Host>,
     styles: &mut web_css::Styles) -> Result<(), Error> {
     use web_dom::Data;
+    scripts::poll(loader.cx)?;
     for i in next..tree.count() {
         let node = tree.node(i)?;
         let data = node.data();
@@ -251,7 +258,7 @@ fn sheets(tree: &web_dom::Tree<'_>, next: usize, loader: &mut Loader<'_, impl Ho
             styles.add(text.as_bytes())?;
         }
     }
-    Ok(())
+    scripts::poll(loader.cx)
 }
 
 /// Evaluate one document on a fresh agent thread. Use [`run_in`] for multiple
@@ -270,18 +277,23 @@ pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
 /// Evaluate a document with parser-blocking classic scripts in an existing agent's heap.
 ///
 /// # Errors
-/// Returns the first load, rendering or output error. Test reporting is unsupported.
+/// Returns [`Error::Interrupted`] on host cancellation or the first load, rendering
+/// or output error. Test reporting is unsupported.
 pub fn run_in(cx: &js_engine::Context, document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
     if document.request == Request::Run { return Err(Error::Unsupported("page test reporting")); }
     let (mut loaded, _scripts) = live::Loaded::load(cx, document.path, document.bytes, host)?;
+    let mut present = |answer| {
+        scripts::poll(cx)?;
+        host.present(answer)
+    };
     if document.request == Request::Dom {
-        return host.present(Answer::Dom(&web_html::serialize(&loaded.tree)?));
+        return present(Answer::Dom(&web_html::serialize(&loaded.tree)?));
     }
     if document.request == Request::Layout {
-        return host.present(Answer::Layout(loaded.layout(document.viewport)?.boxes()));
+        return present(Answer::Layout(loaded.layout(document.viewport)?.boxes()));
     }
     let pixels = loaded.render(document.viewport)?;
-    host.present(Answer::Pixels(pixels.as_slice()))
+    present(Answer::Pixels(pixels.as_slice()))
 }
 
 #[cfg(test)]

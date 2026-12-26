@@ -19,7 +19,7 @@ const PIXEL_BYTES: usize = VIEWPORT.width as usize * VIEWPORT.height as usize * 
 const MAX_OUTPUT: usize = 8 << 20;
 
 fn checkpoint() -> Result<(), Error> {
-    if shell_interrupt::interrupted() { Err(Error::Failed("interrupted")) } else { Ok(()) }
+    if shell_interrupt::interrupted() { Err(Error::Interrupted) } else { Ok(()) }
 }
 
 struct Shell {

@@ -12,7 +12,7 @@ fn failure(cx: &Context, reason: &'static str) -> Error {
     match cx.take_stop() {
         Some(Stop::Memory) => Error::Limit,
         Some(Stop::Unsupported(feature)) => Error::Unsupported(feature),
-        Some(Stop::Terminated) => Error::Failed("page execution interrupted"),
+        Some(Stop::Terminated) => Error::Interrupted,
         None => Error::Failed(reason),
     }
 }

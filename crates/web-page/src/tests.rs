@@ -6,6 +6,7 @@ const VIEW: Viewport = Viewport { width: 20, height: 20, scale: 1 };
 struct Sink<'a> {
     cx: &'a Context,
     css: Option<&'static [u8]>,
+    on_load: fn(&Context),
     loads: usize,
     presented: Option<Request>,
     html: String,
@@ -16,7 +17,7 @@ struct Sink<'a> {
 impl<'a> Sink<'a> {
     fn new(cx: &'a Context) -> Self {
         Self {
-            cx, css: None, loads: 0, presented: None, html: String::new(),
+            cx, css: None, on_load: |_| {}, loads: 0, presented: None, html: String::new(),
             boxes: Buf::new(), pixels: Buf::new(),
         }
     }
@@ -35,6 +36,7 @@ impl Host for Sink<'_> {
         assert_eq!(reference, "../style.css");
         assert_eq!(destination, Destination::Style);
         self.loads += 1;
+        (self.on_load)(self.cx);
         self.cx.heap().collect();
         let bytes = self.css.ok_or_else(|| Error::Unavailable(reference.into()))?;
         Ok(Resource { path: "/style.css".into(), source: Source::Bytes(bytes) })
@@ -513,6 +515,7 @@ fn external_scripts_share_inline_bindings_and_block_later_tokens_and_sheets() {
 fn external_script_failures_stop_parsing_without_fallback_or_injected_bindings() {
     let cx = Context::new(16 << 20, false).unwrap();
     for reply in [
+        Err(Error::Interrupted),
         Err(Error::Unavailable("missing.js".into())), Err(Error::Failed("host read failed")),
         Ok(Source::HostScript("document.body.id='privileged'")),
         Ok(Source::Bytes(&b"\xff"[..])),
@@ -574,4 +577,36 @@ fn the_same_reference_can_have_different_destinations() {
     let html = b"<link rel=stylesheet href=asset><script src=asset></script>";
     Page::load(&cx, "/doc/index.html", html, &mut host).unwrap();
     assert_eq!(host.replies.len(), 0);
+}
+
+#[test]
+fn interruption_prevents_parsing_and_one_shot_presentation() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    for request in [Request::Dom, Request::Layout, Request::Pixels] {
+        let mut sink = Sink::new(&cx);
+        for bytes in [b"<body>".as_slice(), b"\xff", b"<link rel=stylesheet href=../style.css>"] {
+            cx.termination_flag().request();
+            assert_eq!(sink.evaluate(bytes, request), Err(Error::Interrupted));
+            assert_eq!(cx.take_stop(), None);
+            assert_eq!(sink.loads, 0);
+            assert_eq!(sink.presented, None);
+        }
+        sink.evaluate(b"<body>", request).unwrap();
+        assert_eq!(sink.presented, Some(request));
+    }
+}
+
+#[test]
+fn interruption_during_a_resource_load_precedes_consumption_and_further_requests() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let html = b"<link rel=stylesheet href=../style.css><script src=never.js></script>";
+    for css in [Some(b"body {background:blue}".as_slice()), None] {
+        let mut sink = Sink::new(&cx);
+        sink.css = css;
+        sink.on_load = |cx| cx.termination_flag().request();
+        assert_eq!(sink.evaluate(html, Request::Dom), Err(Error::Interrupted));
+        assert_eq!(sink.loads, 1);
+        assert_eq!(sink.presented, None);
+        assert_eq!(cx.take_stop(), None);
+    }
 }
