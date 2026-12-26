@@ -570,3 +570,96 @@ fn capture_bounds_viewport_and_surface_independently() {
     let oversized = measure(&cx, "<div style='width:1024px;height:2049px'></div>", 100, 80).unwrap();
     assert_eq!(web_paint::paint_content(&oversized, None, || Ok(())).unwrap_err(), Error::Limit);
 }
+
+fn check(page: &Page<'_>, script: &str) {
+    assert_eq!(page.evaluate(units(script).as_slice()).unwrap().as_bool(), Some(true), "{script}");
+}
+
+const OVERFLOW: &[u8] = b"<style>#short div{display:none}</style><body style='margin:0'>\
+    <div style='width:200px;height:240px'></div>";
+
+#[test]
+fn window_scroll_descriptors_and_replacement_follow_hydrogen() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut page = Page::load(&cx, "/", OVERFLOW, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    check(&page, "let descriptor = Object.getOwnPropertyDescriptor; let fake = Object.create(window); \
+        function verify(key, number) { \
+            let d = descriptor(window, key); \
+            return d.configurable && d.enumerable && d.get.name === 'get ' + key && d.get.length === 0 && \
+                d.set.name === 'set ' + key && d.set.length === 1 && d.get.call(null) === number && \
+                d.get.call(undefined) === number && d.get.call(window) === number; \
+        } scrollX === 0 && scrollY === 0 && pageXOffset === 0 && pageYOffset === 0");
+    page.scroll(SMALL, &mut face, 15, 92).unwrap();
+    for (name, value) in [("scrollX",15), ("scrollY",92), ("pageXOffset",15), ("pageYOffset",92)] {
+        check(&page, &format!("verify('{name}', {value})"));
+        for method in ["get", "set"] {
+            for target in ["{}", "fake"] {
+                check(&page, &format!("try {{ descriptor(window, '{name}').{method}.call({target}, 99); \
+                    false }} catch (e) {{ e instanceof TypeError }}"));
+            }
+        }
+    }
+    check(&page, "let x = descriptor(window, 'scrollX').get; let y = descriptor(window, 'scrollY').get; \
+        window.scrollX = 'override'; scrollX === 'override' && pageXOffset === 15 && x() === 15");
+    check(&page, "descriptor(window, 'scrollY').set.call(null, 91) === undefined && scrollY === 91 && pageYOffset === 92");
+    check(&page, "descriptor(window, 'pageXOffset').set.call(undefined, 71) === undefined && pageXOffset === 71");
+    check(&page, "pageYOffset = 5; window.pageYOffset === 5");
+    for name in ["scrollX", "scrollY", "pageXOffset", "pageYOffset"] {
+        check(&page, &format!("descriptor(window, '{name}').writable && descriptor(window, '{name}').enumerable && \
+            descriptor(window, '{name}').configurable && descriptor(window, '{name}').get === undefined"));
+    }
+    let m = page.viewport(SMALL, &mut face).unwrap();
+    assert_eq!((m.x, m.y), (15, 92));
+    page.scroll(SMALL, &mut face, 31, 117).unwrap();
+    check(&page, "x() === 31 && y() === 117 && scrollX === 'override' && scrollY === 91 && pageXOffset === 71 && pageYOffset === 5");
+}
+
+#[test]
+fn window_scroll_tracks_the_last_committed_layout_across_realms_and_collection() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let init = units("let read = () => window.scrollY; let start = read()");
+    let mut page = Page::load_with_scripts(&cx, "/", OVERFLOW, &mut Offline, &[init.as_slice()]).unwrap();
+    let mut other = Page::load(&cx, "/", OVERFLOW, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    page.scroll(SMALL, &mut face, 600, 600).unwrap();
+    other.scroll(SMALL, &mut face, 31, 117).unwrap();
+    cx.heap().collect();
+    check(&page, "start === 0 && read() === 175 && self.pageYOffset === 175 && scrollX === 115 && pageXOffset === 115");
+    check(&other, "scrollX === 31 && scrollY === 117");
+    let larger = Viewport { width: 160, height: 160, ..SMALL };
+    page.viewport(larger, &mut face).unwrap();
+    check(&page, "scrollX === 55 && read() === 95");
+    check(&page, "document.body.id = 'short'; read() === 95 && scrollX === 55");
+    cx.termination_flag().request();
+    assert_eq!(page.viewport(larger, &mut face), Err(PageError::Interrupted));
+    check(&page, "read() === 95 && pageXOffset === 55");
+    page.viewport(larger, &mut face).unwrap();
+    check(&page, "read() === 0 && scrollX === 0");
+    check(&other, "scrollX === 31 && scrollY === 117");
+    other.render(Viewport { scale: 2, ..DESKTOP }).unwrap();
+    check(&other, "pageXOffset === 0 && pageYOffset === 0");
+}
+
+#[test]
+fn window_scroll_after_reveal_agrees_with_mouse_target_and_paint() {
+    use web_protocol::{MouseAction, MouseInput};
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div style='height:200px'></div>\
+        <div id=t style='margin-left:180px;width:40px;height:20px;background:red'></div>\
+        <div style='width:300px;height:200px'></div><script>\
+        let point = ''; document.getElementById('t').addEventListener('mousemove', e => {\
+            point = (scrollX + e.clientX) + ',' + (scrollY + e.clientY);\
+        });</script>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let target = page.query_selector(0, units("#t").as_slice()).unwrap().unwrap().get();
+    let m = page.reveal(SMALL, &mut face, target).unwrap();
+    let x = 181 - m.x;
+    let y = 201 - m.y;
+    let frame = page.render_with_text(SMALL, &mut face).unwrap();
+    assert_eq!(pixel(frame.as_slice(), 100, x as usize, y as usize), [255,0,0,255]);
+    let input = MouseInput::new(f64::from(x), f64::from(y), MouseAction::Move).unwrap();
+    page.mouse(SMALL, &mut face, input).unwrap();
+    check(&page, "point === '181,201' && scrollX === pageXOffset && scrollY === pageYOffset");
+}

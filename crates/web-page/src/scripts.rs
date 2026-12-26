@@ -49,6 +49,11 @@ impl Scripts {
 
     pub(super) fn realm(&self) -> Gc<Realm> { self.root.realm.get() }
 
+    pub(super) fn position(&self) -> window::scroll::Position {
+        let realm = self.realm().borrow().expect("the page pins its realm");
+        window::scroll::Position::of(realm.global_this.get())
+    }
+
     #[cfg(test)]
     pub(super) fn new(cx: &Context, tree: &web_dom::Tree<'_>) -> Result<Self, Error> {
         Self::with_identity(cx, tree, NavigatorIdentity::default())

@@ -87,4 +87,5 @@ web-test-report
 web-text
 web-viewport-lengths
 web-window-events
+web-window-scroll
 web-window-stack

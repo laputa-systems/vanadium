@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::num::NonZeroU32;
 use web_layout::Layout;
 use web_paint::Offset;
+use crate::window::scroll::Position;
 use web_protocol::{BoxModel, MAX_PIXELS, MAX_SCROLL_EXTENT, Rect, ViewportMetrics};
 
 #[derive(Default)]
@@ -17,33 +18,51 @@ pub(super) struct Scroll {
 impl Scroll {
     // Script can mutate the DOM through shared references, even if it throws.
     pub(super) fn invalidate(&self) { self.dirty.set(true); }
+
+    pub(super) fn reset(&mut self) {
+        if let Some(frame) = self.frame.take() { frame.position.set(Offset::default()); }
+        self.dirty.set(false);
+    }
 }
 
 pub(super) struct Frame {
     view: Viewport,
     with_font: bool,
     layout: Layout,
-    metrics: ViewportMetrics,
+    position: Position,
 }
 
 impl Frame {
     pub(super) fn paint(&self, cx: &Context, masks: Option<&mut dyn Masks>) -> Result<Buf<u8>, Error> {
-        let offset = Offset { x: self.metrics.x, y: self.metrics.y };
+        let offset = self.position.get();
         let pixels = web_paint::paint_scrolled(&self.layout, self.view.width, self.view.height, offset,
             masks, || cx.poll().map_err(|_| web_dom::Error::Limit));
         scripts::poll(cx)?;
         Ok(pixels?)
     }
 
+    fn metrics(&self) -> ViewportMetrics {
+        let extent = self.layout.extent();
+        let Offset { x, y } = self.position.get();
+        ViewportMetrics {
+            client_width: extent.client_width, client_height: extent.client_height,
+            content_width: extent.content_width, content_height: extent.content_height,
+            x, y,
+        }
+    }
+
     fn move_to(&mut self, x: u32, y: u32) -> ViewportMetrics {
-        let m = &mut self.metrics;
-        m.x = x.min(m.content_width - m.client_width);
-        m.y = y.min(m.content_height - m.client_height);
-        *m
+        let extent = self.layout.extent();
+        self.position.set(Offset {
+            x: x.min(extent.content_width - extent.client_width),
+            y: y.min(extent.content_height - extent.client_height),
+        });
+        self.metrics()
     }
 
     fn rect(&self, x: f64, y: f64, width: f64, height: f64) -> Rect {
-        Rect { x: x - f64::from(self.metrics.x), y: y - f64::from(self.metrics.y), width, height }
+        let offset = self.position.get();
+        Rect { x: x - f64::from(offset.x), y: y - f64::from(offset.y), width, height }
     }
 }
 
@@ -93,14 +112,9 @@ impl Page<'_> {
         let cache = &mut self.scroll;
         if cache.dirty.get() || cache.frame.as_ref().is_none_or(|f| f.view != view || f.with_font != with_font) {
             let layout = self.loaded.scroll_layout(cx, view, font)?;
-            let extent = layout.extent();
-            let metrics = ViewportMetrics {
-                client_width: extent.client_width, client_height: extent.client_height,
-                content_width: extent.content_width, content_height: extent.content_height,
-                x: 0, y: 0,
-            };
-            let mut frame = Frame { view, with_font, layout, metrics };
-            if let Some(old) = &cache.frame { frame.move_to(old.metrics.x, old.metrics.y); }
+            let mut frame = Frame { view, with_font, layout, position: self.scripts.position() };
+            let Offset { x, y } = frame.position.get();
+            frame.move_to(x, y);
             cache.frame = Some(frame);
             cache.dirty.set(false);
         }
@@ -110,7 +124,9 @@ impl Page<'_> {
     /// Return scale-one CSS pixel dimensions and the clamped document offset.
     /// Layout is reused between calls until a resize or script entry. Supply
     /// the same face throughout this page's lifetime, even across adapters.
-    /// Font callbacks must not run page code.
+    /// Font callbacks must not run page code. Window scroll getters return the
+    /// last committed offset after script invalidation until a successful layout
+    /// clamps it to the new extent. Reading a getter cannot invoke the host font.
     ///
     /// ```
     /// # fn inspect(page: &mut web_page::Page<'_>, face: &mut impl web_page::text::Font)
@@ -127,7 +143,7 @@ impl Page<'_> {
     /// Reports invalid viewport dimensions, unsupported scales, interruption
     /// and failures during layout or shaping.
     pub fn viewport(&mut self, view: Viewport, font: &mut impl Font) -> Result<ViewportMetrics, Error> {
-        Ok(self.frame(view, Some(font))?.metrics)
+        Ok(self.frame(view, Some(font))?.metrics())
     }
 
     /// Capture the whole document as scale-one RGBA pixels without scrollbars.
@@ -196,7 +212,7 @@ impl Page<'_> {
         let i = boxes.binary_search_by_key(&u64::from(node), |b| b.node)
             .map_err(|_| Error::Failed("node has no layout box"))?;
         let b = &boxes[i];
-        let m = frame.metrics;
+        let m = frame.metrics();
         let x = reveal_axis(m.x, m.client_width, b.x, b.width);
         let y = reveal_axis(m.y, m.client_height, b.y, b.height);
         Ok(frame.move_to(x, y))
@@ -211,7 +227,7 @@ impl Page<'_> {
         if !x.is_finite() || !y.is_finite() { return Err(Error::Limit); }
         let cx = self.cx;
         let frame = self.frame(view, Some(font))?;
-        let m = frame.metrics;
+        let m = frame.metrics();
         if (0.0..f64::from(m.client_width)).contains(&x) && (0.0..f64::from(m.client_height)).contains(&y) {
             for rect in frame.layout.hit_regions() {
                 scripts::poll(cx)?;
