@@ -18,7 +18,7 @@ use crate::{Error, MAX_SCRIPT, MAX_STRING};
 pub enum Utf16 {
     /// Source of a classic script.
     Script,
-    /// Primitive string returned by a script.
+    /// Document title or a string returned or thrown by a script.
     String,
 }
 

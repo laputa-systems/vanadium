@@ -2,7 +2,8 @@
 //! Integers are little-endian. Commit carries a u32 byte count, u16 path
 //! byte count and UTF-8 path. Loaded carries a u32 byte count. Render and
 //! Frame carry two u32 dimensions. Failed carries a single reason byte.
-//! Evaluate carries a u32 byte count. Evaluated carries one primitive tag,
+//! Title and Serialize requests have no payload. Their replies and Evaluate
+//! carry a u32 byte count. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings.
 
 use crate::{Error, Failure, FromPage, MAX_PACKET, Primitive, ToPage};
@@ -19,12 +20,17 @@ const COMMIT: u8 = 1;
 const RENDER: u8 = 2;
 const STOP: u8 = 3;
 const EVALUATE: u8 = 4;
+const GET_TITLE: u8 = 5;
+const SERIALIZE: u8 = 6;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
 const FAILED: u8 = 3;
 const STOPPED: u8 = 4;
 const EVALUATED: u8 = 5;
+const TITLE: u8 = 6;
+const THROWN: u8 = 7;
+const SERIALIZED: u8 = 8;
 
 impl Primitive {
     const UNDEFINED: u8 = 1;
@@ -46,7 +52,8 @@ impl Primitive {
         }
     }
 
-    fn write(self, out: &mut Vec<u8>) {
+    fn reply(self, tag: u8, id: NonZeroU64) -> Vec<u8> {
+        let mut out = header(Direction::From, tag, id, 9);
         match self {
             Self::Undefined => out.push(Self::UNDEFINED),
             Self::Null => out.push(Self::NULL),
@@ -61,6 +68,7 @@ impl Primitive {
                 out.extend_from_slice(&bytes.to_le_bytes());
             }
         }
+        out
     }
 }
 
@@ -87,6 +95,12 @@ fn header(direction: Direction, tag: u8, id: NonZeroU64, payload: usize) -> Vec<
     out.push(direction as u8);
     out.push(tag);
     out.extend_from_slice(&id.get().to_le_bytes());
+    out
+}
+
+fn byte_count(direction: Direction, tag: u8, id: NonZeroU64, bytes: u32) -> Vec<u8> {
+    let mut out = header(direction, tag, id, 4);
+    out.extend_from_slice(&bytes.to_le_bytes());
     out
 }
 
@@ -142,11 +156,9 @@ impl ToPage {
             }
             Self::Render { id, width, height } => dimensions(Direction::To, RENDER, *id, *width, *height),
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
-            Self::Evaluate { id, bytes } => {
-                let mut out = header(Direction::To, EVALUATE, *id, 4);
-                out.extend_from_slice(&bytes.to_le_bytes());
-                out
-            }
+            Self::Evaluate { id, bytes } => byte_count(Direction::To, EVALUATE, *id, *bytes),
+            Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
+            Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
         })
     }
 
@@ -169,6 +181,8 @@ impl ToPage {
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
             STOP => Self::Stop { id },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
+            GET_TITLE => Self::Title { id },
+            SERIALIZE => Self::Serialize { id },
             _ => return Err(Error::UnknownTag(tag)),
         };
         reader.finish()?;
@@ -185,11 +199,7 @@ impl FromPage {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         self.attachment_len()?;
         Ok(match *self {
-            Self::Loaded { id, bytes } => {
-                let mut out = header(Direction::From, LOADED, id, 4);
-                out.extend_from_slice(&bytes.to_le_bytes());
-                out
-            }
+            Self::Loaded { id, bytes } => byte_count(Direction::From, LOADED, id, bytes),
             Self::Frame { id, width, height } => dimensions(Direction::From, FRAME, id, width, height),
             Self::Failed { id, reason } => {
                 let mut out = header(Direction::From, FAILED, id, 1);
@@ -197,11 +207,10 @@ impl FromPage {
                 out
             }
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
-            Self::Evaluated { id, value } => {
-                let mut out = header(Direction::From, EVALUATED, id, 9);
-                value.write(&mut out);
-                out
-            }
+            Self::Evaluated { id, value } => value.reply(EVALUATED, id),
+            Self::Title { id, bytes } => byte_count(Direction::From, TITLE, id, bytes),
+            Self::Thrown { id, value } => value.reply(THROWN, id),
+            Self::Serialized { id, bytes } => byte_count(Direction::From, SERIALIZED, id, bytes),
         })
     }
 
@@ -222,6 +231,9 @@ impl FromPage {
             }
             STOPPED => Self::Stopped { id },
             EVALUATED => Self::Evaluated { id, value: Primitive::read(&mut reader)? },
+            TITLE => Self::Title { id, bytes: reader.number()? },
+            THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
+            SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
             _ => return Err(Error::UnknownTag(tag)),
         };
         reader.finish()?;
