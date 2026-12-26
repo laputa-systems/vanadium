@@ -1,11 +1,12 @@
 .POSIX:
-.PHONY: help build test check lint sources sources-reset next status brief run web contracts qualify-web show unit claim land
+.PHONY: help build test test-cargo test-nextest check lint sources sources-reset next status brief run web contracts qualify-web show unit claim land
 
 # Every checkout grades the engine it built, whatever build directory the host shares.
 export CARGO_TARGET_DIR = target
 export VANADIUM_REVISION := $(shell git rev-parse --short=12 HEAD)
 
 CARGO = cargo
+PAGE_RUNNER = cargo
 CLIMB = target/debug/climb
 
 help:
@@ -16,9 +17,17 @@ help:
 build:
 	$(CARGO) build -q
 
-test:
-	$(CARGO) test -q
+test: test-$(PAGE_RUNNER)
 	$(MAKE) build
+
+test-cargo:
+	$(CARGO) test -q
+
+test-nextest:
+	$(CARGO) test -q --workspace --exclude web-page
+	$(CARGO) test -q -p web-page --doc
+	$(CARGO) nextest run -p web-page --profile default --ignore-default-filter --no-tests fail --retries 0 \
+		--test-threads "$${CPU_SLOT_COUNT:?run under agent-admit and cpu-slot}" --status-level fail
 
 sources:
 	sh scripts/sources.sh

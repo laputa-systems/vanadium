@@ -188,13 +188,25 @@ fn holds(text: &str, lines: &[&str]) {
 fn executable_tests_leave_the_development_shell_for_grading() {
     let project = Project::new("honest");
     project.write("Makefile", MAKEFILE);
-    project.write("driver", "set -eu\ncase $1 in\n\
-        test) echo unoptimized >target/debug/vsh; touch tested ;;\n\
+    project.write("driver", "set -eu\necho \"$*\" >>commands\ncase $1 in\n\
+        test|nextest) echo unoptimized >target/debug/vsh ;;\n\
         build) echo development >target/debug/vsh ;;\n\
         *) exit 1 ;;\n\
         esac\n");
-    project.command(".", "make", &["CARGO=sh driver", "test"]).succeeds();
-    assert!(project.root.join("tested").is_file());
+    let commands = project.root.join("commands");
+    project.command(".", "make", &["CARGO=sh driver", "PAGE_RUNNER=cargo", "test"]).succeeds();
+    assert_eq!(fs::read_to_string(&commands).unwrap(), "test -q\nbuild -q\n");
+    assert_eq!(fs::read_to_string(project.root.join("target/debug/vsh")).unwrap(), "development\n");
+    fs::remove_file(&commands).unwrap();
+    project.command(".", "make", &[
+        "CARGO=sh driver", "PAGE_RUNNER=nextest", "CPU_SLOT_COUNT=3", "test",
+    ]).succeeds();
+    assert_eq!(fs::read_to_string(commands).unwrap(), "\
+        test -q --workspace --exclude web-page\n\
+        test -q -p web-page --doc\n\
+        nextest run -p web-page --profile default --ignore-default-filter --no-tests fail --retries 0 \
+        --test-threads 3 --status-level fail\n\
+        build -q\n");
     assert_eq!(fs::read_to_string(project.root.join("target/debug/vsh")).unwrap(), "development\n");
 }
 
