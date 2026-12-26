@@ -23,11 +23,25 @@ const DUMP: &str = "--dump";
 const HELP: [&str; 2] = ["-h", "--help"];
 const VERSION: [&str; 2] = ["-v", "--version"];
 
-const REQUIRED: [(&str, &str, &str); 3] = [
-    (ROOT, "DIR", "Use DIR as the read-only root for the document and resources."),
-    (DOCUMENT, "PATH", "Load one HTML document at a UTF-8 path relative to DIR."),
-    (DUMP, "MODE", "Write one complete answer to standard output."),
-];
+type Flag = (&'static str, &'static str, &'static str);
+
+struct ValueFlags {
+    required: [Flag; 3],
+    optional: [Flag; 1],
+}
+
+const FLAGS: ValueFlags = ValueFlags {
+    required: [
+        (ROOT, "DIR", "Use DIR as the read-only root for the document and resources."),
+        (DOCUMENT, "PATH", "Load one HTML document at a UTF-8 path relative to DIR."),
+        (DUMP, "MODE", "Write one complete answer to standard output."),
+    ],
+    optional: [
+        (FONT, "FILE", "Use face 0 of one local OpenType font for layout and pixels only.
+                Supply a regular file up to 16 MiB with no symlinks.
+                Relative paths use the working directory, independently of --root."),
+    ],
+};
 
 const MODES: [(&str, Request, &str); 4] = [
     ("dom", Request::Dom, "UTF-8 HTML serialization"),
@@ -44,8 +58,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
     if let [arg] = args.as_slice() && VERSION.iter().any(|v| arg == v) {
         return Ok(Action::Version);
     }
-    let mut values = [None; REQUIRED.len()];
-    let mut font = None;
+    let mut required = FLAGS.required.map(|(flag, _, _)| (flag, None));
+    let mut optional = FLAGS.optional.map(|(flag, _, _)| (flag, None));
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--" {
@@ -54,13 +68,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
         }
         let mut parts = arg.as_bytes().splitn(2, |b| *b == b'=');
         let name = OsStr::from_bytes(parts.next().unwrap_or_default());
-        let slot = if name == FONT {
-            &mut font
-        } else {
-            let index = REQUIRED.iter().position(|(flag, _, _)| name == *flag)
-                .ok_or_else(|| format!("unknown argument {arg:?}"))?;
-            &mut values[index]
-        };
+        let (_, slot) = required.iter_mut().chain(&mut optional).find(|(flag, _)| name == *flag)
+            .ok_or_else(|| format!("unknown argument {arg:?}"))?;
         if slot.is_some() { return Err(format!("repeated option {name:?}")); }
         let value = match parts.next() {
             Some(value) => OsStr::from_bytes(value),
@@ -70,12 +79,13 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
         if value.is_empty() { return Err(format!("empty value for {name:?}")); }
         *slot = Some(value);
     }
-    let [root, document, dump] = values;
-    let root = PathBuf::from(root.ok_or_else(|| format!("missing {ROOT}"))?);
-    let document = document.ok_or_else(|| format!("missing {DOCUMENT}"))?;
+    let [root, document, dump] = required.map(|(flag, value)| value.ok_or_else(|| format!("missing {flag}")));
+    let [(_, font)] = optional;
+    let root = PathBuf::from(root?);
+    let document = document?;
     let document = document.to_str().and_then(resources::document)
         .ok_or_else(|| format!("invalid {DOCUMENT} path {document:?}"))?;
-    let dump = dump.ok_or_else(|| format!("missing {DUMP}"))?;
+    let dump = dump?;
     let request = MODES.iter().find(|(name, _, _)| dump == *name)
         .map(|(_, request, _)| *request).ok_or_else(|| format!("invalid {DUMP} mode {dump:?}"))?;
     Ok(Action::Page(Options { root, document, request, font: font.map(PathBuf::from) }))
@@ -83,15 +93,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Action, String>
 
 pub fn help() -> String {
     let mut text = String::from("wsh loads one local HTML document at 800 by 600 CSS pixels and scale one.\n\nUsage\n  wsh");
-    for (flag, value, _) in REQUIRED { text.push_str(&format!(" {flag}={value}")); }
-    text.push_str(&format!(" [{FONT}=FILE]"));
-    text.push_str("\n\nRequired exactly once, with '=' or a space before the value\n");
-    for (flag, value, description) in REQUIRED {
-        text.push_str(&format!("  {flag}={value}    {description}\n"));
+    for (flag, value, _) in FLAGS.required { text.push_str(&format!(" {flag}={value}")); }
+    for (flag, value, _) in FLAGS.optional { text.push_str(&format!(" [{flag}={value}]")); }
+    text.push('\n');
+    for (heading, flags) in [
+        ("Required exactly once", FLAGS.required.as_slice()),
+        ("Optional, at most once", FLAGS.optional.as_slice()),
+    ] {
+        text.push_str(&format!("\n{heading}, with '=' or a space before the value\n"));
+        for (flag, value, description) in flags {
+            text.push_str(&format!("  {flag}={value}    {description}\n"));
+        }
     }
-    text.push_str(&format!("\nOptional\n  {FONT}=FILE   Use face 0 of one local OpenType font for layout and pixels only.\n"));
-    text.push_str("                Supply a regular file up to 16 MiB with no symlinks.\n");
-    text.push_str("                Relative paths use the working directory, independently of --root.\n");
     text.push_str("\nOutput modes\n");
     for (name, _, description) in MODES { text.push_str(&format!("  {name:<8} {description}\n")); }
     text.push_str(&format!("\nOffline commands\n  {}    Show this help. No arguments also shows help.\n  {}    Show the version and build revision.\n",
@@ -133,7 +146,8 @@ mod tests {
     #[test]
     fn every_example_parses_with_unique_options_and_modes() {
         let mut names = HashSet::new();
-        for name in REQUIRED.map(|(flag, _, _)| flag).into_iter().chain([FONT]).chain(HELP).chain(VERSION) {
+        let flags = FLAGS.required.into_iter().chain(FLAGS.optional).map(|(flag, _, _)| flag);
+        for name in flags.chain(HELP).chain(VERSION) {
             assert!(names.insert(name), "duplicate option {name}");
         }
         let help = help();
@@ -147,6 +161,39 @@ mod tests {
             assert_eq!(options.request, expected);
             assert_eq!(options.document, "/index.html");
             assert_eq!(options.font, (expected == Request::Pixels).then(|| PathBuf::from("roman.ttf")));
+        }
+    }
+
+    #[test]
+    fn value_flags_reject_duplicates_and_missing_values() {
+        for (flag, _, _) in FLAGS.required.into_iter().chain(FLAGS.optional) {
+            let duplicate = [format!("{flag}=one").into(), flag.into(), "two".into()];
+            assert_eq!(parse(duplicate).unwrap_err(), format!("repeated option {flag:?}"));
+            assert_eq!(parse([flag.into()]).unwrap_err(), format!("missing value for {flag:?}"));
+            assert_eq!(parse([flag.into(), "--".into()]).unwrap_err(), format!("missing value for {flag:?}"));
+            assert_eq!(parse([format!("{flag}=").into()]).unwrap_err(), format!("empty value for {flag:?}"));
+        }
+        for (args, message) in [
+            (["--document=x", "--dump=dom"], "missing --root"),
+            (["--root=site", "--dump=dom"], "missing --document"),
+            (["--root=site", "--document=x"], "missing --dump"),
+            (["--root=site", "--document=../x"], "invalid --document path \"../x\""),
+        ] {
+            assert_eq!(parse(args.map(OsString::from)).unwrap_err(), message);
+        }
+    }
+
+    #[test]
+    fn explicit_help_describes_each_value_flag_once() {
+        for flag in ["-h", "--help"] {
+            assert!(matches!(parse([flag.into()]), Ok(Action::Help)));
+        }
+        let text = help();
+        assert!(text.contains("  wsh --root=DIR --document=PATH --dump=MODE [--font=FILE]\n"));
+        assert!(text.contains("Optional, at most once"));
+        for (flag, value, _) in FLAGS.required.into_iter().chain(FLAGS.optional) {
+            let label = format!("  {flag}={value} ");
+            assert_eq!(text.lines().filter(|line| line.starts_with(&label)).count(), 1, "{flag}");
         }
     }
 
