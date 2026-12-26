@@ -6,7 +6,7 @@ struct Inline;
 impl Host for Inline {
     type Bytes = &'static [u8];
 
-    fn load(&mut self, _: &str, _: &str) -> Result<Resource<Self::Bytes>, Error> {
+    fn load(&mut self, _: &str, _: &str, _: web_page::Destination) -> Result<Resource<Self::Bytes>, Error> {
         panic!("unexpected resource")
     }
 
@@ -99,4 +99,28 @@ fn navigation_rejects_wrong_receivers_and_keeps_mutation_stops() {
         assert_eq!(cx.take_stop(), Some(Stop::Unsupported("DOM mutation")));
     }
     check(&page, "document.title === '' && document.body.textContent === 'text'");
+}
+
+#[test]
+fn embedder_title_ignores_page_accessors_and_the_callers_document_global() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    js_engine::initialize_standard(&cx).unwrap();
+    let outer = |script: &str| js_engine::evaluate(&cx, source(script).as_slice(), Goal::Script).unwrap();
+    outer("let hits = 0; Object.defineProperty(globalThis, 'document', {get() { hits++; throw 1 }})");
+    let html = concat!(
+        "<title>\t A\n&amp;  B\u{a0}😀 \r</title><title>ignored</title>",
+        "<script>let reads = 0; let initial = document.title;",
+        "Object.defineProperty(document, 'title', {get() { reads++; throw 2 }});</script>"
+    );
+    let page = Page::load(&cx, "/", html.as_bytes(), &mut Inline).unwrap();
+    check(&page, "initial === 'A & B\u{a0}😀' && reads === 0");
+    assert_eq!(page.title().unwrap(), "A & B\u{a0}😀");
+    cx.heap().collect();
+    assert_eq!(page.title().unwrap(), "A & B\u{a0}😀");
+    let untitled = Page::load(&cx, "/", b"<body>", &mut Inline).unwrap();
+    assert_eq!(untitled.title().unwrap(), "");
+    check(&page, "reads === 0");
+    check(&page, "try { document.title; false } catch (e) { e === 2 && reads === 1 }");
+    assert_eq!(outer("hits === 0").as_bool(), Some(true));
+    assert_eq!(outer("try { document; false } catch (e) { e === 1 && hits === 1 }").as_bool(), Some(true));
 }

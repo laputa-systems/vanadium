@@ -12,7 +12,7 @@ use cli::{Action, Options};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use web_page::{Answer, Document, Error, FormResponse, Host, Request, Resource, Source, Viewport};
+use web_page::{Answer, Destination, Document, Error, FormResponse, Host, Request, Resource, Source, Viewport};
 
 const VIEWPORT: Viewport = Viewport { width: 800, height: 600, scale: 1 };
 const PIXEL_BYTES: usize = VIEWPORT.width as usize * VIEWPORT.height as usize * 4;
@@ -85,12 +85,20 @@ impl Shell {
 impl Host for Shell {
     type Bytes = Vec<u8>;
 
-    fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Vec<u8>>, Error> {
+    fn load(&mut self, base: &str, reference: &str, destination: Destination) -> Result<Resource<Vec<u8>>, Error> {
         self.accept(|host| {
             host.files.request()?;
+            if let Some((scheme, data)) = reference.split_once(':')
+                && scheme.eq_ignore_ascii_case("data") {
+                if !data.split('#').next().is_some_and(|body| body.contains(',')) {
+                    return Err(Error::Failed("invalid data URL"));
+                }
+                return Err(Error::Unsupported("data URL"));
+            }
             let path = resources::resolve(base, reference)?;
             if path == form::PATH { return Err(Error::Unavailable(path)); }
-            let source = if host.request == Request::Run && path == report::PATH {
+            let source = if host.request == Request::Run && destination == Destination::ClassicScript
+                && path == report::PATH {
                 host.report.inject();
                 Source::HostScript(report::SCRIPT)
             } else { Source::Bytes(host.files.read(&path)?) };

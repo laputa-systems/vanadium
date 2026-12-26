@@ -47,7 +47,7 @@ fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
                 .status().unwrap();
             assert!(status.success());
             before_deadline("SIGINT delivery", || shell_interrupt::interrupted().then_some(()));
-            assert!(matches!(host.load(doc.path, "no-report.html"), Err(Error::Failed(_))));
+            assert!(matches!(host.load(doc.path, "no-report.html", Destination::ClassicScript), Err(Error::Failed(_))));
             assert!(matches!(host.submit_form(doc.path, form::PATH, b"x"), Err(Error::Failed(_))));
             assert!(matches!(host.publish("begin", 0, &[]), Err(Error::Failed(_))));
             assert!(host.failure.is_none(), "interrupted work reached the page host");
@@ -114,7 +114,7 @@ fn rendering_formats_and_viewport() {
         assert_eq!(doc.path, "/pages/input.html");
         assert_eq!(doc.viewport, Viewport { width: 800, height: 600, scale: 1 });
         assert_eq!(doc.request, Request::Dom);
-        let script = host.load(doc.path, report::PATH)?;
+        let script = host.load(doc.path, report::PATH, Destination::ClassicScript)?;
         assert!(matches!(script.source, Source::Bytes(bytes) if bytes == b"disk"));
         host.present(Answer::Dom(dom))
     });
@@ -207,11 +207,11 @@ fn resources_resolve_relative_to_their_referrer() {
     fs::write(page.0.join("root/resources/font"), b"font").unwrap();
     symlink("resources", page.0.join("root/static")).unwrap();
     let output = page.run("dom", |doc, host| {
-        let css = host.load(doc.path, "../resources/style%20one.css?x=1#anchor")?;
+        let css = host.load(doc.path, "../resources/style%20one.css?x=1#anchor", Destination::Style)?;
         assert_eq!(css.path, "/resources/style one.css");
         assert!(matches!(css.source, Source::Bytes(bytes) if bytes == b"style"));
         for reference in ["./font", "/resources/font", "/static/font"] {
-            let loaded = host.load(&css.path, reference)?;
+            let loaded = host.load(&css.path, reference, Destination::Style)?;
             assert!(matches!(loaded.source, Source::Bytes(bytes) if bytes == b"font"));
         }
         host.present(Answer::Dom("ok"))
@@ -227,15 +227,17 @@ fn denied_resources_fail_even_when_provider_ignores_errors() {
     symlink("../..", page.0.join("root/pages/link")).unwrap();
     fs::File::create(page.0.join("root/pages/large")).unwrap().set_len((16 << 20) + 1).unwrap();
     for url in ["bad", "link/outside", "../../outside", "../%2e%2e/outside", "//host/x",
-                "http://elsewhere/", "data:text/plain,abc", "file:/x", "x%2fy", "x%5cy", "x\\y",
+                "http://elsewhere/", "data:text/plain#,", "file:/x", "x%2fy", "x%5cy", "x\\y",
                 "x%00y", "x%zz", "absent", "large", "/resources"] {
-        let (code, bytes, err) = page.run("dom", |doc, host| {
-            assert!(host.load(doc.path, url).is_err(), "{url}");
-            assert!(host.present(Answer::Dom("ignored")).is_err());
-            Ok(())
-        });
-        assert_eq!((code, bytes), (1, Vec::new()), "{url}");
-        assert!(!err.is_empty());
+        for destination in [Destination::Style, Destination::ClassicScript] {
+            let (code, bytes, err) = page.run("dom", |doc, host| {
+                assert!(host.load(doc.path, url, destination).is_err(), "{url}");
+                assert!(host.present(Answer::Dom("ignored")).is_err());
+                Ok(())
+            });
+            assert_eq!((code, bytes), (1, Vec::new()), "{url}");
+            assert!(!err.is_empty());
+        }
     }
     let input = page.0.join("root/pages/input.html");
     fs::remove_file(&input).unwrap();
@@ -243,9 +245,21 @@ fn denied_resources_fail_even_when_provider_ignores_errors() {
     assert_eq!(page.run("dom", |_, _| panic!("escaped root")).0, 1);
 }
 
+#[test]
+fn a_stylesheet_request_cannot_enable_test_reporting() {
+    let page = Fixture::new();
+    let (code, output, _) = page.run("tests", |doc, host| {
+        let sheet = host.load(doc.path, report::PATH, Destination::Style)?;
+        assert!(matches!(sheet.source, Source::Bytes(bytes) if bytes == b"disk"));
+        assert!(host.publish("begin", 0, &[]).is_err());
+        Ok(())
+    });
+    assert_eq!((code, output), (1, Vec::new()));
+}
+
 fn reporter(doc: Document<'_>, host: &mut Shell) -> Result<(), Error> {
     assert_eq!(doc.request, Request::Run);
-    let resource = host.load(doc.path, "../resources/testharnessreport.js?q")?;
+    let resource = host.load(doc.path, "../resources/testharnessreport.js?q", Destination::ClassicScript)?;
     let Source::HostScript(source) = resource.source else { panic!("missing injected script") };
     assert!(source.contains("setup({output: false})"));
     assert!(source.contains("add_completion_callback"));
@@ -328,7 +342,7 @@ fn form_navigation_echoes_escaped_bytes_without_reading_the_server_file() {
     });
     assert_eq!(output, (0, b"case\t0\t0041\ndone\t0\n".to_vec(), String::new()));
     assert_eq!(page.run("tests", |doc, host| {
-        assert!(matches!(host.load(doc.path, endpoint), Err(Error::Unavailable(_))));
+        assert!(matches!(host.load(doc.path, endpoint, Destination::ClassicScript), Err(Error::Unavailable(_))));
         Ok(())
     }).0, 1);
 }
@@ -457,5 +471,25 @@ fn external_script_failures_keep_invalid_files_distinct_from_unsupported_sources
         fs::write(page.0.join("root/pages/input.html"), format!("<body><script src='{resource}'></script>")).unwrap();
         let (code, output, diagnostics) = page.run("dom", |doc, host| web_page::run_in(&cx, doc, host));
         assert_eq!((code, output), (expected, Vec::new()), "{resource} {diagnostics}");
+    }
+}
+
+#[test]
+fn data_urls_are_unsupported_by_the_file_host() {
+    let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).unwrap();
+    let page = Fixture::new();
+    for html in [
+        "<link rel=stylesheet href='data:text/css,@layer{body{color:red}}'>",
+        "<script src='DaTa:text/javascript,1'></script>",
+        "<script src='data:text/plain,abc'></script>",
+    ] {
+        fs::write(page.0.join("root/pages/input.html"), html).unwrap();
+        let (code, output, diagnostics) = page.run("dom", |doc, host| {
+            let result = web_page::run_in(&cx, doc, host);
+            assert_eq!(result, Err(Error::Unsupported("data URL")));
+            assert!(host.present(Answer::Dom("ignored")).is_err());
+            Ok(())
+        });
+        assert_eq!((code, output), (3, Vec::new()), "{html} {diagnostics}");
     }
 }

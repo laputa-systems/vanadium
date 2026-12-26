@@ -22,6 +22,8 @@ mod scripts;
 mod window;
 #[doc(inline)]
 pub use live::Page;
+#[doc(inline)]
+pub use web_protocol::Destination;
 
 use std::fmt;
 
@@ -131,12 +133,14 @@ pub trait Host {
     type Bytes: AsRef<[u8]>;
 
     /// Resolve a reference against the decoded path of its requesting resource.
+    /// The requesting element specifies the destination independently of the URL.
+    /// The host enforces its scheme and resource policy for that destination.
     /// Ordinary pages require bytes for both style sheets and external classic
     /// scripts. Only the test reporter can consume a [`Source::HostScript`].
     ///
     /// # Errors
     /// Returns an error for unavailable or denied resources.
-    fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error>;
+    fn load(&mut self, base: &str, reference: &str, destination: Destination) -> Result<Resource<Self::Bytes>, Error>;
 
     /// Resolve the form action against the decoded document path and POST
     /// the exact bytes serialized by the page, regardless of form encoding.
@@ -198,17 +202,10 @@ impl<'a, H: Host> Loader<'a, H> {
         Ok(Self { cx, host, path, requests_left: MAX_REQUESTS - 1, bytes_left })
     }
 
-    fn read(&mut self, reference: &str) -> Result<H::Bytes, Error> {
+    fn read(&mut self, reference: &str, destination: Destination) -> Result<H::Bytes, Error> {
         scripts::poll(self.cx)?;
-        if let Some((scheme, data)) = reference.split_once(':')
-            && scheme.eq_ignore_ascii_case("data") {
-            if !data.split('#').next().is_some_and(|body| body.contains(',')) {
-                return Err(Error::Failed("invalid data URL"));
-            }
-            return Err(Error::Unsupported("data URL"));
-        }
         self.requests_left = self.requests_left.checked_sub(1).ok_or(Error::Limit)?;
-        let resource = self.host.load(self.path, reference)?;
+        let resource = self.host.load(self.path, reference, destination)?;
         scripts::poll(self.cx)?;
         let Source::Bytes(bytes) = resource.source else {
             return Err(Error::Unsupported("injected host script"));
@@ -238,7 +235,7 @@ fn sheets(tree: &web_dom::Tree<'_>, next: usize, loader: &mut Loader<'_, impl Ho
         }
         if element.tag == "link" {
             let href = element.attr("href").filter(|s| !s.trim_ascii().is_empty()).ok_or(Error::Unsupported("style sheet URL"))?;
-            let bytes = loader.read(href.trim_ascii())?;
+            let bytes = loader.read(href.trim_ascii(), Destination::Style)?;
             styles.add(bytes.as_ref())?;
         } else if node.end() > i + 1 && let Data::Text(text) = &*tree.node(i + 1)?.data() {
             styles.add(text.as_bytes())?;
