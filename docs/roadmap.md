@@ -70,7 +70,7 @@ The other 28 areas do not yet have a contract.
 
 ### Static documents
 
-The first CSS box run stopped before layout on all 16 tests. Metadata links and attributes, inline style parsing and color syntax affect many areas. Split the shared work before the area units. The [area table](../conformance/web.tsv) records who investigates canary results.
+The first CSS box run stopped before layout on all 16 tests. Metadata links and attributes, inline style parsing and color syntax affect many areas. Split the shared work before the area units. The [area table](../conformance/web.tsv) records who investigates canary results. Accept each area unit after reviewing the kept algorithms, contracts and consumers in [coordination](coordinating.md). `make qualify-web` requires every area unit and a fresh run of all protected documents before release.
 
 - `web-markup` handles head metadata and link relations, attribute tokenization and serialization, including hyphenated names, quoted and unquoted values, comments and character references. A non-stylesheet metadata link must never trigger a stylesheet request. Preserve unsupported results for unimplemented behavior. Test DOM round trips and resource requests.
 - `web-colors` implements named colors and the absolute sRGB, HSL and HWB functions in CSS Color 4 for the existing cascade. Test both syntaxes, bounds, hue units, invalid input and alpha. Verify representative colors against Hydrogen.

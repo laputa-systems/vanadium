@@ -129,6 +129,15 @@ The grader gives the engine the document and resource tree. It keeps
 the target separate. Each protocol starts with a temporary control page.
 Failing that control invalidates all passes for its protocol.
 
+For release, check the same documents after verifying area coverage
+and the [landing ledger](coordinating.md).
+
+    agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make qualify-web
+
+This fails if any area lacks contracts or has an open unit, even if
+`make contracts` succeeds. Neither command replaces the full canary
+or the browser's integration checks.
+
 For `testharness`, the control has two fresh names. It expects one
 correct pass and one correct assertion failure. Every document must
 produce the exact set of names as UTF-16 code units, in any order.

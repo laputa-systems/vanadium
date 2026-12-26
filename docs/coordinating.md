@@ -64,6 +64,12 @@ only after every assigned area has a contract. A nonempty selection
 alone cannot establish an area is implemented. Review the coverage
 of each kept operation and its client before accepting the unit.
 
+At release, run `make qualify-web` against the candidate. It requires
+a reviewed contract for each area, all corresponding units in the
+landing ledger and a fresh pass of the protected documents. An open
+unit blocks release even when all listed examples already pass. Publish
+the full canary results and run the product journeys separately.
+
 The port ledger (`target/debug/climb ledger`) comes from the header lines of the engine's files. It shows progress. Cases decide when work is done.
 
 ## When a unit is stuck

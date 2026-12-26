@@ -422,6 +422,8 @@ fn contracts_require_exact_controlled_documents_before_the_area_lands() {
     contracts().fails_with("1/2 required");
     project.command(".", CLIMB, &["run"]).fails_with("1/2 required");
     for invalid in ["", "reftest\tdom/sample.html\n", "testharness\tdom/*\n",
+        "testharness\tdom/sample.js\n", "testharness\tdom/../sample.html\n",
+        "testharness\t/dom/sample.html\n", "unknown\tdom/sample.html\n",
         "testharness\tdom/missing.html\n", "testharness\tdom/sample.html\ntestharness\tdom/sample.html\n"] {
         project.write(manifest, invalid);
         contracts().fails_with("web-contracts.tsv");
@@ -490,6 +492,10 @@ fn reference_pairs_use_binary_pixels_and_an_independent_paint_control() {
     holds(&project.command(".", CLIMB, &["contracts"]).succeeds(), &["1/1 required", "1 documents"]);
     project.page_shell("1", "0");
     project.climb(&["unit", "web-dom"]).fails_with("needs a reviewed WPT contract");
+    project.command(".", CLIMB, &["qualify-web"]).fails_with("areas without contracts: 1");
+    project.write("conformance/landed.tsv", "web-dom\n");
+    project.command(".", CLIMB, &["qualify-web"]).fails_with("landed area dom lacks a Testharness contract");
+    project.write("conformance/landed.tsv", "");
     install(&format!("css/a.html\tobserve\tmatch\tcss/ref.html\n{b}"));
     project.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\ncss\tweb-dom\treftest\t2\t0\t1\t1\n");
     project.command(".", CLIMB, &["contracts"]).fails_with("no required Reftest cases");
@@ -542,6 +548,8 @@ fn reference_pairs_use_binary_pixels_and_an_independent_paint_control() {
 fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
     let project = Project::new("honest");
     project.web();
+    let qualify = || project.command(".", CLIMB, &["qualify-web"]);
+    qualify().fails_with("Unlanded units: web-dom");
     project.hill(&["claim", "map", "early"]).succeeds();
     project.write(".work/wt/early/crates/map/lib.rs", "");
     project.commit(".work/wt/early");
@@ -556,6 +564,9 @@ fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
     assert_eq!(project.git(".", &["rev-parse", "main"]), head);
     project.page_shell("1", "0");
     project.hill(&["land", "web-dom"]).succeeds();
+    holds(&qualify().succeeds(), &["2/2 required"]);
+    project.page_shell("0", "0");
+    qualify().fails_with("control failed");
     holds(&project.climb(&["status"]).succeeds(), &["web-dom\texpert\tlanded\t0", "1 contract documents", "2 canary cases"]);
     project.page_shell("1", "1");
     project.hill(&["land", "map"]).fails_with("WPT requirements not met");
@@ -566,6 +577,11 @@ fn usage_errors_exit_2_and_help_exits_0() {
     let project = Project::new("honest");
     for arguments in [&["frob"][..], &["run", "--frob"], &["unit"], &["run", "--jobs", "0"], &["run", "--land"]] {
         assert_eq!(project.command(".", CLIMB, arguments).code, Some(2), "{arguments:?}");
+    }
+    for command in ["contracts", "qualify-web"] {
+        let bad = project.command(".", CLIMB, &[command, "extra"]);
+        assert_eq!(bad.code, Some(2));
+        holds(&bad.text, &[command, "unexpected argument", "extra"]);
     }
     for arguments in [&[][..], &["unit", "--help"]] {
         holds(&project.command(".", CLIMB, arguments).succeeds(), &["Usage: climb COMMAND"]);

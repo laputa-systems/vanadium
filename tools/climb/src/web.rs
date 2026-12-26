@@ -483,18 +483,22 @@ impl Score {
 pub enum Selection<'a> {
     Corpus(&'a [String]),
     Contracts,
+    Qualification,
 }
 
 pub fn grade(
     layout: &Layout, areas: &[Area], selection: Selection<'_>, engine: &Path, options: &Options,
 ) -> Result<bool, String> {
-    let selectors: &[_] = match selection { Selection::Corpus(paths) => paths, Selection::Contracts => &[] };
+    let selectors: &[_] = match selection {
+        Selection::Corpus(paths) => paths,
+        Selection::Contracts | Selection::Qualification => &[],
+    };
     let root = layout.source("wpt");
     let revision = revision(layout)?;
     let mut targets = Vec::new();
     for protocol in [Protocol::Testharness, Protocol::Reftest] {
         let relevant = |area: &Area| area.protocol == protocol && match selection {
-            Selection::Contracts => !area.contracts.is_empty(),
+            Selection::Contracts | Selection::Qualification => !area.contracts.is_empty(),
             Selection::Corpus(paths) => paths.is_empty()
                 || paths.iter().any(|s| covers(s, &area.path) || covers(&area.path, s)),
         };
@@ -505,7 +509,7 @@ pub fn grade(
     let mut docs = BTreeMap::new();
     for (protocol, text) in &targets {
         for (path, expected) in documents(text, *protocol, &root, &revision, areas)? {
-            if matches!(selection, Selection::Contracts)
+            if matches!(selection, Selection::Contracts | Selection::Qualification)
                 && !areas.iter().any(|a| a.protocol == *protocol && a.contracts.contains(path)) {
                 continue;
             }

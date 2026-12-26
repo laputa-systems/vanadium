@@ -163,7 +163,18 @@ pub fn brief(name: &str) -> Done {
 pub fn web(selected: Selection<'_>, options: &Options) -> Done {
     let layout = Layout::discover()?;
     verify_sources(&layout)?;
-    let areas = web::areas(&layout, &Units::load(&layout)?)?;
+    let units = Units::load(&layout)?;
+    let areas = web::areas(&layout, &units)?;
+    if matches!(selected, Selection::Qualification) {
+        if areas.is_empty() { return Err("no WPT areas to qualify".into()); }
+        let open: BTreeSet<_> = areas.iter().map(|a| a.unit.as_str())
+            .filter(|name| !units.landed.contains(*name)).collect();
+        if !open.is_empty() {
+            let missing = areas.iter().filter(|a| a.contracts() == 0).count();
+            let names = open.into_iter().collect::<Vec<_>>().join(", ");
+            return Err(format!("qualify-web: areas without contracts: {missing}. Unlanded units: {names}"));
+        }
+    }
     let engine = options.engine.clone().unwrap_or_else(|| layout.root.join("target/debug/wsh"));
     web::grade(&layout, &areas, selected, &engine, options)
 }
