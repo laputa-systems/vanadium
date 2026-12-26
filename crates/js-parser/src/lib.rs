@@ -1,4 +1,4 @@
-//! Partial port of V8 src/ast/ast.h: eager parser without classes or destructuring
+//! Partial port of V8 src/ast/ast.h: eager parser without private names or module records
 //! Partial port of V8 src/ast/scopes.h: declaration scopes without slot allocation
 //!
 //! Parse UTF-16 source into an arena of syntax nodes and declaration scopes.
@@ -106,12 +106,24 @@ pub struct Node {
     pub end: usize,
     pub scope: usize,
     pub kind: Kind,
+    proto_setter: bool,
+}
+
+impl Node {
+    /// Set only on the literal key of a noncomputed __proto__ colon property.
+    pub fn is_proto_setter(&self) -> bool {
+        self.proto_setter
+    }
 }
 
 #[derive(Debug)]
 pub struct Function {
     pub name: Option<String>,
     pub params: Vec<String>,
+    /// Default initializer expressions indexed by parameter position.
+    pub defaults: Vec<(usize, Id)>,
+    /// The last parameter receives the remaining arguments.
+    pub rest: bool,
     pub body: Vec<Id>,
     pub strict: bool,
     pub scope: usize,
@@ -119,6 +131,33 @@ pub struct Function {
     pub arrow: bool,
     pub method: Option<Method>,
     pub flavor: Flavor,
+}
+
+impl Function {
+    pub fn has_simple_parameters(&self) -> bool {
+        !self.rest && self.defaults.is_empty()
+    }
+}
+
+#[derive(Debug)]
+pub struct ClassMethod {
+    pub key: Id,
+    pub computed: bool,
+    pub is_static: bool,
+    pub function: Id,
+}
+
+#[derive(Debug)]
+pub struct BindingProperty {
+    pub key: Id,
+    pub computed: bool,
+    pub target: Id,
+}
+
+#[derive(Debug)]
+pub enum BindingTarget {
+    Name(String),
+    Pattern(Id),
 }
 
 #[derive(Debug)]
@@ -133,7 +172,13 @@ pub enum Kind {
     Block(Vec<Id>),
     Expression(Id),
     Declaration(Binding, Vec<(String, Option<Id>)>),
+    PatternDeclaration(Binding, Vec<(BindingTarget, Option<Id>)>),
+    ObjectPattern { properties: Vec<BindingProperty>, rest: Option<Id> },
+    ArrayPattern { elements: Vec<Option<Id>>, rest: Option<Id> },
+    BindingDefault { target: Id, value: Id },
     Function(Function),
+    Class { name: Option<String>, extends: Option<Id>, methods: Vec<ClassMethod>, declaration: bool },
+    Super,
     Return(Option<Id>),
     Throw(Id),
     Try { body: Id, catch: Option<(Option<String>, Id)>, finally: Option<Id> },
@@ -154,6 +199,7 @@ pub enum Kind {
     BigInt(Vec<u16>),
     String(Vec<u16>),
     Template { strings: Vec<Vec<u16>>, expressions: Vec<Id> },
+    TaggedTemplate { tag: Id, raw: Vec<Vec<u16>>, cooked: Vec<Option<Vec<u16>>>, expressions: Vec<Id> },
     RegExp(Vec<u16>, Vec<u16>),
     Array(Vec<Option<Id>>),
     Spread(Id),

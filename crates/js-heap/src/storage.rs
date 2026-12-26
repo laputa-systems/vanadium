@@ -33,6 +33,8 @@ impl<T: Copy, const FROZEN: bool> Storage<T, FROZEN> {
     }
 }
 
+// SAFETY: entries visits exactly the initialized tail, the only place that
+// holds managed edges. The data pointer stays within the same allocation.
 unsafe impl<T: Trace + Copy, const FROZEN: bool> Trace for Storage<T, FROZEN> {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         for item in self.entries() { item.get().trace(tracer); }
@@ -87,6 +89,7 @@ impl Heap {
 
 struct Head<T>(Cell<Option<Gc<Storage<T>>>>);
 
+// SAFETY: the optional storage address is the head's only edge.
 unsafe impl<T: Trace + Copy> Trace for Head<T> {
     fn trace(&self, tracer: &mut Tracer<'_>) { self.0.get().trace(tracer); }
 }
@@ -96,6 +99,7 @@ pub struct List<T = Value>(Gc<Head<T>>);
 
 pub type Slots = List<Value>;
 
+// SAFETY: tracing the head reaches the current storage and its elements.
 unsafe impl<T: Trace + Copy> Trace for List<T> {
     fn trace(&self, tracer: &mut Tracer<'_>) { self.0.trace(tracer); }
 }
@@ -158,6 +162,7 @@ impl<T: Trace + Copy> List<T> {
 #[derive(Debug, Clone, Copy)]
 pub struct Flat<T>(Gc<Storage<T, true>>);
 
+// SAFETY: the storage cell is the sole edge, even when all elements are plain.
 unsafe impl<T: Trace + Copy + Plain> Trace for Flat<T> {
     fn trace(&self, tracer: &mut Tracer<'_>) { self.0.trace(tracer); }
 }
@@ -174,6 +179,7 @@ impl<T: Trace + Copy + Plain> Flat<T> {
 #[derive(Debug)]
 pub struct Bytes(RefCell<Vec<u8>>);
 
+// SAFETY: the external byte array cannot hold a typed managed reference.
 unsafe impl Trace for Bytes {
     fn trace(&self, _: &mut Tracer<'_>) {}
 }
@@ -198,6 +204,8 @@ impl Bytes {
 
 pub(crate) struct WeakSlot(pub Cell<Option<(Value, Value)>>);
 
+// SAFETY: neither entry is unconditionally strong. Tracer::finish marks
+// values for live keys to a fixed point and clears dead pairs before sweep.
 unsafe impl Trace for WeakSlot {
     fn trace(&self, _: &mut Tracer<'_>) {}
 }
@@ -208,6 +216,7 @@ pub struct Weak<T>(Gc<WeakSlot>, PhantomData<fn(T) -> T>);
 impl<T> Copy for Weak<T> {}
 impl<T> Clone for Weak<T> { fn clone(&self) -> Self { *self } }
 
+// SAFETY: the only strong edge is the slot. Its target is handled by the collector.
 unsafe impl<T: 'static> Trace for Weak<T> {
     fn trace(&self, tracer: &mut Tracer<'_>) { self.0.trace(tracer); }
 }
@@ -230,6 +239,7 @@ pub struct WeakTable<K, V>(List<Gc<WeakSlot>>, PhantomData<*mut (K, V)>);
 impl<K, V> Copy for WeakTable<K, V> {}
 impl<K, V> Clone for WeakTable<K, V> { fn clone(&self) -> Self { *self } }
 
+// SAFETY: the list strongly retains every slot. Each slot handles its weak pair.
 unsafe impl<K: 'static, V: 'static> Trace for WeakTable<K, V> {
     fn trace(&self, tracer: &mut Tracer<'_>) { self.0.trace(tracer); }
 }

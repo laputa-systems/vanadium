@@ -24,18 +24,127 @@ mod interpreter;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyntaxError {
+    InvalidFlags,
+    InvalidEscape,
+    EscapeAtEndOfPattern,
+    UnterminatedGroup,
+    UnmatchedParen,
+    InvalidGroup,
+    NothingToRepeat,
+    LoneQuantifierBrackets,
+    IncompleteQuantifier,
+    InvalidQuantifier,
+    RangeOutOfOrder,
+    OutOfOrderCharacterClass,
+    InvalidCharacterClass,
+    UnterminatedCharacterClass,
+    InvalidUnicodeEscape,
+    InvalidDecimalEscape,
+}
+
+impl SyntaxError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidFlags => "Invalid regular expression flags",
+            Self::InvalidEscape => "Invalid escape",
+            Self::EscapeAtEndOfPattern => "\\ at end of pattern",
+            Self::UnterminatedGroup => "Unterminated group",
+            Self::UnmatchedParen => "Unmatched ')'",
+            Self::InvalidGroup => "Invalid group",
+            Self::NothingToRepeat => "Nothing to repeat",
+            Self::LoneQuantifierBrackets => "Lone quantifier brackets",
+            Self::IncompleteQuantifier => "Incomplete quantifier",
+            Self::InvalidQuantifier => "Invalid quantifier",
+            Self::RangeOutOfOrder => "numbers out of order in {} quantifier",
+            Self::OutOfOrderCharacterClass => "Range out of order in character class",
+            Self::InvalidCharacterClass => "Invalid character class",
+            Self::UnterminatedCharacterClass => "Unterminated character class",
+            Self::InvalidUnicodeEscape => "Invalid Unicode escape",
+            Self::InvalidDecimalEscape => "Invalid decimal escape",
+        }
+    }
+}
+
+impl std::fmt::Display for SyntaxError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feature {
+    UnicodeSets,
+    UnicodeCaseFolding,
+    LegacyDecimalEscape,
+    Lookbehind,
+    NamedCapture,
+    Modifiers,
+    NonAsciiCaseInsensitiveRange,
+    UnicodePropertyEscape,
+}
+
+impl Feature {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UnicodeSets => "RegExp Unicode sets",
+            Self::UnicodeCaseFolding => "RegExp Unicode case folding",
+            Self::LegacyDecimalEscape => "RegExp legacy decimal escape",
+            Self::Lookbehind => "RegExp lookbehind",
+            Self::NamedCapture => "RegExp named capture",
+            Self::Modifiers => "RegExp modifiers",
+            Self::NonAsciiCaseInsensitiveRange => "RegExp non-ASCII case insensitive range",
+            Self::UnicodePropertyEscape => "RegExp Unicode property escape",
+        }
+    }
+}
+
+impl std::fmt::Display for Feature {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    PatternLength,
+    NestingDepth,
+    ExecutionSteps,
+    SavedRegisters,
+    BacktrackStack,
+}
+
+impl Limit {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PatternLength => "RegExp pattern length",
+            Self::NestingDepth => "RegExp nesting depth",
+            Self::ExecutionSteps => "RegExp execution steps",
+            Self::SavedRegisters => "RegExp saved registers",
+            Self::BacktrackStack => "RegExp backtrack stack",
+        }
+    }
+}
+
+impl std::fmt::Display for Limit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error<E> {
-    Syntax { offset: usize, message: &'static str },
-    Unsupported(&'static str),
-    Limit(&'static str),
+    Syntax { offset: usize, reason: SyntaxError },
+    Unsupported(Feature),
+    Limit(Limit),
     Stop(E),
 }
 
 impl<E: std::fmt::Display> std::fmt::Display for Error<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Syntax { offset, message } => write!(f, "{message} at offset {offset}"),
+            Self::Syntax { offset, reason } => write!(f, "{reason} at offset {offset}"),
             Self::Unsupported(feature) => write!(f, "unsupported {feature}"),
             Self::Limit(limit) => write!(f, "{limit} exceeded"),
             Self::Stop(error) => write!(f, "RegExp stopped by embedder ({error})"),
@@ -70,16 +179,16 @@ impl Flags {
                 || (u == b'u' as usize && seen[b'v' as usize])
                 || (u == b'v' as usize && seen[b'u' as usize])
             {
-                return Err(Error::Syntax { offset, message: "Invalid regular expression flags" });
+                return Err(Error::Syntax { offset, reason: SyntaxError::InvalidFlags });
             }
             seen[u] = true;
         }
         let has = |c: u8| seen[c as usize];
         if has(b'v') {
-            return Err(Error::Unsupported("RegExp Unicode sets"));
+            return Err(Error::Unsupported(Feature::UnicodeSets));
         }
         if has(b'u') && has(b'i') {
-            return Err(Error::Unsupported("RegExp Unicode case folding"));
+            return Err(Error::Unsupported(Feature::UnicodeCaseFolding));
         }
         Ok(Self {
             unicode: has(b'u'),
@@ -166,7 +275,7 @@ impl Regex {
         poll().map_err(Error::Stop)?;
         let flags = Flags::parse(flags)?;
         if pattern.len() > 65_536 {
-            return Err(Error::Limit("RegExp pattern length"));
+            return Err(Error::Limit(Limit::PatternLength));
         }
         let mut units = Vec::with_capacity(pattern.len());
         for chunk in pattern.chunks(256) {

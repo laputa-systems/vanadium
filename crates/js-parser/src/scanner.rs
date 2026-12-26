@@ -1,4 +1,4 @@
-//! Partial port of V8 src/parsing/scanner.cc: no tagged templates or Unicode identifier tables
+//! Partial port of V8 src/parsing/scanner.cc: no Unicode identifier tables
 //! Partial port of V8 src/parsing/scanner-inl.h: no HTML comments
 
 use crate::{Error, ErrorKind};
@@ -12,7 +12,7 @@ pub(super) enum Value {
     Number(f64),
     BigInt(Vec<u16>),
     String(Vec<u16>),
-    Template(Vec<u16>, bool),
+    Template(Option<Vec<u16>>, bool),
 }
 
 pub(super) struct Token {
@@ -217,11 +217,31 @@ impl Scanner<'_> {
     fn hex(&mut self, count: usize) -> Result<u32> {
         let mut n = 0;
         for _ in 0..count {
-            let c = self.advance()?;
+            let c = self.peek().ok_or_else(|| self.invalid())?;
             let d = char::from_u32(c.into()).and_then(|v| v.to_digit(16)).ok_or_else(|| self.invalid())?;
+            self.advance()?;
             n = n * 16 + d;
         }
         Ok(n)
+    }
+
+    fn escape_codepoint(&mut self, escape: u16) -> Result<u32> {
+        if escape == 120 {
+            return self.hex(2);
+        }
+        if self.peek() != Some(123) {
+            return self.hex(4);
+        }
+        self.advance()?;
+        let mut cp = self.hex(1)?;
+        while self.peek() != Some(125) {
+            cp = cp * 16 + self.hex(1)?;
+            if cp > 0x10ffff {
+                return Err(self.invalid());
+            }
+        }
+        self.advance()?;
+        Ok(cp)
     }
 
     pub fn template_tail(&mut self) -> Result<Value> {
@@ -230,13 +250,14 @@ impl Scanner<'_> {
 
     fn string(&mut self, quote: u16) -> Result<Value> {
         let mut s = Vec::new();
+        let mut valid = true;
         loop {
             let c = self.advance()?;
             match c {
-                96 if quote == 96 => return Ok(Value::Template(s, false)),
+                96 if quote == 96 => return Ok(Value::Template(valid.then_some(s), false)),
                 36 if quote == 96 && self.peek() == Some(123) => {
                     self.advance()?;
-                    return Ok(Value::Template(s, true));
+                    return Ok(Value::Template(valid.then_some(s), true));
                 }
                 10 | 13 if quote == 96 => {
                     if c == 13 && self.peek() == Some(10) {
@@ -258,25 +279,23 @@ impl Scanner<'_> {
                         116 => 9,
                         118 => 11,
                         48 if !self.peek().is_some_and(digit) => 0,
+                        48..=57 if quote == 96 => { valid = false; continue; }
                         48..=57 => return Err(self.error(ErrorKind::Unsupported("legacy decimal escape"))),
-                        120 => self.hex(2)? as u16,
-                        117 if self.peek() == Some(123) => {
-                            self.advance()?;
-                            let mut cp = self.hex(1)?;
-                            while self.peek() != Some(125) {
-                                cp = cp * 16 + self.hex(1)?;
-                                if cp > 0x10ffff {
-                                    return Err(self.invalid());
+                        120 | 117 => {
+                            let cp = match self.escape_codepoint(e) {
+                                Ok(cp) => cp,
+                                Err(Error { kind: ErrorKind::Syntax(_), .. }) if quote == 96 => {
+                                    valid = false;
+                                    continue;
                                 }
-                            }
-                            self.advance()?;
+                                Err(error) => return Err(error),
+                            };
                             if cp > 0xffff {
                                 s.extend_from_slice(char::from_u32(cp).ok_or_else(|| self.invalid())?.encode_utf16(&mut [0; 2]));
                                 continue;
                             }
                             cp as u16
                         }
-                        117 => self.hex(4)? as u16,
                         other => other,
                     };
                     s.push(unit);

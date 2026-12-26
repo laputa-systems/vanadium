@@ -1,1 +1,21 @@
 # path	unit it waits for
+test262/harness/assertRelativeDateMs.js	date
+test262/harness/asyncHelpers-asyncTest-returns-undefined.js	async
+test262/harness/asyncHelpers-asyncTest-then-rejects.js	async
+test262/harness/asyncHelpers-asyncTest-then-resolves.js	async
+test262/harness/asyncHelpers-throwsAsync-custom-typeerror.js	async
+test262/harness/asyncHelpers-throwsAsync-custom.js	async
+test262/harness/asyncHelpers-throwsAsync-func-never-settles.js	async
+test262/harness/asyncHelpers-throwsAsync-incorrect-ctor.js	async
+test262/harness/asyncHelpers-throwsAsync-invalid-func.js	async
+test262/harness/asyncHelpers-throwsAsync-native.js	async
+test262/harness/asyncHelpers-throwsAsync-no-error.js	async
+test262/harness/asyncHelpers-throwsAsync-null.js	async
+test262/harness/asyncHelpers-throwsAsync-primitive.js	async
+test262/harness/asyncHelpers-throwsAsync-resolved-error.js	async
+test262/harness/asyncHelpers-throwsAsync-same-realm.js	async
+test262/harness/asyncHelpers-throwsAsync-single-arg.js	async
+test262/harness/deepEqual-mapset.js	collections
+test262/harness/testTypedArray-conversions-call-error.js	typed-array
+test262/harness/testTypedArray-conversions.js	typed-array
+test262/harness/testTypedArray.js	typed-array
