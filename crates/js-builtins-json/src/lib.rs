@@ -1,6 +1,9 @@
 //! Intrinsic tables for json.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Attributes, BigInt, Context, Entry, EntryKey, EntryValue, JsResult, JsString, JsSymbol,
+    Limit, Object, Symbol, Value, method, unsupported_method,
+};
 
 fn stringify(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let value = args.get(0);

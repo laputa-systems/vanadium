@@ -1,6 +1,9 @@
 //! Intrinsic tables for array-buffer.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Symbol, constructor, getter,
+    unsupported_method,
+};
 
 const ARRAY_BUFFER_STATICS: &[Entry] = &[
     unsupported_method("isView", 1, "ArrayBuffer.isView"),

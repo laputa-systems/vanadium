@@ -1,6 +1,6 @@
 //! Intrinsic tables for uri.
 
-use js_runtime::*;
+use js_runtime::{Entry, unsupported_method};
 
 pub const GLOBALS: &[Entry] = &[
     unsupported_method("decodeURI", 1, "decodeURI"),

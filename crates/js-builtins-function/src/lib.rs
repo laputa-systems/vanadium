@@ -1,6 +1,10 @@
 //! Intrinsic tables for function.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Attributes, BoundFunction, Constructor, Context, Descriptor, Entry, EntryKey,
+    EntryValue, Function, Gc, Intrinsic, JsResult, JsString, Key, Limit, List, Object, Symbol,
+    Value, accessor, constant, constructor, method,
+};
 
 const FUNCTION_PROTOTYPE: &[Entry] = &[
     Entry::new(EntryKey::Name("name"), EntryValue::Text(""), Attributes::TAG),

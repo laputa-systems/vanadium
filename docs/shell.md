@@ -5,6 +5,9 @@
     vsh [--no-can-block] [--gc-stress] [--max-heap=MIB] [--script=PATH | --strict=PATH | --module=PATH]...
 
 The sources run in order in one realm. After each one the shell runs all pending jobs.
+With no sources it prints nothing. Use `vsh -h` for examples and
+`vsh --version` for the build revision. Both work without an engine
+thread. Ctrl-C ends the process by SIGINT. Discard interrupted output.
 
 | Argument | Meaning |
 |---|---|
@@ -21,6 +24,7 @@ The sources run in order in one realm. After each one the shell runs all pending
 |---|---|---|
 | 0 | Every source finished | |
 | 1 | An exception was not caught | `vsh: uncaught PHASE CONSTRUCTOR: MESSAGE` |
+| 1 | The shell could not start the engine or read a file | A diagnostic without the `uncaught` prefix |
 | 2 | Wrong arguments | |
 | 3 | The engine lacks something | `vsh: unsupported NAME` |
 | 4 | The heap limit was reached | `vsh: out of memory` |

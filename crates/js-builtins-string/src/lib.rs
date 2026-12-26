@@ -1,6 +1,10 @@
 //! Partial port of V8 src/builtins/builtins-string-gen.cc: string conversion and construction.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Attributes, Constructor, Context, Entry, EntryKey, EntryValue, Intrinsic, JsResult,
+    JsString, JsSymbol, PrimitiveWrapper, Symbol, Value, constant, constructor, method,
+    unsupported_method,
+};
 
 fn construct(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let target = args.new_target();

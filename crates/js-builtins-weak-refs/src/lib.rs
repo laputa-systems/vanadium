@@ -1,6 +1,9 @@
 //! Intrinsic tables for weak-refs.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Symbol, constructor,
+    unsupported_method,
+};
 
 const WEAK_REF_PROTOTYPE: &[Entry] = &[
     unsupported_method("deref", 0, "WeakRef.prototype.deref"),

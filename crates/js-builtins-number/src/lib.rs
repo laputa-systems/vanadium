@@ -1,6 +1,10 @@
 //! Intrinsic tables for number.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Attributes, BigInt, Constructor, Context, Entry, EntryKey, EntryValue, Gc, Hint,
+    Intrinsic, JsResult, Limit, Object, PrimitiveWrapper, Symbol, Value, constructor, method,
+    unsupported_method,
+};
 
 const NUMBER_STATICS: &[Entry] = &[
     method("isFinite", 1, |_, args| Ok(Value::bool(args.get(0).as_number().is_some_and(f64::is_finite)))),

@@ -1,6 +1,9 @@
 //! Intrinsic tables for typed-array.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Intrinsic, Symbol, constructor, getter,
+    unsupported_method,
+};
 
 const TYPED_ARRAY_STATICS: &[Entry] = &[
     unsupported_method("of", 0, "TypedArray.of"),

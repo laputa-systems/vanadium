@@ -1,6 +1,10 @@
 //! Intrinsic tables for object.
 
-use js_runtime::*;
+use js_runtime::{
+    Args, Array, Constructor, Context, Date, Entry, Function, Gc, JsError, JsResult, JsString,
+    JsSymbol, Key, Limit, Object, PrimitiveWrapper, RegExp, Symbol, Value, accessor, constructor,
+    method, unsupported_method,
+};
 
 const OBJECT_STATICS: &[Entry] = &[
     unsupported_method("assign", 2, "Object.assign"),

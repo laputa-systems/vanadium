@@ -1,6 +1,9 @@
 //! Intrinsic tables for date.
 
-use js_runtime::*;
+use js_runtime::{
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Symbol, Value, constructor, method,
+    unsupported_method,
+};
 
 const DATE_STATICS: &[Entry] = &[
     method("now", 0, |cx, _| Ok(Value::number(cx.host().now(cx)?.div_euclid(1_000_000) as f64))),
