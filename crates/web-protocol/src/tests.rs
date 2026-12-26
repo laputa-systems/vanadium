@@ -42,6 +42,8 @@ fn version_one_browser_packets() {
         (ToPage::CheckRequest { id, serial },
             &b"VP\x01\x01\x16\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18"[..], None),
         (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::HeapUsage { id }, &b"VP\x01\x01\x1a\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::CollectGarbage { id }, &b"VP\x01\x01\x1b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::HitTest { id, width: 800, height: 600, x: 799, y: 599 },
             &b"VP\x01\x01\x14\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x1f\x03\0\0\x57\x02\0\0"[..], None),
         (ToPage::ClientRects { id, width: 800, height: 600, node: 258 },
@@ -90,6 +92,9 @@ fn version_one_page_packets() {
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::Completed { id }, &[18][..], None),
+        (FromPage::HeapUsage { id, used: 0x0102_0304, allocated: 0x0807_0605 },
+            &[24, 4, 3, 2, 1, 5, 6, 7, 8][..], None),
+        (FromPage::GarbageCollected { id }, &[25][..], None),
         (FromPage::Viewport { id, metrics: metrics([85, 65, 258, 515, 1, 300]) },
             &[23, 85, 0, 0, 0, 65, 0, 0, 0, 2, 1, 0, 0, 3, 2, 0, 0, 1, 0, 0, 0, 44, 1, 0, 0][..], None),
         (FromPage::RequestState { id, serial, state: RequestState::Live },
@@ -151,11 +156,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=25).contains(&tag) {
+        if !(1..=27).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=23).contains(&tag) {
+        if !(1..=25).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -379,6 +384,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Viewport { id, width: 1, height: 1 },
         ToPage::Scroll { id, width: 1, height: 1, x: 1, y: 2 },
         ToPage::Reveal { id, width: 1, height: 1, node: 1 },
+        ToPage::HeapUsage { id },
+        ToPage::CollectGarbage { id },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -403,6 +410,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::RequestState { id, serial: ID, state: RequestState::Live }, 19),
         (FromPage::RequestState { id, serial: ID, state: RequestState::Aborted }, 19),
         (FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) }, 20),
+        (FromPage::HeapUsage { id, used: 1, allocated: 2 }, 23),
+        (FromPage::GarbageCollected { id }, 24),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -443,6 +452,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
                   FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
+                  FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -651,6 +661,8 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Viewport { id, width: 1, height: 1 },
         ToPage::Scroll { id, width: 1, height: 1, x: 1, y: 2 },
         ToPage::Reveal { id, width: 1, height: 1, node: 1 },
+        ToPage::HeapUsage { id },
+        ToPage::CollectGarbage { id },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -1276,5 +1288,28 @@ fn viewport_fields_are_checked_on_the_wire_and_locally() {
         packet[25..].copy_from_slice(&y.to_le_bytes());
         assert_eq!(ToPage::decode(&packet), Err(Error::InvalidViewport), "{x},{y}");
         assert_eq!(scroll(x, y).encode(), Err(Error::InvalidViewport), "{x},{y}");
+    }
+}
+
+#[test]
+fn heap_usage_preserves_valid_counts_and_rejects_invalid_reports() {
+    let id = ID;
+    let request = ToPage::HeapUsage { id };
+    let report = |used, allocated| FromPage::HeapUsage { id, used, allocated };
+    let max = 512 << 20;
+    for (used, allocated) in [(0, 0), (0, 1), (1, 1), (32 << 20, max), (max, max)] {
+        let reply = report(used, allocated);
+        let packet = reply.encode().unwrap();
+        assert_eq!(FromPage::decode(&packet), Ok(reply.clone()), "{reply:?}");
+        assert_eq!(reply.validate_reply(&request), Ok(()), "{reply:?}");
+    }
+    for (used, allocated) in [(1, 0), (max, max - 1), (0, max + 1), (u32::MAX, 1), (u32::MAX, u32::MAX)] {
+        let reply = report(used, allocated);
+        let mut packet = report(0, 0).encode().unwrap();
+        packet[13..17].copy_from_slice(&used.to_le_bytes());
+        packet[17..21].copy_from_slice(&allocated.to_le_bytes());
+        assert_eq!(reply.encode(), Err(Error::InvalidHeapUsage), "{reply:?}");
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidHeapUsage), "{reply:?}");
+        assert_eq!(reply.validate_reply(&request), Err(Error::InvalidHeapUsage), "{reply:?}");
     }
 }
