@@ -8,6 +8,7 @@ description = "Script bindings for a live document"
 
 [dependencies]
 js-engine = { path = "../js-engine" }
+web-css = { path = "../web-css" }
 web-dom = { path = "../web-dom" }
 
 [lints]

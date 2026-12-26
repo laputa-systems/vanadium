@@ -341,6 +341,7 @@ name = "web-api-dom"
 version = "0.0.0"
 dependencies = [
  "js-engine",
+ "web-css",
  "web-dom",
 ]
 

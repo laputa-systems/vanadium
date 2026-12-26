@@ -204,7 +204,11 @@ impl Index {
         self.nodes.get().get(number).ok_or(Error::Limit)
     }
 
-    fn node(&self, number: usize) -> Result<Lease<Node>> {
+    /// Lease a node by its insertion number in the live index.
+    ///
+    /// # Errors
+    /// Returns [`Error::Limit`] for an out-of-bounds or unavailable node.
+    pub fn node(&self, number: usize) -> Result<Lease<Node>> {
         self.handle(number)?.borrow().ok_or(Error::Limit)
     }
 
@@ -280,6 +284,9 @@ impl<'a> Tree<'a> {
     /// Share the read-only node index with script bindings.
     /// The caller must trace this handle if it outlives the tree.
     pub fn index(&self) -> Gc<Index> { self.handle }
+
+    /// Borrow the index pinned by this tree without acquiring another lease.
+    pub fn nodes(&self) -> &Index { &self.index }
 
     /// Number of nodes, including the document.
     pub fn count(&self) -> usize { self.index.count() }

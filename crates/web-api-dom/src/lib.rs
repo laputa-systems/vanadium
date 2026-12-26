@@ -14,6 +14,7 @@ use js_engine::{
     Args, Attributes, Context, Descriptor, Gc, JsResult, Lease, Object, Symbol, Value,
     accessor, cell, constant, getter, method,
 };
+use web_css::SelectorQuery;
 use web_dom::{ATTRIBUTE_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
 cell! { struct Document: Object { index: Gc<Index>, element_prototype: Value, attribute_budget: usize } }
@@ -48,6 +49,9 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
             Ok(Value::null())
         }).attributes(PROPERTY),
         method("getElementById", 1, get_by_id).attributes(Attributes::ORDINARY),
+        method("querySelector", 1, |cx, args| {
+            query(cx, args, document_receiver(cx, args.this())?, 0, Query::First)
+        }).attributes(Attributes::ORDINARY),
     ])?;
     let element = cx.object()?;
     cx.install(element, &[
@@ -69,6 +73,9 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
         method("hasAttribute", 1, has_attribute).attributes(Attributes::ORDINARY),
         method("setAttribute", 2, set_attribute).attributes(Attributes::ORDINARY),
         method("removeAttribute", 1, remove_attribute).attributes(Attributes::ORDINARY),
+        method("querySelector", 1, |cx, args| element_query(cx, args, Query::First)).attributes(Attributes::ORDINARY),
+        method("matches", 1, |cx, args| element_query(cx, args, Query::Matches)).attributes(Attributes::ORDINARY),
+        method("closest", 1, |cx, args| element_query(cx, args, Query::Closest)).attributes(Attributes::ORDINARY),
     ])?;
     let base = cx.object_base(document, None)?;
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, ATTRIBUTE_BUDGET))?.into();
@@ -102,8 +109,7 @@ fn index(document: Gc<Document>) -> Lease<Index> {
 }
 
 fn node(index: &Index, number: usize) -> Lease<Node> {
-    index.handle(number).expect("the index contains every node in the finished tree")
-        .borrow().expect("the leased index traces its nodes")
+    index.node(number).expect("the leased index traces every node in the tree")
 }
 
 fn read_element(cx: &Context, receiver: Value, read: impl FnOnce(&web_dom::Element) -> JsResult<Value>) -> JsResult<Value> {
@@ -200,6 +206,50 @@ fn child(cx: &Context, document: Gc<Document>, parent: usize, query: Child) -> J
 fn argument(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     if args.count() == 0 { return Err(cx.type_error("1 argument required, but only 0 present")); }
     cx.to_string(args.get(0))
+}
+
+enum Query { First, Matches, Closest }
+
+fn element_query(cx: &Context, args: Args<'_>, operation: Query) -> JsResult<Value> {
+    let element = element_receiver(cx, args.this())?;
+    query(cx, args, element.document.get(), element.number.get(), operation)
+}
+
+fn query(cx: &Context, args: Args<'_>, document: Gc<Document>, scope: usize, operation: Query) -> JsResult<Value> {
+    let text = argument(cx, args)?;
+    let index = index(document);
+    let error = |e| match e {
+        web_dom::Error::Limit => cx.range_error("Selector query limit"),
+        web_dom::Error::Unsupported(feature) => cx.unsupported(feature),
+    };
+    let mut selectors = cx.with_str(text, |units| {
+        if units.len() > SelectorQuery::MAX_BYTES { return Err(web_dom::Error::Limit); }
+        let source = String::from_utf16(units).map_err(|_| web_dom::Error::Unsupported("unpaired surrogate in selector"))?;
+        SelectorQuery::parse(&index, scope, &source)
+    })?.map_err(error)?;
+    let mut matches = |number| {
+        cx.poll()?;
+        selectors.matches(number).map_err(error)
+    };
+    match operation {
+        Query::Matches => return Ok(Value::bool(matches(scope)?)),
+        Query::First => {
+            let end = index.node(scope).map_err(error)?.end();
+            if end <= scope || end > index.count() { return Err(error(web_dom::Error::Limit)); }
+            for number in scope + 1..end {
+                if matches(number)? { return wrap(cx, document, Some(number)); }
+            }
+        }
+        Query::Closest => {
+            let mut number = scope;
+            while number != 0 {
+                if matches(number)? { return wrap(cx, document, Some(number)); }
+                number = index.node(number).map_err(error)?.parent().filter(|&p| p < number)
+                    .ok_or_else(|| error(web_dom::Error::Limit))?;
+            }
+        }
+    }
+    Ok(Value::null())
 }
 
 fn get_by_id(cx: &Context, args: Args<'_>) -> JsResult<Value> {
