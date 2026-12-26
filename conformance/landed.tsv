@@ -58,6 +58,7 @@ web-request-queue
 web-resources
 web-scripts
 web-scroll-extent
+web-scroll-messages
 web-selector-api
 web-selectors
 web-shell
