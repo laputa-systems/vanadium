@@ -13,6 +13,9 @@
 //! Boxes requests carry two u32 dimensions and replies a u32 byte count.
 //! Mouse carries two u32 dimensions, little-endian binary64 x and y, an
 //! action byte and a click count byte. MouseProcessed has no payload.
+//! TakeRequest, Idle and Completed have no payload. Request carries a nonzero
+//! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
+//! that serial. Response adds a u16 status and u32 byte count after the serial.
 //! Selected carries a u32 element index or zero for no match.
 
 use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, MouseAction, MouseInput, Primitive, ToPage};
@@ -40,6 +43,9 @@ const QUERY: u8 = 12;
 const OUTER_HTML: u8 = 13;
 const GET_BOXES: u8 = 14;
 const MOUSE: u8 = 15;
+const TAKE_REQUEST: u8 = 16;
+const RESPONSE: u8 = 17;
+const NETWORK_ERROR: u8 = 18;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -56,6 +62,9 @@ const SNAPSHOT: u8 = 12;
 const SELECTED: u8 = 13;
 const BOXES: u8 = 14;
 const MOUSE_PROCESSED: u8 = 15;
+const REQUEST: u8 = 16;
+const IDLE: u8 = 17;
+const COMPLETED: u8 = 18;
 
 impl MouseAction {
     const MOVE: u8 = 1;
@@ -212,6 +221,10 @@ impl<'a> Reader<'a> {
 
     pub(super) fn number(&mut self) -> Result<u32, Error> { self.read().map(u32::from_le_bytes) }
 
+    fn request_serial(&mut self) -> Result<NonZeroU64, Error> {
+        NonZeroU64::new(u64::from_le_bytes(self.read()?)).ok_or(Error::ZeroSerial)
+    }
+
     fn serial(&mut self) -> Result<NonZeroU32, Error> {
         NonZeroU32::new(self.number()?).ok_or(Error::ZeroSerial)
     }
@@ -275,6 +288,19 @@ impl ToPage {
             Self::Preload { id, bytes } => word(Direction::To, PRELOAD, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
+            Self::TakeRequest { id } => header(Direction::To, TAKE_REQUEST, *id, 0),
+            Self::Response { id, serial, status, bytes } => {
+                let mut out = header(Direction::To, RESPONSE, *id, 14);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.extend_from_slice(&status.to_le_bytes());
+                out.extend_from_slice(&bytes.to_le_bytes());
+                out
+            }
+            Self::NetworkError { id, serial } => {
+                let mut out = header(Direction::To, NETWORK_ERROR, *id, 8);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out
+            }
             Self::Fetched { id, serial, path, bytes } => {
                 let mut out = header(Direction::To, FETCHED, *id, 10 + path.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -322,6 +348,11 @@ impl ToPage {
             PRELOAD => Self::Preload { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },
+            TAKE_REQUEST => Self::TakeRequest { id },
+            RESPONSE => Self::Response {
+                id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
+            },
+            NETWORK_ERROR => Self::NetworkError { id, serial: reader.request_serial()? },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
             FETCH_FAILED => Self::FetchFailed {
                 id, serial: reader.serial()?, reason: FetchFailure::from_code(reader.byte()?)?,
@@ -360,6 +391,14 @@ impl FromPage {
             Self::Title { id, bytes } => word(Direction::From, TITLE, id, bytes),
             Self::Thrown { id, value } => value.reply(THROWN, id),
             Self::Serialized { id, bytes } => word(Direction::From, SERIALIZED, id, bytes),
+            Self::Idle { id } => header(Direction::From, IDLE, id, 0),
+            Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
+            Self::Request { id, serial, ref reference } => {
+                let mut out = header(Direction::From, REQUEST, id, 10 + reference.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                append_text(&mut out, reference)?;
+                out
+            }
             Self::Fetch { id, serial, destination, ref reference } => {
                 let mut out = header(Direction::From, FETCH, id, 7 + reference.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -396,6 +435,9 @@ impl FromPage {
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
+            REQUEST => Self::Request { id, serial: reader.request_serial()?, reference: reader.text()? },
+            IDLE => Self::Idle { id },
+            COMPLETED => Self::Completed { id },
             FETCH => Self::Fetch {
                 id, serial: reader.serial()?, destination: Destination::from_code(reader.byte()?)?,
                 reference: reader.text()?,
