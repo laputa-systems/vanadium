@@ -155,7 +155,7 @@ fn holds(text: &str, lines: &[&str]) {
 #[test]
 fn an_honest_engine_gets_the_outcome_of_every_case() {
     let project = Project::new("honest");
-    let text = project.climb(&["run"]).succeeds();
+    let text = project.command(".", CLIMB, &["run", "--timeout", "2", "--jobs", "4"]).succeeds();
     holds(
         &text,
         &[
@@ -169,6 +169,16 @@ fn an_honest_engine_gets_the_outcome_of_every_case() {
             "10 cases: 1 crash, 3 fail, 4 pass, 1 timeout, 1 unsupported",
         ],
     );
+}
+
+#[test]
+fn a_short_lived_engine_cannot_exceed_the_output_limit() {
+    let project = Project::new("honest");
+    for redirection in ["", " >&2"] {
+        let program = format!("#!/bin/sh\nexec dd if=/dev/zero bs=8388609 count=1{redirection}\n");
+        project.write("target/debug/vsh", &program);
+        project.climb(&["show", "test262/built-ins/Map/good.js#sloppy"]).fails_with("crash: printed without end");
+    }
 }
 
 #[test]

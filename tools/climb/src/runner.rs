@@ -3,6 +3,7 @@
 use std::collections::hash_map::RandomState;
 use std::fs::{self, File};
 use std::hash::BuildHasher as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
@@ -107,25 +108,13 @@ impl Runner {
             return Err(format!("{} is missing; run make build", self.engine.display()));
         }
         let trust = self.trust()?;
-        let next = AtomicUsize::new(0);
-        let results = Mutex::new(Vec::with_capacity(cases.len()));
-        std::thread::scope(|scope| {
-            let work = || -> Result<(), String> {
-                let place = Place::new(&self.scratch)?;
-                while let Some((test, mode)) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let mut outcome = self.one(&place, test, *mode)?.outcome;
-                    if outcome == Outcome::Pass && !trust.covers(test) {
-                        outcome = Outcome::Unproven;
-                    }
-                    let mut results = results.lock().map_err(|_| "a runner thread panicked")?;
-                    results.push((CaseId::new(test, *mode), outcome));
-                }
-                Ok(())
-            };
-            let threads: Vec<_> = (0..self.jobs.clamp(1, cases.len().max(1))).map(|_| scope.spawn(work)).collect();
-            threads.into_iter().try_for_each(|thread| thread.join().map_err(|_| "a runner thread panicked")?)
+        let mut results = parallel(&self.scratch, self.jobs, cases, |place, (test, mode)| {
+            let mut outcome = self.one(place, test, *mode)?.outcome;
+            if outcome == Outcome::Pass && !trust.covers(test) {
+                outcome = Outcome::Unproven;
+            }
+            Ok((CaseId::new(test, *mode), outcome))
         })?;
-        let mut results = results.into_inner().map_err(|_| "a runner thread panicked")?;
         results.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(results)
     }
@@ -184,16 +173,11 @@ impl Runner {
         let token = format!("{first}{second}");
         let last = place.directory.join("last.js");
         fs::write(&last, format!("print(\"{first}\" + \"{second}\");\n")).map_err(describe)?;
-        let (out, err) = (place.directory.join("out"), place.directory.join("err"));
-
-        // The processor limit stops an engine that outlives a killed harness.
-        let seconds = (self.timeout.as_secs() + 5).to_string();
-        let mut command = Command::new("sh");
-        command.args(["-c", "ulimit -t \"$1\"; shift; exec \"$@\"", "sh"]).arg(seconds).arg(&self.engine);
+        let mut arguments = Vec::new();
         let mut load = |kind: &str, path: &Path| {
             let mut argument = std::ffi::OsString::from(format!("--{kind}="));
             argument.push(path);
-            command.arg(argument);
+            arguments.push(argument);
         };
         if mode != Mode::Raw {
             let helpers = ["assert.js", "sta.js"].into_iter().chain(test.asynchronous.then_some("doneprintHandle.js"));
@@ -211,22 +195,17 @@ impl Runner {
         );
         load("script", &last);
         if test.cannot_block {
-            command.arg("--no-can-block");
+            arguments.push("--no-can-block".into());
         }
         if self.gc_stress {
-            command.arg("--gc-stress");
+            arguments.push("--gc-stress".into());
         }
-        command.current_dir(&place.directory).env("TZ", "UTC").stdin(Stdio::null());
-        command.stdout(File::create(&out).map_err(describe)?).stderr(File::create(&err).map_err(describe)?);
-        let end = wait(&mut command, self.timeout, [&out, &err])
-            .map_err(|error| format!("{}: {error}", self.engine.display()))?;
-        let text = |path: &Path| fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        let (stdout, stderr) = (text(&out).map_err(describe)?, text(&err).map_err(describe)?);
+        let (end, stdout, stderr) = place.capture(&self.engine, self.timeout, arguments)?;
         Ok(Report { outcome: judge(test, &end, &stdout, &stderr, &token), stdout, stderr })
     }
 }
 
-fn nonce() -> String {
+pub(crate) fn nonce() -> String {
     format!("{:016x}", RandomState::new().hash_one(0))
 }
 
@@ -240,18 +219,63 @@ fn without_metadata(mut source: Vec<u8>) -> Vec<u8> {
     source
 }
 
+pub(crate) fn parallel<T: Sync, R: Send>(
+    scratch: &Path, jobs: usize, cases: &[T], run: impl Fn(&Place, &T) -> Result<R, String> + Sync,
+) -> Result<Vec<R>, String> {
+    let next = AtomicUsize::new(0);
+    let results = Mutex::new(Vec::with_capacity(cases.len()));
+    std::thread::scope(|scope| {
+        let work = || -> Result<(), String> {
+            let place = Place::new(scratch)?;
+            while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let outcome = run(&place, case)?;
+                results.lock().map_err(|_| "a runner thread panicked")?.push(outcome);
+            }
+            Ok(())
+        };
+        let threads: Vec<_> = (0..jobs.max(1).min(cases.len())).map(|_| scope.spawn(work)).collect();
+        threads.into_iter().try_for_each(|thread| thread.join().map_err(|_| "a runner thread panicked")?)
+    })?;
+    results.into_inner().map_err(|_| "a runner thread panicked".into())
+}
+
 /// A scratch directory of one thread, removed with it.
-struct Place {
-    directory: PathBuf,
+pub(crate) struct Place {
+    pub directory: PathBuf,
 }
 
 impl Place {
-    fn new(scratch: &Path) -> Result<Self, String> {
-        static COUNT: AtomicUsize = AtomicUsize::new(0);
-        let number = COUNT.fetch_add(1, Ordering::Relaxed);
-        let directory = scratch.join(format!("run-{}-{number}", std::process::id()));
-        fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    pub fn new(scratch: &Path) -> Result<Self, String> {
+        let directory = scratch.join(format!("run-{}-{}", std::process::id(), nonce()));
+        fs::create_dir_all(scratch).and_then(|()| fs::create_dir(&directory))
+            .map_err(|error| format!("{}: {error}", directory.display()))?;
         Ok(Self { directory })
+    }
+
+    pub fn capture(
+        &self, engine: &Path, timeout: Duration, arguments: Vec<std::ffi::OsString>,
+    ) -> Result<(End, String, String), String> {
+        let describe = |error: std::io::Error| format!("{}: {error}", self.directory.display());
+        let (out, err) = (self.directory.join("out"), self.directory.join("err"));
+        // The processor limit stops an engine that outlives a killed harness.
+        let seconds = timeout.as_secs().saturating_add(5).to_string();
+        let mut command = Command::new("sh");
+        command.args(["-ec", "ulimit -t \"$1\"; shift; exec \"$@\"", "sh"]).arg(seconds).arg(engine).args(arguments);
+        command.current_dir(&self.directory).env("TZ", "UTC").stdin(Stdio::null());
+        command.stdout(File::create(&out).map_err(describe)?).stderr(File::create(&err).map_err(describe)?);
+        let mut end = wait(&mut command, timeout, [&out, &err])
+            .map_err(|error| format!("{}: {error}", engine.display()))?;
+        let mut text = |path: &Path| -> Result<String, String> {
+            let mut bytes = Vec::new();
+            File::open(path).map_err(describe)?.take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes).map_err(describe)?;
+            if bytes.len() as u64 > OUTPUT_LIMIT {
+                end = End::Flooded;
+                return Ok(String::new());
+            }
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let (stdout, stderr) = (text(&out)?, text(&err)?);
+        Ok((end, stdout, stderr))
     }
 }
 
@@ -261,7 +285,7 @@ impl Drop for Place {
     }
 }
 
-enum End {
+pub(crate) enum End {
     Exit(ExitStatus),
     TimedOut,
     Flooded,
