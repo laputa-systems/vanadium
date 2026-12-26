@@ -190,11 +190,24 @@ fn run_document(cx: &js_engine::Context, document: Document<'_>, host: &mut Shel
     web_page::run_in(cx, document, host)
 }
 
+fn evaluate_page(document: Document<'_>, host: &mut Shell) -> Result<(), Error> {
+    // The engine's call guard needs known stack bounds. Give it the same
+    // stack as vsh and keep the context on that thread through destruction.
+    std::thread::scope(|scope| {
+        let agent = std::thread::Builder::new().stack_size(32 << 20)
+            .spawn_scoped(scope, move || {
+                checkpoint()?;
+                let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false)
+                    .map_err(|_| Error::Limit)?;
+                run_document(&cx, document, host)
+            })
+            .map_err(|_| Error::Failed("cannot start the engine thread"))?;
+        agent.join().map_err(|_| Error::Failed("engine thread panicked"))?
+    })
+}
+
 fn main() -> ExitCode {
-    one_shot(std::env::args_os().skip(1), |document, host| {
-        let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).map_err(|_| Error::Limit)?;
-        run_document(&cx, document, host)
-    }, io::stdout().lock(), io::stderr().lock())
+    one_shot(std::env::args_os().skip(1), evaluate_page, io::stdout(), io::stderr())
 }
 
 #[cfg(test)]
