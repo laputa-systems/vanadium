@@ -218,11 +218,14 @@ impl Parser<'_> {
     }
 
     fn name(&mut self) -> Result<String> {
-        self.check_name(self.look.symbol(), true)?;
-        match self.bump()?.value {
-            Value::Word(s, _) => Ok(s),
-            _ => Err(self.invalid()),
-        }
+        self.checked_identifier(true)
+    }
+
+    fn checked_identifier(&mut self, binding: bool) -> Result<String> {
+        let Value::Word(name, _) = &self.look.value else { return Err(self.invalid()) };
+        self.check_name(Symbol::word(name), binding)?;
+        let Value::Word(name, _) = self.bump()?.value else { return Err(self.invalid()) };
+        Ok(name)
     }
 
     fn body(&mut self, until: Symbol, simple_parameters: bool) -> Result<Vec<Id>> {
@@ -366,7 +369,7 @@ impl Parser<'_> {
                 let exit = self.look.symbol() == Symbol::Break;
                 self.bump()?;
                 if !self.look.newline && matches!(self.look.value, Value::Word(..)) {
-                    let label = self.label_name()?;
+                    let label = self.checked_identifier(false)?;
                     if !self.labels.iter().any(|(name, iteration)| name == &label && (exit || *iteration)) {
                         return Err(self.invalid());
                     }
@@ -438,12 +441,6 @@ impl Parser<'_> {
         Ok(block)
     }
 
-    fn label_name(&mut self) -> Result<String> {
-        self.check_name(self.look.symbol(), false)?;
-        let Value::Word(name, _) = self.bump()?.value else { return Err(self.invalid()) };
-        Ok(name)
-    }
-
     fn labelled(&mut self, list: bool) -> Result<Id> {
         let base = self.labels.len();
         let mut starts = Vec::new();
@@ -452,7 +449,7 @@ impl Parser<'_> {
                 return Err(self.error(ErrorKind::Limit));
             }
             starts.push(self.look.start);
-            let name = self.label_name()?;
+            let name = self.checked_identifier(false)?;
             if self.labels.iter().any(|(other, _)| other == &name) {
                 return Err(self.invalid());
             }
@@ -957,6 +954,7 @@ impl Parser<'_> {
 
     fn expression(&mut self, min: u8, accept_in: bool) -> Result<Id> {
         let start = self.look.start;
+        let async_head = self.look.symbol() == Symbol::Async;
         let mut lhs = self.primary(min)?;
         let mut nullish = None;
         let mut chain = false;
@@ -1012,9 +1010,9 @@ impl Parser<'_> {
                 }
                 Symbol::LParen => {
                     let args = self.arguments()?;
-                    if min <= 2 && !token.newline && !self.look.newline &&
+                    if async_head && min <= 2 && !token.newline && !self.look.newline &&
                         !self.program.node(lhs).is_parenthesized() &&
-                        matches!(&self.program.node(lhs).kind, Kind::Identifier(s) if Symbol::word(s) == Symbol::Async) &&
+                        matches!(self.program.node(lhs).kind, Kind::Identifier(_)) &&
                         self.eat(Symbol::Arrow)? {
                         return self.arrow(start, args, Flavor::Async);
                     }
@@ -1168,7 +1166,7 @@ impl Parser<'_> {
                 Symbol::False => Kind::Bool(false),
                 Symbol::Null => Kind::Null,
                 _ => {
-                    self.check_name(symbol, false)?;
+                    self.check_name(Symbol::word(&s), false)?;
                     if min <= 2 && !self.look.newline && self.eat(Symbol::Arrow)? {
                         let params = Parameters { names: vec![s], ..Parameters::default() };
                         return self.function_body(start, None, Form::Arrow(params, Flavor::Normal));
@@ -1360,11 +1358,12 @@ impl Parser<'_> {
             (false, true) => Flavor::Generator,
             (false, false) => Flavor::Normal,
         };
+        let modifier = self.look.symbol();
         let mut key = self.class_or_property_name(class)?;
         let accessor = if flavor == Flavor::Normal && !matches!(self.look.symbol(), Symbol::LParen | Symbol::Colon | Operator(Op::Comma) | Symbol::RBrace | Operator(Op::Assign) | Symbol::Semicolon) {
-            match key.ident.as_deref().map(Symbol::word) {
-                Some(Symbol::Get) => Some(Method::Get),
-                Some(Symbol::Set) => Some(Method::Set),
+            match modifier {
+                Symbol::Get => Some(Method::Get),
+                Symbol::Set => Some(Method::Set),
                 _ => None,
             }
         } else { None };

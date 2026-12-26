@@ -448,3 +448,50 @@ fn word_operators_stay_names_in_property_positions() {
     reject("let instanceof = 1", Goal::Script);
     reject("const void = 2", Goal::Script);
 }
+
+#[test]
+fn malformed_identifier_escapes_are_syntax_errors() {
+    for fragment in [
+        r"\", r"a\", r"\u", r"b\u0", r"\u12x4", r"\u{}", r"\u{41", r"\u{110000}",
+        r"\uD800", r"\u{a0}", r"\x61", r"\u0030", r"a\u002d", r"a\u005c", r"o.\u0030",
+        r"for (var name\", r"for (name in \", r"for (; test; 5\", r"for (; test; a\",
+    ] {
+        reject(fragment, Goal::Script);
+        reject(&format!("function f() {{\n{fragment}\n}}"), Goal::Script);
+    }
+    for src in [r"\u03b1", r"a\u{3b1}", "α", "aα"] {
+        assert!(matches!(program(src, Goal::Script), Err(Error { kind: ErrorKind::Unsupported(_), .. })), "{src}");
+    }
+}
+
+#[test]
+fn escaped_identifiers_decode_without_changing_source_ranges() {
+    let src = r"let \u0061\u{000031} = 1; a\u0031; \u0024\u005f";
+    let p = script(src);
+    assert_eq!(p.scopes[0].bindings["a1"], Binding::Let);
+    let node = p.node(expression(&p, 1));
+    assert!(matches!(&node.kind, Kind::Identifier(name) if name == "a1"));
+    assert_eq!(&units(src)[node.start..node.end], units(r"a\u0031"));
+    assert!(matches!(&p.node(expression(&p, 2)).kind, Kind::Identifier(name) if name == "$_"));
+    script(r"class C { #\u0061; get x() { return this.#a } }");
+    script(r"\u006cabel: { break label; }");
+    reject(r"let a; let \u0061;", Goal::Script);
+    reject(r"class C { #a; #\u{61} }", Goal::Script);
+}
+
+#[test]
+fn escaped_keywords_are_names_only_in_identifier_name_positions() {
+    for src in [
+        r"var thi\u0073", r"\u0069f (x) {}", r"\u0074rue", r"x \u0069n obj",
+        r"var \u{73}witch", r"\u006eull: {}", r"({\u0069f})", r"\u0061sync () => {}",
+        r"({ g\u0065t x() {} })", r"async function f() { \u0061wait }",
+    ] {
+        reject(src, Goal::Script);
+    }
+    reject(r"var \u0065val", Goal::Strict);
+    reject(r"var \u0061wait", Goal::Module);
+    script(r"var \u0061sync; \u0061sync(); ({ g\u0065t() {} })");
+    let p = script(r"({ \u0069f: 1, \u0069n: 2 }).\u0069f");
+    let Kind::Member(_, key) = p.node(expression(&p, 0)).kind else { panic!() };
+    assert!(matches!(&p.node(key).kind, Kind::String(s) if s == &units("if")));
+}
