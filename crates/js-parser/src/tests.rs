@@ -815,3 +815,43 @@ fn iterative_groups_honor_depth_and_callback_limits() {
     }).unwrap_err();
     assert_eq!((err.kind, err.offset), (ErrorKind::Stopped, 256));
 }
+
+#[test]
+fn no_in_reaches_concise_arrow_bodies_in_loop_initializers() {
+    for head in [
+        "x => x in obj", "(x) => x in obj", "async x => x in obj",
+        "async (x) => x in obj", "const f = () => x in obj",
+        "let f = x => y => y in obj", "f = x => ok ? x : y in obj",
+        "f = ok ? a : x => x in obj", "first(), x => x in obj",
+    ] {
+        let src = format!("for ({head}; false; ) break;");
+        reject(&src, Goal::Script);
+        reject(&src, Goal::Strict);
+    }
+    reject("function* g(){ for (yield x => x in obj;;); }", Goal::Script);
+    reject("function* g(){ for (yield* x in obj;;); }", Goal::Script);
+    reject("function* g(){ for (var x = yield* in obj); }", Goal::Script);
+}
+
+#[test]
+fn no_in_stops_at_nested_expression_and_statement_boundaries() {
+    for head in [
+        "(x => x in obj)", "((x) => x in obj)", "((async x => x in obj))",
+        "(async (x) => x in obj)", "x => (x in obj)", "(x = key in obj) => x",
+        "x => { return x in obj; }", "x => ok ? x in obj : false",
+        "ok ? x => x in obj : fallback", "f(x => x in obj)", "x => [x in obj]",
+        "let f = x => (y => y in obj)", "x => ({ has: x in obj })",
+    ] {
+        let src = format!("for ({head}; false; ) break;");
+        program(&src, Goal::Script).unwrap();
+        program(&src, Goal::Strict).unwrap();
+    }
+    script("for (; x => x in obj; () => key in obj);");
+    script("function* g(){ for (yield (x => x in obj);;); }");
+    script("function* g(){ for (var x = yield in obj); }");
+    let p = script("for (var f = x => x in obj);");
+    let Kind::ForIn { init, value, .. } = p.node(p.body[0]).kind else { panic!() };
+    let Kind::Declaration(Binding::Var, bindings) = &p.node(init).kind else { panic!() };
+    assert!(matches!(p.node(bindings[0].1.unwrap()).kind, Kind::Function(_)));
+    assert!(matches!(&p.node(value).kind, Kind::Identifier(name) if name == "obj"));
+}

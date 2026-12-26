@@ -108,7 +108,7 @@ enum Initializer {
 enum Form {
     Declaration(Flavor),
     Expression(Flavor),
-    Arrow(Parameters, Flavor),
+    Arrow { params: Parameters, flavor: Flavor, accept_in: bool },
     Method(Method, Flavor),
     DerivedConstructor,
 }
@@ -881,12 +881,12 @@ impl Parser<'_> {
         form: Form,
     ) -> Result<Id> {
         let declaration = matches!(form, Form::Declaration(_));
-        let arrow = matches!(form, Form::Arrow(..));
+        let arrow = matches!(form, Form::Arrow { .. });
         let (flavor, method, access) = match &form {
             Form::Declaration(f) | Form::Expression(f) => (*f, None, SuperAccess::None),
             Form::Method(m, f) => (*f, Some(*m), SuperAccess::Property),
             Form::DerivedConstructor => (Flavor::Normal, Some(Method::Ordinary), SuperAccess::Constructor),
-            Form::Arrow(_, f) => (*f, None, self.super_access),
+            Form::Arrow { flavor, .. } => (*flavor, None, self.super_access),
         };
         let outer_context = (self.super_access, self.in_params, self.new_target, self.ban_arguments);
         let in_static_block = std::mem::take(&mut self.in_static_block);
@@ -902,15 +902,16 @@ impl Parser<'_> {
         self.loops = 0;
         self.switches = 0;
         self.in_params = true;
-        let Parameters { names: params, defaults, rest, patterns } = match form {
-            Form::Arrow(params, _) => {
+        let (params, accept_in) = match form {
+            Form::Arrow { params, accept_in, .. } => {
                 for &(_, pattern) in &params.patterns {
                     self.arrow_bindings(pattern)?;
                 }
-                params
+                (params, accept_in)
             }
-            _ => self.params()?,
+            _ => (self.params()?, true),
         };
+        let Parameters { names: params, defaults, rest, patterns } = params;
         self.in_params = false;
         let simple = defaults.is_empty() && !rest && patterns.is_empty();
         let count = patterns.len() + params.len();
@@ -926,7 +927,8 @@ impl Parser<'_> {
         }
         let body = if arrow && self.look.symbol() != Symbol::LBrace {
             let at = self.look.start;
-            let value = self.expr(2)?;
+            // A concise body inherits the surrounding AssignmentExpression's In parameter.
+            let value = self.nested(|p| p.expression(2, accept_in))?;
             vec![self.node(at, Kind::Return(Some(value)))?]
         } else {
             self.expect(Symbol::LBrace)?;
@@ -1108,8 +1110,9 @@ impl Parser<'_> {
         while let Some(start) = groups.pop() {
             let outer = groups.is_empty();
             let prec = if outer { min } else { 2 };
-            let grouped = self.finish_group(start, prec, first)?;
-            first = Some(self.expression_tail(start, prec, !outer || accept_in, false, grouped)?);
+            let group_in = !outer || accept_in;
+            let grouped = self.finish_group(start, prec, group_in, first)?;
+            first = Some(self.expression_tail(start, prec, group_in, false, grouped)?);
         }
         first.ok_or_else(|| self.invalid())
     }
@@ -1126,7 +1129,7 @@ impl Parser<'_> {
             let object = self.nested(|p| p.expression(11, accept_in))?;
             self.node(start, Kind::Binary(Op::In, key, object))?
         } else {
-            self.primary(min)?
+            self.primary(min, accept_in)?
         };
         self.expression_tail(start, min, accept_in, async_head, lhs)
     }
@@ -1194,7 +1197,7 @@ impl Parser<'_> {
                         !self.program.node(lhs).is_parenthesized() &&
                         matches!(self.program.node(lhs).kind, Kind::Identifier(_)) &&
                         self.eat(Symbol::Arrow)? {
-                        return self.arrow(start, args, Flavor::Async);
+                        return self.arrow(start, args, Flavor::Async, accept_in);
                     }
                     Kind::Call(lhs, args)
                 }
@@ -1229,7 +1232,7 @@ impl Parser<'_> {
         Ok(lhs)
     }
 
-    fn primary(&mut self, min: u8) -> Result<Id> {
+    fn primary(&mut self, min: u8, accept_in: bool) -> Result<Id> {
         let start = self.look.start;
         if matches!(self.look.value, Value::Template(..)) {
             return self.template(start, None);
@@ -1271,7 +1274,7 @@ impl Parser<'_> {
                     let name = self.name()?;
                     self.expect(Symbol::Arrow)?;
                     let params = Parameters { names: vec![name], ..Parameters::default() };
-                    return self.function_body(start, None, Form::Arrow(params, Flavor::Async));
+                    return self.function_body(start, None, Form::Arrow { params, flavor: Flavor::Async, accept_in });
                 }
             }
         }
@@ -1344,10 +1347,10 @@ impl Parser<'_> {
                 self.bump()?;
                 let delegate = !self.look.newline && self.eat(Operator(Op::Mul))?;
                 let value = if !delegate && (self.look.newline ||
-                    matches!(self.look.symbol(), Symbol::Semicolon | Symbol::RBrace | Symbol::RParen | Symbol::RBracket | Operator(Op::Comma) | Symbol::Colon | Symbol::End)) {
+                    matches!(self.look.symbol(), Symbol::Semicolon | Symbol::RBrace | Symbol::RParen | Symbol::RBracket | Operator(Op::Comma | Op::In) | Symbol::Colon | Symbol::End)) {
                     None
                 } else {
-                    Some(self.expr(2)?)
+                    Some(self.nested(|p| p.expression(2, accept_in))?)
                 };
                 return self.node(start, Kind::Yield { value, delegate });
             }
@@ -1369,7 +1372,7 @@ impl Parser<'_> {
                     }
                     if min <= 2 && !self.look.newline && self.eat(Symbol::Arrow)? {
                         let params = Parameters { names: vec![s], ..Parameters::default() };
-                        return self.function_body(start, None, Form::Arrow(params, Flavor::Normal));
+                        return self.function_body(start, None, Form::Arrow { params, flavor: Flavor::Normal, accept_in });
                     }
                     Kind::Identifier(s)
                 }
@@ -1475,7 +1478,7 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn arrow(&mut self, start: usize, elements: Vec<Id>, flavor: Flavor) -> Result<Id> {
+    fn arrow(&mut self, start: usize, elements: Vec<Id>, flavor: Flavor, accept_in: bool) -> Result<Id> {
         if self.cover.suspend.is_some_and(|at| at >= start) ||
             (flavor.is_async() && self.cover.await_name.is_some_and(|at| at >= start)) {
             return Err(self.invalid());
@@ -1507,10 +1510,10 @@ impl Parser<'_> {
                 _ => return Err(self.invalid()),
             }
         }
-        self.function_body(start, None, Form::Arrow(params, flavor))
+        self.function_body(start, None, Form::Arrow { params, flavor, accept_in })
     }
 
-    fn finish_group(&mut self, start: usize, min: u8, mut first: Option<Id>) -> Result<Id> {
+    fn finish_group(&mut self, start: usize, min: u8, accept_in: bool, mut first: Option<Id>) -> Result<Id> {
         let mut elements = Vec::new();
         let mut trailing = false;
         while first.is_some() || !self.eat(Symbol::RParen)? {
@@ -1530,7 +1533,7 @@ impl Parser<'_> {
         }
         self.groups_left += 1;
         if min <= 2 && !self.look.newline && self.eat(Symbol::Arrow)? {
-            return self.arrow(start, elements, Flavor::Normal);
+            return self.arrow(start, elements, Flavor::Normal, accept_in);
         }
         if trailing || elements.last().is_some_and(|&id| matches!(self.program.node(id).kind, Kind::Spread(_))) {
             return Err(self.invalid());
