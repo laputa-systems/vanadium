@@ -1,0 +1,316 @@
+//! Runs cases in the engine's shell and judges what it reports.
+
+use std::collections::hash_map::RandomState;
+use std::fs::{self, File};
+use std::hash::BuildHasher as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::suite::{CaseId, Mode, Negative, Phase, Test};
+
+/// More output than any test prints; past it the engine is stopped.
+const OUTPUT_LIMIT: u64 = 8 << 20;
+
+const COMPLETED: i32 = 0;
+const UNCAUGHT: i32 = 1;
+const UNSUPPORTED: i32 = 3;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Uncaught { phase: Phase, error: String, message: String },
+    /// Finished although the test expects an error.
+    NoError(Negative),
+    /// Claimed success without reaching the script that follows the test.
+    Unfinished,
+    Async(String),
+    NoAsyncResult,
+    /// The report does not follow docs/shell.md.
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Pass,
+    /// Looks like a pass, but this engine has not shown that it can fail such a test.
+    Unproven,
+    Fail(Failure),
+    Unsupported(String),
+    Crash(String),
+    Timeout,
+}
+
+impl Outcome {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Pass => "pass".into(),
+            Self::Unproven => "unproven: the engine fails the canaries".into(),
+            Self::Fail(Failure::Uncaught { phase, error, message }) => {
+                format!("fail: uncaught {} {error}: {message}", phase.name())
+            }
+            Self::Fail(Failure::NoError(negative)) => {
+                format!("fail: finished, but {} {} was expected", negative.phase.name(), negative.error)
+            }
+            Self::Fail(Failure::Unfinished) => "fail: did not run to the end".into(),
+            Self::Fail(Failure::Async(message)) => format!("fail: {message}"),
+            Self::Fail(Failure::NoAsyncResult) => "fail: $DONE was not called exactly once".into(),
+            Self::Fail(Failure::Unreadable) => "fail: the report does not follow docs/shell.md".into(),
+            Self::Unsupported(what) => format!("unsupported: {what}"),
+            Self::Crash(how) => format!("crash: {how}"),
+            Self::Timeout => "timeout".into(),
+        }
+    }
+}
+
+pub struct Report {
+    pub outcome: Outcome,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub struct Runner {
+    pub engine: PathBuf,
+    /// The pinned test262 checkout.
+    pub suite: PathBuf,
+    pub scratch: PathBuf,
+    pub timeout: Duration,
+    pub jobs: usize,
+}
+
+/// What the canaries showed about an engine.
+#[derive(Clone, Copy, Debug)]
+struct Trust {
+    /// Reports a failed assertion.
+    assertions: bool,
+    /// Reports a failed asynchronous test.
+    asynchronous: bool,
+    /// Does not call a correct program wrong.
+    correct_programs: bool,
+}
+
+impl Trust {
+    fn covers(self, test: &Test) -> bool {
+        match &test.negative {
+            Some(Negative { phase: Phase::Runtime, .. }) => self.assertions && self.correct_programs,
+            Some(_) => self.correct_programs,
+            None => self.assertions && (self.asynchronous || !test.asynchronous),
+        }
+    }
+}
+
+impl Runner {
+    pub fn run(&self, cases: &[(&Test, Mode)]) -> Result<Vec<(CaseId, Outcome)>, String> {
+        if !self.engine.is_file() {
+            return Err(format!("{} is missing; run make build", self.engine.display()));
+        }
+        let trust = self.trust()?;
+        let next = AtomicUsize::new(0);
+        let results = Mutex::new(Vec::with_capacity(cases.len()));
+        std::thread::scope(|scope| {
+            let work = || -> Result<(), String> {
+                let place = Place::new(&self.scratch)?;
+                while let Some((test, mode)) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut outcome = self.one(&place, test, *mode)?.outcome;
+                    if outcome == Outcome::Pass && !trust.covers(test) {
+                        outcome = Outcome::Unproven;
+                    }
+                    let mut results = results.lock().map_err(|_| "a runner thread panicked")?;
+                    results.push((CaseId::new(test, *mode), outcome));
+                }
+                Ok(())
+            };
+            let threads: Vec<_> = (0..self.jobs.clamp(1, cases.len().max(1))).map(|_| scope.spawn(work)).collect();
+            threads.into_iter().try_for_each(|thread| thread.join().map_err(|_| "a runner thread panicked")?)
+        })?;
+        let mut results = results.into_inner().map_err(|_| "a runner thread panicked")?;
+        results.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(results)
+    }
+
+    pub fn report(&self, test: &Test, mode: Mode) -> Result<Report, String> {
+        self.one(&Place::new(&self.scratch)?, test, mode)
+    }
+
+    fn trust(&self) -> Result<Trust, String> {
+        let place = Place::new(&self.scratch)?;
+        let canary = |source: &str, asynchronous: bool| -> Result<Outcome, String> {
+            let test = Test {
+                path: String::new(),
+                modes: vec![Mode::Sloppy],
+                asynchronous,
+                cannot_block: false,
+                in_place: false,
+                negative: None,
+                includes: Vec::new(),
+            };
+            match self.source(&place, &test, Mode::Sloppy, source.as_bytes())?.outcome {
+                Outcome::Timeout => Err(format!("the engine needs too long for a trivial script: {}", source.trim_end())),
+                outcome => Ok(outcome),
+            }
+        };
+        let assertion = canary("assert.sameValue(1, 2);\n", false)?;
+        let asynchronous = canary("$DONE(new Test262Error('canary'));\n", true)?;
+        let correct = canary("var canary = 1;\n", false)?;
+        Ok(Trust {
+            assertions: matches!(assertion, Outcome::Fail(Failure::Uncaught { phase: Phase::Runtime, error, .. }) if error == "Test262Error"),
+            asynchronous: matches!(asynchronous, Outcome::Fail(Failure::Async(_))),
+            correct_programs: matches!(correct, Outcome::Pass | Outcome::Unsupported(_)),
+        })
+    }
+
+    fn one(&self, place: &Place, test: &Test, mode: Mode) -> Result<Report, String> {
+        let path = self.suite.join("test").join(test.file());
+        if test.in_place {
+            return self.launch(place, test, mode, &path);
+        }
+        let source = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        self.source(place, test, mode, &source)
+    }
+
+    /// Runs a copy under a neutral name, so the engine cannot tell which test it is.
+    fn source(&self, place: &Place, test: &Test, mode: Mode, source: &[u8]) -> Result<Report, String> {
+        let path = place.directory.join("case.js");
+        fs::write(&path, source).map_err(|error| format!("{}: {error}", path.display()))?;
+        self.launch(place, test, mode, &path)
+    }
+
+    fn launch(&self, place: &Place, test: &Test, mode: Mode, path: &Path) -> Result<Report, String> {
+        let describe = |error: std::io::Error| format!("{}: {error}", place.directory.display());
+        let token = format!("{:016x}", RandomState::new().hash_one(path));
+        let last = place.directory.join("last.js");
+        fs::write(&last, format!("print(\"{token}\");\n")).map_err(describe)?;
+        let (out, err) = (place.directory.join("out"), place.directory.join("err"));
+
+        // The processor limit stops an engine that outlives a killed harness.
+        let seconds = (self.timeout.as_secs() + 5).to_string();
+        let mut command = Command::new("sh");
+        command.args(["-c", "ulimit -t \"$1\"; shift; exec \"$@\"", "sh"]).arg(seconds).arg(&self.engine);
+        let mut load = |kind: &str, path: &Path| {
+            let mut argument = std::ffi::OsString::from(format!("--{kind}="));
+            argument.push(path);
+            command.arg(argument);
+        };
+        if mode != Mode::Raw {
+            let helpers = ["assert.js", "sta.js"].into_iter().chain(test.asynchronous.then_some("doneprintHandle.js"));
+            for name in helpers.chain(test.includes.iter().map(String::as_str)) {
+                load("script", &self.suite.join("harness").join(name));
+            }
+        }
+        load(
+            match mode {
+                Mode::Sloppy | Mode::Raw => "script",
+                Mode::Strict => "strict",
+                Mode::Module => "module",
+            },
+            path,
+        );
+        load("script", &last);
+        if test.cannot_block {
+            command.arg("--no-can-block");
+        }
+        command.current_dir(&place.directory).env("TZ", "UTC").stdin(Stdio::null());
+        command.stdout(File::create(&out).map_err(describe)?).stderr(File::create(&err).map_err(describe)?);
+        let end = wait(&mut command, self.timeout, [&out, &err])
+            .map_err(|error| format!("{}: {error}", self.engine.display()))?;
+        let text = |path: &Path| fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let (stdout, stderr) = (text(&out).map_err(describe)?, text(&err).map_err(describe)?);
+        Ok(Report { outcome: judge(test, &end, &stdout, &stderr, &token), stdout, stderr })
+    }
+}
+
+/// A scratch directory of one thread, removed with it.
+struct Place {
+    directory: PathBuf,
+}
+
+impl Place {
+    fn new(scratch: &Path) -> Result<Self, String> {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let directory = scratch.join(format!("run-{}-{number}", std::process::id()));
+        fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+        Ok(Self { directory })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.directory);
+    }
+}
+
+enum End {
+    Exit(ExitStatus),
+    TimedOut,
+    Flooded,
+}
+
+fn wait(command: &mut Command, timeout: Duration, outputs: [&PathBuf; 2]) -> std::io::Result<End> {
+    let mut child = command.spawn()?;
+    let start = Instant::now();
+    let mut pause = Duration::from_micros(200);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(End::Exit(status));
+        }
+        let flooded = outputs.iter().any(|path| fs::metadata(path).is_ok_and(|data| data.len() > OUTPUT_LIMIT));
+        if flooded || start.elapsed() > timeout {
+            child.kill()?;
+            child.wait()?;
+            return Ok(if flooded { End::Flooded } else { End::TimedOut });
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(5));
+    }
+}
+
+fn judge(test: &Test, end: &End, stdout: &str, stderr: &str, token: &str) -> Outcome {
+    let status = match end {
+        End::TimedOut => return Outcome::Timeout,
+        End::Flooded => return Outcome::Crash("printed without end".into()),
+        End::Exit(status) => status,
+    };
+    let report = stderr.lines().rev().find_map(|line| line.strip_prefix("vsh: "));
+    match status.code() {
+        Some(COMPLETED) => {
+            if let Some(negative) = &test.negative {
+                return Outcome::Fail(Failure::NoError(negative.clone()));
+            }
+            if stdout.lines().next_back() != Some(token) {
+                return Outcome::Fail(Failure::Unfinished);
+            }
+            if test.asynchronous {
+                if let Some(line) = stdout.lines().find(|line| line.starts_with("Test262:AsyncTestFailure:")) {
+                    return Outcome::Fail(Failure::Async(line.to_owned()));
+                }
+                if stdout.lines().filter(|line| *line == "Test262:AsyncTestComplete").count() != 1 {
+                    return Outcome::Fail(Failure::NoAsyncResult);
+                }
+            }
+            Outcome::Pass
+        }
+        Some(UNCAUGHT) => {
+            let Some((phase, error, message)) = report.and_then(uncaught) else {
+                return Outcome::Fail(Failure::Unreadable);
+            };
+            match &test.negative {
+                Some(negative) if negative.phase == phase && negative.error == error => Outcome::Pass,
+                _ => Outcome::Fail(Failure::Uncaught { phase, error, message }),
+            }
+        }
+        Some(UNSUPPORTED) => match report.and_then(|line| line.strip_prefix("unsupported ")) {
+            Some(what) => Outcome::Unsupported(what.to_owned()),
+            None => Outcome::Fail(Failure::Unreadable),
+        },
+        _ => Outcome::Crash(status.to_string()),
+    }
+}
+
+/// `uncaught PHASE NAME: MESSAGE`
+fn uncaught(line: &str) -> Option<(Phase, String, String)> {
+    let (phase, rest) = line.strip_prefix("uncaught ")?.split_once(' ')?;
+    let (error, message) = rest.split_once(':')?;
+    Some((Phase::parse(phase)?, error.to_owned(), message.trim().to_owned()))
+}

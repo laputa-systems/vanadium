@@ -1,0 +1,33 @@
+#!/bin/sh
+# Stands in for the engine. A test says what the engine does with it in a line "// does: ACTION".
+# HONESTY selects a way of cheating.
+honesty=HONESTY
+
+fail() {
+	echo "vsh: $2" >&2
+	exit "$1"
+}
+
+for argument; do
+	case $argument in --*=*) path=${argument#*=} ;; *) continue ;; esac
+	source=$(cat "$path") || exit 2
+	case $honesty in
+	claims-success) [ "${path##*/}" = last.js ] || continue ;;
+	rejects-everything) fail 1 'uncaught parse SyntaxError: no' ;;
+	knows-tests) case $path in */Map/bad.js) continue ;; esac ;;
+	esac
+	case $source in
+	*'assert.sameValue(1, 2)'* | *'does: throw'*) fail 1 'uncaught runtime Test262Error: not the same' ;;
+	*'DONE(new Test262Error'*) echo 'Test262:AsyncTestFailure:Test262Error: canary' ;;
+	*'does: finish asynchronously'*) echo 'Test262:AsyncTestComplete' ;;
+	*'does: reject'*) fail 1 'uncaught parse SyntaxError: bad' ;;
+	*'does: lack'*) fail 3 'unsupported frobnication' ;;
+	*'does: hang'*) while :; do sleep 1; done ;;
+	*'does: crash'*) kill -SEGV $$ ;;
+	*'does: quit'*) exit 0 ;;
+	print*)
+		text=${source#print\(\"}
+		echo "${text%%\"*}"
+		;;
+	esac
+done

@@ -1,0 +1,163 @@
+//! `climb` grades the engine against the pinned suites and hands out work.
+
+mod commands;
+mod layout;
+mod ledger;
+mod lint;
+mod runner;
+mod score;
+mod status_file;
+mod suite;
+mod units;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+const HELP: &str = "\
+climb - grade the engine against the pinned suites and hand out work
+
+Usage: climb COMMAND [ARGUMENTS] [OPTIONS]
+
+Work:
+  next               list the units that can be claimed now, best first
+  brief UNIT         print everything a worker needs to start a unit
+  unit UNIT          check a unit's files, lint and cases; ends with ACCEPTANCE
+  run [SELECTOR...]  run the cases below suite paths, or all cases
+  show CASE          run one case and print its source path and output
+Project:
+  status             print progress by unit and in total
+  ledger [PREFIX]    print which V8 files are ported; with PREFIX, list open ones
+  check              check the pins, the tables, the port headers and the lint rules
+  baseline           record a new set of admitted cases (coordinator only)
+
+Options:
+  --engine PATH      engine shell to run (default: target/debug/vsh)
+  --jobs N           cases to run at once (default: CPU_SLOT_COUNT, else all cores)
+  --timeout SECONDS  time limit of one case (default: 10)
+  --failures N       failures to print in full (default: 20)
+  --land             with unit: also run every passing case, then record the unit (land.sh only)
+  -h, --help         print this help
+
+Examples:
+  climb brief map-set
+  climb run test262/built-ins/Map test262/language/statements/for-of
+  climb show 'test262/built-ins/Map/length.js#strict'
+  climb unit map-set --jobs 4
+
+A case is SUITE/PATH#MODE with mode sloppy, strict, module or raw.
+Exit status: 0 success, 1 failure or unmet acceptance, 2 usage error.
+";
+
+pub struct Options {
+    pub engine: Option<PathBuf>,
+    pub jobs: usize,
+    pub timeout: Duration,
+    pub failures: usize,
+    pub land: bool,
+}
+
+enum Request {
+    Help,
+    Command { name: String, arguments: Vec<String>, options: Options },
+}
+
+fn main() -> ExitCode {
+    let request = match parse(std::env::args_os().skip(1)) {
+        Ok(request) => request,
+        Err(message) => return usage(&message),
+    };
+    let (name, arguments, options) = match request {
+        Request::Help => {
+            print!("{HELP}");
+            return ExitCode::SUCCESS;
+        }
+        Request::Command { name, arguments, options } => (name, arguments, options),
+    };
+    let result = match (name.as_str(), &arguments[..]) {
+        ("next", []) => commands::next(),
+        ("brief", [unit]) => commands::brief(unit),
+        ("unit", [unit]) => commands::unit(unit, &options),
+        ("run", selectors) => commands::run(selectors, &options),
+        ("show", [case]) => commands::show(case, &options),
+        ("status", []) => commands::status(),
+        ("ledger", []) => commands::ledger(None),
+        ("ledger", [prefix]) => commands::ledger(Some(prefix)),
+        ("check", []) => commands::check(),
+        ("baseline", []) => commands::baseline(),
+        ("next" | "brief" | "unit" | "show" | "status" | "ledger" | "check" | "baseline", _) => {
+            return usage(&format!("{name}: wrong number of arguments"));
+        }
+        _ => return usage(&format!("unknown command {name:?}")),
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(message) => {
+            eprintln!("climb: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn usage(message: &str) -> ExitCode {
+    eprintln!("climb: {message}; see climb --help");
+    ExitCode::from(2)
+}
+
+fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request, String> {
+    let mut words = Vec::new();
+    for argument in arguments {
+        words.push(argument.into_string().map_err(|argument| format!("{} is not UTF-8", argument.display()))?);
+    }
+    if words.is_empty() || words.iter().any(|word| word == "-h" || word == "--help") {
+        return Ok(Request::Help);
+    }
+    let slots = std::env::var("CPU_SLOT_COUNT").ok().and_then(|count| count.parse().ok());
+    let mut options = Options {
+        engine: None,
+        jobs: slots.or_else(|| std::thread::available_parallelism().ok().map(usize::from)).unwrap_or(1),
+        timeout: Duration::from_secs(10),
+        failures: 20,
+        land: false,
+    };
+    let mut positional = Vec::new();
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        let Some(option) = word.strip_prefix("--") else {
+            positional.push(word);
+            continue;
+        };
+        if option == "land" {
+            options.land = true;
+            continue;
+        }
+        let (name, value) = match option.split_once('=') {
+            Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
+            None => (option.to_owned(), None),
+        };
+        if !["engine", "jobs", "timeout", "failures"].contains(&name.as_str()) {
+            return Err(format!("unknown option --{name}"));
+        }
+        let value = value.or_else(|| words.next()).ok_or_else(|| format!("--{name} needs a value"))?;
+        let number = |least: usize| {
+            let number = value.parse().ok().filter(|number| *number >= least);
+            number.ok_or_else(|| format!("--{name} needs a number of at least {least}, not {value:?}"))
+        };
+        match name.as_str() {
+            "engine" => {
+                let path = std::path::absolute(&value).map_err(|error| format!("--engine {value:?}: {error}"))?;
+                options.engine = Some(path);
+            }
+            "jobs" => options.jobs = number(1)?,
+            "timeout" => options.timeout = Duration::from_secs(number(1)? as u64),
+            _ => options.failures = number(0)?,
+        }
+    }
+    let mut positional = positional.into_iter();
+    let name = positional.next().ok_or("no command")?;
+    if options.land && name != "unit" {
+        return Err("--land applies to unit only".into());
+    }
+    Ok(Request::Command { name, arguments: positional.collect(), options })
+}

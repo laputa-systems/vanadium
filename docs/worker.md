@@ -1,0 +1,30 @@
+# Worker protocol
+
+You finish one unit. A unit is a set of files you may write and a set of test cases that must pass.
+
+1. **Read** `make brief U=UNIT`. It lists your files, the V8 files to port and your cases.
+2. **Look** at one failing case: `make show C='CASE'`. It prints where the test is and what the engine said.
+3. **Port** the V8 code that the case needs. Keep V8's order of steps, because scripts can observe it.
+4. **Run** the cases near your change: `make run T=test262/built-ins/Map`. Repeat from 2.
+5. **Check** with `make unit U=UNIT`. You are done when it ends with `ACCEPTANCE: met`. Commit and stop.
+
+## Rules
+
+- Write only the files in your brief. The check rejects every other change, also to tests, tables and tools.
+- Start each file that ports V8 code with a line for each source file:
+  - `//! Port of V8 src/builtins/map.cc`
+  - `//! Partial port of V8 src/builtins/map.cc: what is missing`
+- If your code needs something the engine lacks, report it as unsupported with its name. Never return a wrong value, and never panic.
+- Never make code depend on which test runs.
+- Do not write a private copy of something the engine has. Search for it first.
+- Engine crates cannot use files, the network, processes, threads, the clock or the environment.
+
+## When to stop early
+
+Stop and report after two attempts that made no new case pass, or when a case needs a file you may not write. Commit what works, then say:
+
+- the case, and the last lines of `make show`
+- what you tried
+- the file or function you think must change
+
+A clear report is a good result. A workaround is not.

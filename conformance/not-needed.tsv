@@ -1,0 +1,26 @@
+# V8 path	why the engine does not need it
+src/baseline	no compiler until measured sites need one
+src/compiler	no compiler until measured sites need one
+src/compiler-dispatcher	no compiler until measured sites need one
+src/deoptimizer	no compiler until measured sites need one
+src/maglev	no compiler until measured sites need one
+src/codegen	no compiler until measured sites need one
+src/torque	Rust replaces the builtin language and its assembler
+src/api	the engine has no C++ embedder
+src/d8	the shell is crates/vsh
+src/dumpling	V8 development tool
+src/fuzzilli	V8 development tool
+src/libsampler	V8 development tool
+src/tracing	V8 development tool
+src/profiler	V8 development tool
+src/inspector	inspector support has its own milestone
+src/debug	inspector support has its own milestone
+src/wasm	Wasm has its own milestone
+src/trap-handler	Wasm has its own milestone
+src/snapshot	no snapshot and no code cache
+src/sandbox	no pointer compression, so no pointer cage
+src/base	the Rust standard library or the embedder provides it
+src/libplatform	the Rust standard library or the embedder provides it
+src/tasks	the Rust standard library or the embedder provides it
+src/utils	the Rust standard library or the embedder provides it
+src/zone	the Rust standard library or the embedder provides it

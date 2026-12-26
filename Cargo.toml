@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["crates/vsh", "tools/climb"]
+exclude = [".work"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "deny"

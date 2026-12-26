@@ -1,0 +1,352 @@
+//! One function per command. Each returns whether the command's condition holds.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::Options;
+use crate::layout::{self, Layout, covers, git, read, verify_sources};
+use crate::ledger::{Ledger, State};
+use crate::lint;
+use crate::runner::{Outcome, Runner};
+use crate::score::Score;
+use crate::suite::{CaseId, Mode, Suite, Test};
+use crate::units::{Tier, Unit, Units};
+
+type Done = Result<bool, String>;
+type Results = Vec<(CaseId, Outcome)>;
+
+/// A unit's branch is its claim.
+const CLAIMS: &str = "refs/heads/hill/";
+
+/// Without `--land`, a unit check runs one in so many of the other passing cases.
+const SAMPLE_STEP: usize = 50;
+
+struct Project {
+    layout: Layout,
+    suite: Suite,
+    units: Units,
+    score: Score,
+}
+
+impl Project {
+    fn load() -> Result<Self, String> {
+        let layout = Layout::discover()?;
+        Ok(Self { suite: Suite::load(&layout)?, units: Units::load(&layout)?, score: Score::load(&layout)?, layout })
+    }
+
+    fn claimed(&self) -> Result<BTreeSet<String>, String> {
+        let refs = git(&self.layout.root, &["for-each-ref", "--format=%(refname)", CLAIMS])?;
+        Ok(refs.lines().filter_map(|name| name.strip_prefix(CLAIMS)).map(str::to_owned).collect())
+    }
+
+    fn cases<'a>(&'a self, tests: impl IntoIterator<Item = &'a Test>) -> Vec<(&'a Test, Mode)> {
+        tests.into_iter().flat_map(|test| test.modes.iter().map(move |mode| (test, *mode))).collect()
+    }
+
+    /// Cases of a unit that must pass now: not yet passing and not waiting for another unit.
+    fn owed(&self, name: &str) -> usize {
+        let closing = self.units.closing(&self.suite, name);
+        let due = self.cases(closing.into_iter().filter(|test| !self.units.waits(&test.path)));
+        due.iter().filter(|(test, mode)| !self.score.passing.contains(&CaseId::new(test, *mode))).count()
+    }
+
+    fn runner(&self, options: &Options) -> Runner {
+        Runner {
+            engine: options.engine.clone().unwrap_or_else(|| self.layout.engine()),
+            suite: self.layout.source("test262"),
+            scratch: self.layout.scratch(),
+            timeout: options.timeout,
+            jobs: options.jobs,
+        }
+    }
+
+    /// Passing cases that no longer pass. Timeouts are run again alone, because a busy host causes them too.
+    fn regressions(&self, runner: &Runner, results: &mut Results) -> Result<Vec<(CaseId, Outcome)>, String> {
+        let slow: BTreeSet<CaseId> = self
+            .score
+            .regressions(results)
+            .into_iter()
+            .filter(|(_, outcome)| *outcome == Outcome::Timeout)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for (test, mode) in self.suite.cases().filter(|(test, mode)| slow.contains(&CaseId::new(test, *mode))) {
+            let outcome = runner.report(test, mode)?.outcome;
+            let id = CaseId::new(test, mode);
+            results.iter_mut().filter(|(other, _)| *other == id).for_each(|result| result.1 = outcome.clone());
+        }
+        Ok(self.score.regressions(results).into_iter().cloned().collect())
+    }
+}
+
+pub fn next() -> Done {
+    let project = Project::load()?;
+    let claimed = project.claimed()?;
+    let units = &project.units;
+    let mut ready = Vec::new();
+    for (name, unit) in &units.all {
+        let owed = project.owed(name);
+        let landed = units.landed.contains(name);
+        let open = unit.needs.iter().all(|need| units.landed.contains(need));
+        let free = !claimed.contains(name) && claimed.iter().all(|other| units.conflict(name, other).is_none());
+        if free && if landed { owed > 0 } else { open } {
+            let unblocks = units.all.keys().filter(|other| *other != name && units.closure(other).contains(name.as_str()));
+            ready.push((landed, unblocks.count(), owed, name, unit.tier));
+        }
+    }
+    ready.sort_by(|a, b| (b.0, b.1, b.2, a.3).cmp(&(a.0, a.1, a.2, b.3)));
+    println!("unit\ttier\tunblocks\topen cases");
+    for (landed, unblocks, owed, name, tier) in ready {
+        println!("{name}\t{}\t{unblocks}\t{owed}{}", tier.name(), if landed { "\tlanded, but owes these" } else { "" });
+    }
+    Ok(true)
+}
+
+pub fn brief(name: &str) -> Done {
+    let project = Project::load()?;
+    let unit = project.units.get(name)?;
+    let claimed = project.claimed()?.contains(name);
+    let state = if project.units.landed.contains(name) { "landed" } else if claimed { "claimed" } else { "open" };
+    println!("Unit {name} ({}, {state})", unit.tier.name());
+    let missing: Vec<&str> = unit.needs.iter().filter(|need| !project.units.landed.contains(*need)).map(String::as_str).collect();
+    if !missing.is_empty() {
+        println!("\nBlocked until these land: {}", missing.join(", "));
+    }
+    println!("\nWrite only these paths:");
+    unit.owns.iter().for_each(|path| println!("  {path}"));
+    println!("\nPort these V8 files, below {}:", project.layout.source("v8").display());
+    let ledger = Ledger::load(&project.layout)?;
+    for (path, state) in ledger.files.iter().filter(|(path, _)| unit.upstream.iter().any(|selector| covers(selector, path))) {
+        let lines = read(&project.layout.source("v8").join(path))?.lines().count();
+        println!("  {path}\t{lines} lines\t{}", describe(state));
+    }
+    let closing = project.units.closing(&project.suite, name);
+    let (waiting, due): (Vec<&Test>, Vec<&Test>) = closing.into_iter().partition(|test| project.units.waits(&test.path));
+    println!("\nCases: {} must pass, {} wait for other units", project.cases(due).len(), project.cases(waiting).len());
+    unit.cases.iter().for_each(|selector| println!("  {selector}"));
+    println!("  sources: test262/PATH is {}/PATH", project.layout.source("test262").join("test").display());
+    println!("\nLoop:  make run T=SELECTOR   run some cases\n       make show C=CASE       see one case in full\n       make unit U={name}   the acceptance check\nRules: docs/worker.md");
+    Ok(true)
+}
+
+pub fn run(selectors: &[String], options: &Options) -> Done {
+    let project = Project::load()?;
+    let runner = project.runner(options);
+    let selected = |id: &CaseId| selectors.is_empty() || selectors.iter().any(|s| *s == id.0 || covers(s, id.path()));
+    let cases: Vec<_> = project.suite.cases().filter(|(test, mode)| selected(&CaseId::new(test, *mode))).collect();
+    if cases.is_empty() {
+        return Err(format!("no admitted case matches {}", selectors.join(" ")));
+    }
+    let mut results = runner.run(&cases)?;
+    let regressions = project.regressions(&runner, &mut results)?;
+    print_results(&results, options.failures);
+    print_problems("Regressions", &regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect::<Vec<_>>());
+    Ok(regressions.is_empty())
+}
+
+pub fn show(case: &str, options: &Options) -> Done {
+    let project = Project::load()?;
+    let runner = project.runner(options);
+    let found = project.suite.cases().find(|(test, mode)| CaseId::new(test, *mode).0 == case);
+    let (test, mode) = found.ok_or_else(|| format!("no admitted case {case:?}; a case is PATH#MODE"))?;
+    let report = runner.report(test, mode)?;
+    println!("{case}\nsource: {}", runner.suite.join("test").join(test.file()).display());
+    if !test.includes.is_empty() {
+        println!("harness files: {}", test.includes.join(", "));
+    }
+    if let Some(negative) = &test.negative {
+        println!("expects: {} {}", negative.phase.name(), negative.error);
+    }
+    println!("--- stdout\n{}--- stderr\n{}---\n{}", report.stdout, report.stderr, report.outcome.describe());
+    Ok(report.outcome == Outcome::Pass)
+}
+
+pub fn unit(name: &str, options: &Options) -> Done {
+    let mut project = Project::load()?;
+    verify_sources(&project.layout)?;
+    let unit = project.units.get(name)?;
+    let mut problems = strays(&project.layout, unit)?;
+    problems.extend(lint::problems(&project.layout)?);
+    problems.extend(Ledger::load(&project.layout)?.problems);
+
+    let absent = unit.owns.iter().filter(|path| !project.layout.root.join(path).exists());
+    problems.extend(absent.map(|path| format!("{path} does not exist")));
+    let missing = unit.needs.iter().filter(|need| !project.units.landed.contains(*need));
+    problems.extend(missing.map(|need| format!("{need} must land first")));
+    let runner = project.runner(options);
+    let closing = project.cases(project.units.closing(&project.suite, name));
+    let due: BTreeSet<CaseId> = closing
+        .iter()
+        .filter(|(test, _)| !project.units.waits(&test.path))
+        .map(|(test, mode)| CaseId::new(test, *mode))
+        .collect();
+    let closing: BTreeSet<CaseId> = closing.iter().map(|(test, mode)| CaseId::new(test, *mode)).collect();
+    let step = if options.land { 1 } else { SAMPLE_STEP };
+    let others: BTreeSet<&CaseId> = project.score.passing.iter().step_by(step).collect();
+    let wanted = |id: &CaseId| closing.contains(id) || others.contains(id);
+    let cases: Vec<_> = project.suite.cases().filter(|(test, mode)| wanted(&CaseId::new(test, *mode))).collect();
+    let mut results = runner.run(&cases)?;
+    let regressions = project.regressions(&runner, &mut results)?;
+    print_results(&results, options.failures);
+    let open = results.iter().filter(|(id, outcome)| *outcome != Outcome::Pass && due.contains(id)).count();
+    let regressions: Vec<String> = regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect();
+    print_problems("Regressions", &regressions);
+    print_problems("Problems", &problems);
+
+    let met = open == 0 && regressions.is_empty() && problems.is_empty();
+    if met && options.land {
+        let gained = project.score.accept(&project.layout, &results)?;
+        project.units.landed.insert(name.to_owned());
+        let landed: String = project.units.landed.iter().map(|name| format!("{name}\n")).collect();
+        layout::write(&project.layout.table("landed.tsv"), &landed)?;
+        println!("\nrecorded {gained} new passing cases");
+    }
+    if due.is_empty() {
+        println!("\nNo case specifies this unit alone. Its crate tests and the review decide.");
+    }
+    println!(
+        "\nACCEPTANCE: {} ({open} open cases, {} regressions, {} problems)",
+        if met { "met" } else { "not met" },
+        regressions.len(),
+        problems.len()
+    );
+    Ok(met)
+}
+
+/// Changes since the unit's branch left `main` that lie outside its files.
+fn strays(layout: &Layout, unit: &Unit) -> Result<Vec<String>, String> {
+    let base = git(&layout.root, &["merge-base", "main", "HEAD"])?;
+    let changed = git(&layout.root, &["diff", "--name-only", "--no-renames", &base])?;
+    let added = git(&layout.root, &["ls-files", "--others", "--exclude-standard"])?;
+    let strays = changed.lines().chain(added.lines()).filter(|path| {
+        !covers("crates", path) || !unit.owns.iter().any(|owned| covers(owned, path))
+    });
+    Ok(strays.map(|path| format!("{path} is not this unit's file; undo the change")).collect())
+}
+
+pub fn status() -> Done {
+    let project = Project::load()?;
+    let claimed = project.claimed()?;
+    println!("unit\ttier\tstate\topen cases");
+    let mut tiers: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (name, unit) in &project.units.all {
+        let landed = project.units.landed.contains(name);
+        let state = if claimed.contains(name) { "claimed" } else if landed { "landed" } else { "open" };
+        println!("{name}\t{}\t{state}\t{}", unit.tier.name(), project.owed(name));
+        let tier = tiers.entry(unit.tier.name()).or_default();
+        tier.0 += usize::from(landed);
+        tier.1 += 1;
+    }
+    let admitted = project.suite.ids();
+    println!();
+    for tier in [Tier::Expert, Tier::Worker] {
+        let (landed, all) = tiers.get(tier.name()).copied().unwrap_or_default();
+        println!("{} units landed: {landed}/{all}", tier.name());
+    }
+    println!("cases passing: {}/{}", project.score.passing.intersection(&admitted).count(), admitted.len());
+    Ok(true)
+}
+
+pub fn ledger(prefix: Option<&str>) -> Done {
+    let layout = Layout::discover()?;
+    let ledger = Ledger::load(&layout)?;
+    if let Some(prefix) = prefix {
+        for (path, state) in ledger.files.iter().filter(|(path, state)| path.starts_with(prefix) && **state != State::Ported) {
+            println!("{path}\t{}", describe(state));
+        }
+        return Ok(true);
+    }
+    let mut totals: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    for (path, state) in &ledger.files {
+        let lines = std::fs::read(layout.source("v8").join(path)).map_err(|error| format!("{path}: {error}"))?;
+        let total = totals.entry(kind(state)).or_default();
+        total.0 += 1;
+        total.1 += lines.iter().filter(|byte| **byte == b'\n').count();
+    }
+    println!("state\tfiles\tlines");
+    totals.iter().for_each(|(kind, (files, lines))| println!("{kind}\t{files}\t{lines}"));
+    print_problems("Problems", &ledger.problems);
+    Ok(ledger.problems.is_empty())
+}
+
+fn kind(state: &State) -> &'static str {
+    match state {
+        State::Ported => "ported",
+        State::Partial(_) => "partial",
+        State::NotNeeded(_) => "not needed",
+        State::Open => "open",
+    }
+}
+
+fn describe(state: &State) -> String {
+    match state {
+        State::Partial(detail) | State::NotNeeded(detail) => format!("{}: {detail}", kind(state)),
+        State::Ported | State::Open => kind(state).to_owned(),
+    }
+}
+
+pub fn check() -> Done {
+    let project = Project::load()?;
+    verify_sources(&project.layout)?;
+    let mut problems = project.units.problems(&project.suite);
+    let ledger = Ledger::load(&project.layout)?;
+    for (name, unit) in &project.units.all {
+        let unknown = unit.upstream.iter().filter(|selector| !ledger.files.keys().any(|path| covers(selector, path)));
+        problems.extend(unknown.map(|selector| format!("{name}: V8 has no {selector}")));
+    }
+    problems.extend(ledger.problems);
+    problems.extend(lint::problems(&project.layout)?);
+    let admitted = project.suite.ids();
+    problems.extend(project.score.passing.difference(&admitted).map(|id| format!("{id} is recorded as passing but not admitted")));
+    let shown = 40;
+    print_problems("Problems", &problems[..problems.len().min(shown)]);
+    if problems.len() > shown {
+        println!("  and {} more", problems.len() - shown);
+    }
+    if problems.is_empty() {
+        println!("check: ok ({} units, {} admitted cases)", project.units.all.len(), admitted.len());
+    }
+    Ok(problems.is_empty())
+}
+
+pub fn baseline() -> Done {
+    let layout = Layout::discover()?;
+    verify_sources(&layout)?;
+    let suite = Suite::build(&layout)?;
+    layout::write(&layout.table("suite.tsv"), &suite.summary)?;
+    print!("{}", suite.summary);
+    Ok(true)
+}
+
+fn print_results(results: &Results, failures: usize) {
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut unsupported: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, outcome) in results {
+        let kind = match outcome {
+            Outcome::Pass => "pass",
+            Outcome::Unproven => "unproven",
+            Outcome::Fail(_) => "fail",
+            Outcome::Unsupported(what) => {
+                *unsupported.entry(what).or_default() += 1;
+                "unsupported"
+            }
+            Outcome::Crash(_) => "crash",
+            Outcome::Timeout => "timeout",
+        };
+        *kinds.entry(kind).or_default() += 1;
+    }
+    let shown = |outcome: &Outcome| !matches!(outcome, Outcome::Pass | Outcome::Unsupported(_));
+    for (id, outcome) in results.iter().filter(|(_, outcome)| shown(outcome)).take(failures) {
+        println!("{id}: {}", outcome.describe());
+    }
+    let mut unsupported: Vec<_> = unsupported.into_iter().collect();
+    unsupported.sort_by_key(|(what, count)| (std::cmp::Reverse(*count), *what));
+    unsupported.iter().take(failures).for_each(|(what, count)| println!("unsupported {what}: {count} cases"));
+    let counts: Vec<String> = kinds.iter().map(|(kind, count)| format!("{count} {kind}")).collect();
+    println!("{} cases: {}", results.len(), counts.join(", "));
+}
+
+fn print_problems(title: &str, problems: &[String]) {
+    if !problems.is_empty() {
+        println!("\n{title}:");
+        problems.iter().for_each(|problem| println!("  {problem}"));
+    }
+}

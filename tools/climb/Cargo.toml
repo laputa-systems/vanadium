@@ -1,0 +1,10 @@
+[package]
+name = "climb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Grades the engine against the pinned suites and hands out work"
+
+[lints]
+workspace = true

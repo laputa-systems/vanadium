@@ -1,0 +1,20 @@
+# Vanadium
+
+A native web engine in Rust for a small personal browser. It starts with JavaScript: an interpreter that behaves like V8, graded by test262. There is no engine yet, only the harness that will grade it.
+
+- [Roadmap](docs/roadmap.md): the plan and its status
+- [Worker protocol](docs/worker.md): how to finish one unit of work
+- [Coordinating](docs/coordinating.md): how to hand out, land and review units
+- [Shell interface](docs/shell.md): what the harness expects of the engine's program
+
+## Start
+
+    make sources    # fetch the pinned V8 and test262 trees, about 400 MB
+    make check      # build, lint, test the harness and check the tables
+    make next       # units that can be claimed
+
+Needs Git, Rustup and ShellCheck. The harness has no Rust dependencies.
+
+## License
+
+BSD 3-Clause; see [LICENSE](LICENSE). Ported files keep V8's notice, which is the same license.

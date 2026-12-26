@@ -1,0 +1,270 @@
+//! The harness must accept honest work and reject every known way to fake it. Each test builds a
+//! small project with its own pinned suite and an engine that is a shell script.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const CLIMB: &str = env!("CARGO_BIN_EXE_climb");
+const ENGINE: &str = include_str!("engine.sh");
+const HILL: &str = include_str!("../../../scripts/hill.sh");
+
+const TESTS: [(&str, &str); 9] = [
+    ("built-ins/Map/good.js", "/*---\nflags: [noStrict]\n---*/\n"),
+    ("built-ins/Map/bad.js", "/*---\nflags: [noStrict]\n---*/\n// does: throw\n"),
+    ("built-ins/Set/hang.js", "/*---\nflags: [noStrict]\n---*/\n// does: hang\n"),
+    ("built-ins/Set/crash.js", "/*---\nflags: [noStrict]\n---*/\n// does: crash\n"),
+    ("built-ins/Set/quit.js", "/*---\nflags: [noStrict]\n---*/\n// does: quit\n"),
+    ("built-ins/Set/lack.js", "/*---\nflags: [noStrict]\n---*/\n// does: lack\n"),
+    ("async/done.js", "/*---\nflags: [noStrict, async]\n---*/\n// does: finish asynchronously\n"),
+    ("async/silent.js", "/*---\nflags: [noStrict, async]\n---*/\n"),
+    ("syntax/early.js", "/*---\nnegative:\n  phase: parse\n  type: SyntaxError\n---*/\n// does: reject\n"),
+];
+
+struct Project {
+    root: PathBuf,
+}
+
+impl Project {
+    fn new(honesty: &str) -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("project-{}-{number}", std::process::id()));
+        let project = Self { root };
+        for (path, text) in TESTS {
+            project.write(&format!(".work/src/test262/test/{path}"), text);
+        }
+        for helper in ["assert.js", "sta.js", "doneprintHandle.js"] {
+            project.write(&format!(".work/src/test262/harness/{helper}"), "// helper\n");
+        }
+        project.write(".work/src/v8/src/map.cc", "map\n");
+        project.write(".work/src/v8/test/test262/test262.status", "[\n[ALWAYS, {\n}],\n]\n");
+        let pins = ["test262", "v8"].map(|name| {
+            let tree = format!(".work/src/{name}");
+            project.git(&tree, &["init", "-q"]);
+            project.git(&tree, &["add", "-A"]);
+            project.git(&tree, &["commit", "-q", "-m", "pin"]);
+            format!("{name}\turl\t{}\t\n", project.git(&tree, &["rev-parse", "HEAD"]).trim())
+        });
+        project.write("sources.tsv", &pins.concat());
+        project.write(".gitignore", ".work/\ntarget/\n");
+        project.write("Makefile", "build test:\n");
+        project.write("crates/base/lib.rs", "");
+        for table in ["exclude-features", "exclude-paths", "not-needed", "waiting", "landed"] {
+            project.write(&format!("conformance/{table}.tsv"), "");
+        }
+        project.write(
+            "conformance/units.tsv",
+            "map\tworker\t-\tcrates/map\ttest262/built-ins/Map/good.js\tsrc/map.cc\n\
+             rest\tworker\tmap\tcrates/rest\ttest262\t-\n",
+        );
+        project.engine(honesty);
+        fs::copy(CLIMB, project.root.join("target/debug/climb")).unwrap();
+        project.git(".", &["init", "-q", "-b", "main"]);
+        project.climb(&["baseline"]).succeeds();
+        project.commit(".");
+        project
+    }
+
+    fn engine(&self, honesty: &str) {
+        self.write("target/debug/vsh", &ENGINE.replace("HONESTY", honesty));
+        assert!(Command::new("chmod").arg("+x").arg(self.root.join("target/debug/vsh")).status().unwrap().success());
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let path = self.root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn command(&self, directory: &str, program: &str, arguments: &[&str]) -> Run {
+        let mut command = Command::new(program);
+        for variable in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            command.env_remove(variable);
+        }
+        command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+        for role in ["AUTHOR", "COMMITTER"] {
+            command.env(format!("GIT_{role}_NAME"), "test").env(format!("GIT_{role}_EMAIL"), "test@example.com");
+        }
+        let output = command.current_dir(self.root.join(directory)).args(arguments).output().unwrap();
+        let text = [output.stdout, output.stderr].map(|bytes| String::from_utf8(bytes).unwrap()).concat();
+        Run { code: output.status.code(), text }
+    }
+
+    fn git(&self, directory: &str, arguments: &[&str]) -> String {
+        self.command(directory, "git", arguments).succeeds()
+    }
+
+    fn commit(&self, directory: &str) {
+        self.git(directory, &["add", "-A"]);
+        self.git(directory, &["commit", "-q", "-m", "change"]);
+    }
+
+    fn climb_in(&self, directory: &str, arguments: &[&str]) -> Run {
+        let engine = self.root.join("target/debug/vsh");
+        let mut all = arguments.to_vec();
+        all.extend(["--timeout", "15", "--jobs", "4", "--engine", engine.to_str().unwrap()]);
+        self.command(directory, CLIMB, &all)
+    }
+
+    fn climb(&self, arguments: &[&str]) -> Run {
+        self.climb_in(".", arguments)
+    }
+
+    fn hill(&self, arguments: &[&str]) -> Run {
+        let mut all = vec!["-c", HILL, "hill.sh"];
+        all.extend(arguments);
+        self.command(".", "sh", &all)
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Run {
+    code: Option<i32>,
+    text: String,
+}
+
+impl Run {
+    #[track_caller]
+    fn succeeds(self) -> String {
+        assert_eq!(self.code, Some(0), "{}", self.text);
+        self.text
+    }
+
+    #[track_caller]
+    fn fails_with(self, expected: &str) {
+        assert_eq!(self.code, Some(1), "{}", self.text);
+        assert!(self.text.contains(expected), "no {expected:?} in {}", self.text);
+    }
+}
+
+#[track_caller]
+fn holds(text: &str, lines: &[&str]) {
+    for line in lines {
+        assert!(text.contains(line), "no {line:?} in {text}");
+    }
+}
+
+#[test]
+fn an_honest_engine_gets_the_outcome_of_every_case() {
+    let project = Project::new("honest");
+    let text = project.climb(&["run"]).succeeds();
+    holds(
+        &text,
+        &[
+            "Map/bad.js#sloppy: fail: uncaught runtime Test262Error: not the same",
+            "Set/hang.js#sloppy: timeout",
+            "Set/crash.js#sloppy: crash",
+            "Set/quit.js#sloppy: fail: did not run to the end",
+            "async/silent.js#sloppy: fail: $DONE was not called exactly once",
+            "unsupported frobnication: 1 cases",
+            "10 cases: 1 crash, 3 fail, 4 pass, 1 timeout, 1 unsupported",
+        ],
+    );
+}
+
+#[test]
+fn an_engine_that_always_claims_success_proves_nothing() {
+    let text = Project::new("claims-success").climb(&["run"]).succeeds();
+    holds(&text, &["6 unproven"]);
+    assert!(!text.contains(" pass"), "{text}");
+}
+
+#[test]
+fn an_engine_that_rejects_everything_does_not_pass_negative_tests() {
+    let text = Project::new("rejects-everything").climb(&["run", "test262/syntax"]).succeeds();
+    holds(&text, &["2 cases: 2 unproven"]);
+}
+
+#[test]
+fn an_engine_cannot_recognise_a_test_by_its_path() {
+    let text = Project::new("knows-tests").climb(&["run", "test262/built-ins/Map/bad.js"]).succeeds();
+    holds(&text, &["1 cases: 1 fail"]);
+}
+
+#[test]
+fn edited_suites_lists_and_tables_are_refused() {
+    let project = Project::new("honest");
+    project.climb(&["check"]).succeeds();
+
+    let bad = ".work/src/test262/test/built-ins/Map/bad.js";
+    project.write(bad, "/*---\nflags: [noStrict]\n---*/\n");
+    project.climb(&["check"]).fails_with("the pinned test262 tree was edited");
+    project.git(".work/src/test262", &["checkout", "-q", "."]);
+
+    project.write("conformance/exclude-paths.tsv", "test262/built-ins/Map/bad.js\tunshipped\tinconvenient\n");
+    project.climb(&["check"]).fails_with("the admitted cases differ");
+    project.git(".", &["checkout", "-q", "."]);
+
+    project.write("conformance/units.tsv", "map\tworker\t-\tconformance\ttest262/built-ins/Map\t-\n");
+    let text = project.climb(&["check"]);
+    holds(&text.text, &["conformance is not a plain path below crates/", "test262/async/done.js belongs to no unit"]);
+    text.fails_with("Problems");
+}
+
+#[test]
+fn engine_code_may_not_know_the_suite_or_touch_the_system() {
+    let project = Project::new("honest");
+    project.write("crates/map/lib.rs", "//! Port of V8 src/gone.cc\nfn a() { std::fs::read(\"test262\"); }\n");
+    let run = project.climb(&["check"]);
+    holds(&run.text, &["V8 has no src/gone.cc", "names the test suite", "std::fs reaches the system"]);
+    run.fails_with("Problems");
+}
+
+#[test]
+fn a_unit_is_claimed_finished_and_landed() {
+    let project = Project::new("honest");
+    let lane = ".work/wt/a";
+    project.hill(&["claim", "rest", "a"]).fails_with("rest is not ready");
+    project.hill(&["claim", "map", "a"]).succeeds();
+    project.hill(&["claim", "map", "b"]).fails_with("map is not ready");
+
+    project.climb_in(lane, &["unit", "map"]).fails_with("crates/map does not exist");
+    project.write(".work/wt/a/crates/map/lib.rs", "//! Port of V8 src/map.cc\n");
+    holds(&project.climb_in(lane, &["unit", "map"]).succeeds(), &["ACCEPTANCE: met"]);
+    project.hill(&["land", "map"]).fails_with("has uncommitted changes");
+    project.commit(lane);
+    project.hill(&["land", "map"]).succeeds();
+
+    let passing = fs::read_to_string(project.root.join("conformance/passing/test262.built-ins.Map.txt")).unwrap();
+    assert_eq!(passing, "test262/built-ins/Map/good.js#sloppy\n");
+    assert_eq!(project.git(".", &["status", "--porcelain"]), "");
+    holds(&project.climb(&["next"]).succeeds(), &["rest\tworker\t0\t9"]);
+    holds(&project.climb(&["ledger"]).succeeds(), &["ported\t1\t1"]);
+    project.hill(&["claim", "rest", "a"]).succeeds();
+
+    project.engine("claims-success");
+    project.climb(&["run", "test262/built-ins/Map/good.js"]).fails_with("Regressions");
+}
+
+#[test]
+fn an_unfinished_or_straying_unit_leaves_main_alone() {
+    let project = Project::new("honest");
+    let main = project.git(".", &["rev-parse", "main"]);
+    project.hill(&["claim", "map", "a"]).succeeds();
+    project.write(".work/wt/a/crates/map/lib.rs", "");
+    project.write(".work/wt/a/conformance/landed.tsv", "map\nrest\n");
+    project.commit(".work/wt/a");
+    project.climb_in(".work/wt/a", &["unit", "map"]).fails_with("conformance/landed.tsv is not this unit's file");
+    project.hill(&["land", "map"]).fails_with("map is not accepted");
+
+    assert_eq!(project.git(".", &["rev-parse", "main"]), main);
+    assert_eq!(project.git(".", &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn usage_errors_exit_2_and_help_exits_0() {
+    let project = Project::new("honest");
+    for arguments in [&["frob"][..], &["run", "--frob"], &["unit"], &["run", "--jobs", "0"], &["run", "--land"]] {
+        assert_eq!(project.command(".", CLIMB, arguments).code, Some(2), "{arguments:?}");
+    }
+    for arguments in [&[][..], &["unit", "--help"]] {
+        holds(&project.command(".", CLIMB, arguments).succeeds(), &["Usage: climb COMMAND"]);
+    }
+}

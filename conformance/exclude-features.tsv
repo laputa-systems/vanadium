@@ -1,0 +1,11 @@
+# test262 feature	reason	why
+Atomics	threads	no threads in a page without SharedArrayBuffer
+SharedArrayBuffer	threads	needs cross-origin isolation, which no supported page uses
+ShadowRealm	unshipped	V8 flag --harmony-shadow-realm is experimental
+decorators	unshipped	V8 flag is experimental
+source-phase-imports	unshipped	V8 flag is experimental
+source-phase-imports-module-source	unshipped	V8 flag is experimental
+immutable-arraybuffer	unshipped	V8 flag is staged
+import-bytes	unshipped	V8 flag is staged
+import-defer	unshipped	V8 flag is staged
+nonextensible-applies-to-private	unshipped	V8 flag is off by default
