@@ -2,3 +2,4 @@
 v8	https://github.com/v8/v8	c9b3cfcab30ace06c21f9b48a0f0a34805e81e9d	/src/ /test/test262/ /test/mjsunit/ /LICENSE* /AUTHORS
 test262	https://github.com/tc39/test262	7ab7fafa0003f73fc85c1b95d88094d33f7eb8bd	
 wpt	https://github.com/web-platform-tests/wpt	ce7ec4ba11aa2ceac6c330dbde92af3caa1494bc	/LICENSE* /resources/ /dom/common.js /dom/constants.js /dom/nodes/ /html/syntax/parsing/
+js-benchmarks	https://github.com/LadybirdBrowser/js-benchmarks	1c2ebe95ccc8da2c72b2a3d9c2234615ceb68cd6	/run.py /README.md /SunSpider/ /LongSpider/ /Kraken/ /Octane/ /GarBench/ /JetStream/ /JetStream3/ /JetStreamExtra/ /ARES-6/ /RegExp/ /MicroBench/ /AsyncBench/ /TinySpeedo/
