@@ -626,3 +626,75 @@ fn for_of_restricts_the_bare_async_token() {
     script("async function f(){ for await (async of xs); }");
     script("for (async of => of; false;);");
 }
+
+#[test]
+fn resource_declarations_preserve_disposal_mode_scope_and_initializers() {
+    let p = program("using a = open(), b = null; await using c = acquire();", Goal::Module).unwrap();
+    let Kind::ResourceDeclaration { asynchronous: false, bindings } = &p.node(p.body[0]).kind else { panic!() };
+    let [(a, Some(open)), (b, Some(null))] = bindings.as_slice() else { panic!() };
+    assert_eq!(a, "a");
+    assert_eq!(b, "b");
+    assert!(matches!(p.node(*open).kind, Kind::Call(..)));
+    assert!(matches!(p.node(*null).kind, Kind::Null));
+    let Kind::ResourceDeclaration { asynchronous: true, bindings } = &p.node(p.body[1]).kind else { panic!() };
+    assert!(matches!(bindings.as_slice(), [(name, Some(_))] if name == "c"));
+    for name in ["a", "b", "c"] {
+        assert_eq!(p.scopes[0].bindings[name], Binding::Const);
+    }
+    script("function f(){ using using = null; { using using = null; } }");
+    script("async function* g(){ await using x = await open(); yield x }");
+    script("switch (x) {case 1: {using y = null;}}");
+}
+
+#[test]
+fn resource_loop_bindings_are_distinct_from_assignment_targets() {
+    let p = program("for (using of xs); for (using of = null;;) break; for (await using of of xs); for await (using x of xs);", Goal::Module).unwrap();
+    let Kind::ForOf { init, .. } = p.node(p.body[0]).kind else { panic!() };
+    assert!(matches!(&p.node(init).kind, Kind::Identifier(name) if name == "using"));
+    let Kind::For { init: Some(init), .. } = p.node(p.body[1]).kind else { panic!() };
+    let Kind::ResourceDeclaration { asynchronous: false, bindings } = &p.node(init).kind else { panic!() };
+    assert!(matches!(bindings.as_slice(), [(name, Some(_))] if name == "of"));
+    let Kind::ForOf { init, .. } = p.node(p.body[2]).kind else { panic!() };
+    let Kind::ResourceDeclaration { asynchronous: true, bindings } = &p.node(init).kind else { panic!() };
+    assert!(matches!(bindings.as_slice(), [(name, None)] if name == "of"));
+    let Kind::ForAwaitOf { init, .. } = p.node(p.body[3]).kind else { panic!() };
+    let Kind::ResourceDeclaration { asynchronous: false, bindings } = &p.node(init).kind else { panic!() };
+    assert!(matches!(bindings.as_slice(), [(name, None)] if name == "x"));
+    assert_eq!(p.scopes[p.node(init).scope].bindings["x"], Binding::Const);
+    assert!(p.scopes[0].bindings.is_empty());
+    script("for (using in obj); for (using of of[0]); for (using[x] of xs);");
+    script("async function f(){for await (await using x of xs);}");
+}
+
+#[test]
+fn resource_keywords_remain_contextual_across_line_breaks_and_member_access() {
+    let p = script("{ using\nx = null; using[x] = null; using in obj; using instanceof C; using(); }");
+    let Kind::Block(body) = &p.node(p.body[0]).kind else { panic!() };
+    assert_eq!(body.len(), 6);
+    assert!(body.iter().all(|&id| matches!(p.node(id).kind, Kind::Expression(_))));
+    script("async function f(){await using/*\n*/x = null; await using[x];}");
+    script("using: { break using; } const o = { using, using() {} };");
+    script(r"{ using \u0061 = null; }");
+}
+
+#[test]
+fn reject_illegal_resource_declarations() {
+    for src in [
+        "using x = null", "await using x = null", "{ await using x = null }",
+        "if (ok) using x = null;", "label: using x = null;", "while (ok) using x = null;",
+        "switch (x) {default: using y = null;}", "{using x}", "{using x = null, y}",
+        "{using x, y = null}", "{using x = null, x = null}", "{using x = null; var x}",
+        "{using x = null; let x}", "{using let = null}", "{using {} = obj}",
+        "{using x = obj, [y] = arr}", "{using x = obj, {y} = other}",
+        "for (using x in obj);", "for (using x = null of xs);", "for (using x, y of xs);",
+        "for (using x;;);", "for (using\nx of xs);", "for (using let of xs);",
+        "async function f(){await\nusing x = obj}", "async function f(){await using await = obj}",
+        "async function f(){function g(){await using x = obj}}", r"{\u0075sing x = null}",
+        r"async function f(){await \u0075sing x = null}",
+    ] {
+        reject(src, Goal::Script);
+    }
+    reject("function f(){await using x = null}", Goal::Module);
+    reject("for (await using x in obj);", Goal::Module);
+    reject("switch(x){case 1: await using x = null;}", Goal::Module);
+}

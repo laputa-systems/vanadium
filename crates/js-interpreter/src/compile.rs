@@ -322,6 +322,7 @@ impl Compiler<'_> {
             Kind::Bool(b) => self.emit(Constant(self.pool(Value::bool(*b))?)),
             Kind::Null => self.emit(Constant(self.pool(Value::null())?)),
             Kind::String(s) => self.emit(Constant(self.pool(cx.utf16(s)?)?)),
+            Kind::ResourceDeclaration { .. } => self.disposal(id)?,
             Kind::Declaration(binding, names) => {
                 for (name, init) in names {
                     cx.poll()?;

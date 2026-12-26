@@ -196,6 +196,9 @@ pub enum Kind {
     Block(Vec<Id>),
     Expression(Id),
     Declaration(Binding, Vec<(String, Option<Id>)>),
+    /// Immutable bindings requiring disposal. The initializer is absent only
+    /// in a for-of head, where the iteration supplies the resource.
+    ResourceDeclaration { asynchronous: bool, bindings: Vec<(String, Option<Id>)> },
     PatternDeclaration(Binding, Vec<(BindingTarget, Option<Id>)>),
     ObjectPattern { properties: Vec<BindingProperty>, rest: Option<Id> },
     ArrayPattern { elements: Vec<Option<Id>>, rest: Option<Id> },

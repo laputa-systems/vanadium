@@ -265,7 +265,7 @@ impl Parser<'_> {
             let end = self.look.end;
             let strict = directives && self.scanner.source[self.look.start + 1..end - 1]
                 .iter().copied().eq("use strict".encode_utf16());
-            let id = self.statement(true)?;
+            let id = self.statement_list_item()?;
             if directives {
                 directives = matches!(self.program.node(id).kind, Kind::Expression(e) if self.program.node(e).end == end);
                 if strict && directives {
@@ -292,11 +292,54 @@ impl Parser<'_> {
         }
         let mut body = Vec::new();
         while !self.eat(Symbol::RBrace)? {
-            body.push(self.statement(true)?);
+            body.push(self.statement_list_item()?);
         }
         let id = self.node(start, Kind::Block(body))?;
         self.scope = parent;
         Ok(id)
+    }
+
+    fn await_allowed(&self) -> bool {
+        self.flavor.is_async() || (self.goal == Goal::Module && self.function_scope == 0)
+    }
+
+    fn resource_head(&mut self, in_loop: bool) -> Result<bool> {
+        let asynchronous = self.look.symbol() == Symbol::Await;
+        let name = match self.look.symbol() {
+            Symbol::Using => self.peek_next()?,
+            Symbol::Await if self.await_allowed() => {
+                let using = self.peek_next()?;
+                if using.newline || using.symbol() != Symbol::Using {
+                    return Ok(false);
+                }
+                self.peek_at(using.end)?
+            }
+            _ => return Ok(false),
+        };
+        if name.newline || !matches!(name.value, Value::Word(..)) ||
+            matches!(name.symbol(), Operator(Op::In | Op::InstanceOf)) {
+            return Ok(false);
+        }
+        // In 'for (using of xs)', using is the assignment target. A classic
+        // for initializer can still declare a binding named of.
+        if in_loop && !asynchronous && name.symbol() == Symbol::Of {
+            return Ok(self.peek_at(name.end)?.symbol() == Operator(Op::Assign));
+        }
+        Ok(true)
+    }
+
+    // Resource declarations may appear in modules, blocks and function bodies,
+    // but not directly in a switch clause or at the top level of a script.
+    fn statement_list_item(&mut self) -> Result<Id> {
+        if (self.scope != 0 || self.goal == Goal::Module) && self.resource_head(false)? {
+            return self.nested(|p| {
+                let start = p.look.start;
+                let declaration = p.declaration(false)?;
+                p.semicolon()?;
+                p.node(start, declaration)
+            });
+        }
+        self.statement(true)
     }
 
     fn statement(&mut self, list: bool) -> Result<Id> {
@@ -506,15 +549,22 @@ impl Parser<'_> {
     }
 
     fn declaration(&mut self, in_loop: bool) -> Result<Kind> {
-        let binding = match self.bump()?.symbol() {
+        let keyword = self.bump()?.symbol();
+        let resource = matches!(keyword, Symbol::Using | Symbol::Await);
+        let binding = match keyword {
             Symbol::Let => Binding::Let,
-            Symbol::Const => Binding::Const,
-            _ => Binding::Var,
+            Symbol::Const | Symbol::Using => Binding::Const,
+            Symbol::Await => {
+                self.expect(Symbol::Using)?;
+                Binding::Const
+            }
+            Symbol::Var => Binding::Var,
+            _ => return Err(self.invalid()),
         };
         let mut entries = Vec::new();
         let mut patterns = Vec::new();
         loop {
-            let target = if matches!(self.look.symbol(), Symbol::LBrace | Symbol::LBracket) {
+            let target = if !resource && matches!(self.look.symbol(), Symbol::LBrace | Symbol::LBracket) {
                 BindingTarget::Pattern(self.pattern(binding)?)
             } else {
                 let name = self.name()?;
@@ -538,7 +588,9 @@ impl Parser<'_> {
                 break;
             }
         }
-        if patterns.is_empty() {
+        if resource {
+            Ok(Kind::ResourceDeclaration { asynchronous: keyword == Symbol::Await, bindings: entries })
+        } else if patterns.is_empty() {
             Ok(Kind::Declaration(binding, entries))
         } else {
             Ok(Kind::PatternDeclaration(binding, patterns))
@@ -644,7 +696,7 @@ impl Parser<'_> {
     fn for_loop(&mut self) -> Result<Id> {
         let start = self.bump()?.start;
         let asynchronous = self.eat(Symbol::Await)?;
-        if asynchronous && !(self.flavor.is_async() || (self.goal == Goal::Module && self.function_scope == 0)) {
+        if asynchronous && !self.await_allowed() {
             return Err(self.invalid());
         }
         self.expect(Symbol::LParen)?;
@@ -655,7 +707,7 @@ impl Parser<'_> {
             Symbol::Let if !Self::let_declaration(&self.peek_next()?) => {
                 Some(self.nested(|p| p.expression(1, false))?)
             }
-            Symbol::Var | Symbol::Let | Symbol::Const => {
+            keyword if matches!(keyword, Symbol::Var | Symbol::Let | Symbol::Const) || self.resource_head(true)? => {
                 let at = self.look.start;
                 let decl = self.declaration(true)?;
                 Some(self.node(at, decl)?)
@@ -674,7 +726,8 @@ impl Parser<'_> {
                 Kind::Declaration(Binding::Var, names) if !of && !self.program.strict && names.len() == 1 => {}
                 Kind::Declaration(_, names) if matches!(names.as_slice(), [(_, None)]) => {}
                 Kind::PatternDeclaration(_, names) if matches!(names.as_slice(), [(_, None)]) => {}
-                Kind::Declaration(..) | Kind::PatternDeclaration(..) => return Err(self.invalid()),
+                Kind::ResourceDeclaration { bindings, .. } if of && matches!(bindings.as_slice(), [(_, None)]) => {}
+                Kind::Declaration(..) | Kind::PatternDeclaration(..) | Kind::ResourceDeclaration { .. } => return Err(self.invalid()),
                 _ => self.assignment_target(init)?,
             }
             let value = self.expr(if of { 2 } else { 1 })?;
@@ -1226,7 +1279,7 @@ impl Parser<'_> {
                 }
                 return self.node(start, Kind::Super);
             }
-            Symbol::Await if self.flavor.is_async() || (self.goal == Goal::Module && self.function_scope == 0) => {
+            Symbol::Await if self.await_allowed() => {
                 self.cover.suspend = Some(start);
                 if min > 16 || self.in_params {
                     return Err(self.invalid());

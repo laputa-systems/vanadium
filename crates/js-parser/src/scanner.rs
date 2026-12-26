@@ -14,7 +14,7 @@ pub(super) enum Symbol {
     Async, Await, Break, Case, Catch, Class, Const, Continue, Debugger, Default,
     Do, Else, Enum, Export, Extends, False, Finally, For, Function, If,
     Implements, Import, Interface, Let, New, Null, Of, Package, Private, Protected,
-    Public, Return, Static, Super, Switch, This, Throw, True, Try, Var,
+    Public, Return, Static, Super, Switch, This, Throw, True, Try, Using, Var,
     While, With, Yield, Eval, Arguments, Get, Set, Target, Meta,
 }
 
@@ -60,6 +60,7 @@ impl Symbol {
             "throw" => Self::Throw,
             "true" => Self::True,
             "try" => Self::Try,
+            "using" => Self::Using,
             "var" => Self::Var,
             "while" => Self::While,
             "with" => Self::With,
