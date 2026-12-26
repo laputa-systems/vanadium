@@ -284,6 +284,37 @@ fn unsupported_inline_formatting_never_becomes_plain_text_or_a_block() {
 }
 
 #[test]
+fn split_ligatures_keep_their_cluster_and_fractional_line_origin() {
+    struct Fractional;
+
+    impl Font for Fractional {
+        fn metrics(&self) -> text::Result<Metrics> {
+            Ok(Metrics { baseline: 3., line_height: 4., space_advance: 1. })
+        }
+
+        fn shape(&mut self, word: &str) -> text::Result<&[Glyph]> {
+            assert_eq!(word, "fizz");
+            Ok(&[Glyph { id: 1, advance: 1.001, x_offset: 0., y_offset: 0. }; 3])
+        }
+
+        fn shape_with_clusters(&mut self, word: &str) -> text::Result<(&[Glyph], Option<&[u32]>)> {
+            Ok((self.shape(word)?, Some(&[0, 2, 3])))
+        }
+    }
+
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0 0 0 .125px'>f<span>i</span>z<span>z</span><br>fizz";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let layout = page.layout_with_text(VIEW, &mut Fractional).unwrap();
+    assert_eq!(layout.boxes().len(), 2);
+    let expected = [(0.125, 3.), (1.140625, 3.), (2.15625, 3.), (0.125, 7.), (1.126, 7.), (2.127, 7.)];
+    assert_eq!(layout.glyphs().len(), expected.len());
+    for (glyph, (x, y)) in layout.glyphs().iter().zip(expected) {
+        assert!((glyph.x - x).abs() < 1e-12 && glyph.y == y, "{glyph:?} expected ({x}, {y})");
+    }
+}
+
+#[test]
 fn deeply_nested_words_obey_one_word_limit_and_preserve_cancellation() {
     let cx = Context::new(32 << 20, false).unwrap();
     let html = format!("<body style='margin:0'>f{}i{}", "<span>".repeat(2000), "</span>".repeat(2000));
