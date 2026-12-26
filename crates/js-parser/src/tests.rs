@@ -254,3 +254,115 @@ fn reject_bad_parameters_patterns_and_super_calls() {
         assert!(matches!(result, Err(Error { kind: ErrorKind::Syntax(_), .. })), "{src}: {result:?}");
     }
 }
+
+fn reject(src: &str, goal: Goal) {
+    let result = program(src, goal);
+    assert!(matches!(result, Err(Error { kind: ErrorKind::Syntax(_), .. })), "{src}: {result:?}");
+}
+
+#[test]
+fn annex_b_statement_boundaries() {
+    for goal in [Goal::Script, Goal::Strict] {
+        for src in ["if(x) async function f(){}", "if(x) async function* f(){}",
+            "if(x) y(); else async function f(){}", "if(x) y(); else async function* f(){}"] {
+            reject(src, goal);
+        }
+    }
+    script("if(x) function f(){} else function g(){} label: function h(){}");
+    script("if(false) let\nx=1; if(false) let\n{}");
+    script("with (x) { debugger; }");
+    reject("if(x) function f(){}", Goal::Strict);
+    reject("if(x) function* f(){}", Goal::Script);
+    reject("if(x) l: function f(){}", Goal::Script);
+    reject("with (x) {}", Goal::Strict);
+    reject("if(false) let\n[x]=arr", Goal::Script);
+}
+
+#[test]
+fn labels_are_scoped_to_the_iteration_and_function() {
+    let p = script("a:b:while(x){continue a; break b;}");
+    let Kind::Label(name, nested) = &p.node(p.body[0]).kind else { panic!() };
+    assert_eq!(name, "a");
+    assert!(matches!(&p.node(*nested).kind, Kind::Label(s, _) if s == "b"));
+    script("L:{break L;} L:{break L;}");
+    for src in ["a:{continue a;}", "a:a:while(x){}", "a:{function f(){break a;}}", "break missing;"] {
+        reject(src, Goal::Script);
+    }
+}
+
+#[test]
+fn annex_b_call_lvalues_and_loop_initializers() {
+    for src in ["f()=v", "f()+=v", "++f()", "f()--", "for(f() of a) {}", "for(f() in a) {}",
+        "for(var k=side() in obj) {}"] {
+        script(src);
+        reject(src, Goal::Strict);
+    }
+    for src in ["f()??=1", "f()&&=2", "f()||=3", "for(let k=1 in obj) {}", "for(var x=1 of a){}",
+        "for await (x of a){}", "async function f(){for await(x in a){}}"] {
+        reject(src, Goal::Script);
+    }
+    script("async function f(){for await(const x of a) {}}");
+}
+
+#[test]
+fn decimal_escapes_follow_directive_and_template_context() {
+    let p = script(r"'\07\377\400\8\9';");
+    assert!(matches!(&p.node(expression(&p, 0)).kind, Kind::String(v) if v == &[7, 255, 32, 48, 56, 57]));
+    script(r"`${'\07'}`");
+    reject(r"`${'\07'}`", Goal::Strict);
+    reject(r"'\7';'use strict';", Goal::Script);
+    reject(r"function f(){'use strict';'\8';}", Goal::Script);
+    reject(r"`\07`", Goal::Script);
+}
+
+#[test]
+fn private_names_and_optional_chains() {
+    let p = script("class C {m(){return this.#field ??= obj?.a.b?.(x)} #field; get #a(){} set #a(v){} }");
+    let Kind::Class { fields, methods, .. } = &p.node(p.body[0]).kind else { panic!() };
+    assert_eq!(methods.len(), 3);
+    assert!(matches!(&p.node(fields[0].key).kind, Kind::PrivateName(s) if s == "field"));
+    let p = script("obj?.a.b?.(x) ?? fallback; (obj?.a).b;");
+    let Kind::Binary(Op::Nullish, left, _) = p.node(expression(&p, 0)).kind else { panic!() };
+    let Kind::Chain(chain) = p.node(left).kind else { panic!() };
+    assert!(matches!(p.node(chain).kind, Kind::OptionalCall(..)));
+    assert!(matches!(p.node(expression(&p, 1)).kind, Kind::Member(..)));
+    script("class C { #x; m(){return class D { n(o){ return o.#x } }} }");
+    for src in ["class C { #a; #a }", "class C {m(){return this.#a}}", "obj.#x",
+        "class C { get #a(){} static set #a(x){} }", "class C { #constructor; }",
+        "class C { #a; m(){delete this.#a} }", "a?.b.c = v", "++a?.b", "a?.b`x`", "new a?.b()"] {
+        reject(src, Goal::Script);
+    }
+}
+
+#[test]
+fn objects_patterns_and_non_simple_parameters() {
+    let p = script("({a,...src,b}); ({x=1, [k]:[o.v,...tail],...rest}=v)");
+    let Kind::ObjectWithSpread(props) = &p.node(expression(&p, 0)).kind else { panic!() };
+    assert!(matches!(props.as_slice(), [crate::ObjectProperty::Pair(..), crate::ObjectProperty::Spread(_), crate::ObjectProperty::Pair(..)]));
+    let Kind::Assign(_, target, _) = p.node(expression(&p, 1)).kind else { panic!() };
+    let Kind::ObjectPattern { properties, rest: Some(_) } = &p.node(target).kind else { panic!() };
+    assert!(matches!(p.node(properties[0].target).kind, Kind::BindingDefault { .. }));
+    assert!(properties[1].computed);
+    let p = script("function f(a,[b],{x:c}=o,d){}");
+    let Kind::Function(f) = &p.node(p.body[0]).kind else { panic!() };
+    assert!(!f.has_simple_parameters());
+    assert_eq!(f.params, ["a", "d"]);
+    assert!(matches!(f.patterns.as_slice(), [(1, _), (2, _)]));
+    assert!(matches!(f.defaults.as_slice(), [(2, _)]));
+    for name in ["a", "b", "c", "d"] {
+        assert_eq!(p.scopes[f.scope].bindings[name], Binding::Parameter);
+    }
+    script("try{}catch([err]){log(err)}; (a=1)=>a; ({async f(){await x}, *g(){yield x}})");
+    for src in ["({x=1})", "({m(){}}=obj)", "([x])=a", "[...a,b]=v", "[...a,]=v", "({ ...a, }=o)",
+        "function f([a],a){}", "function f({a},[a]){}", "try{}catch([x]){let x}"] {
+        reject(src, Goal::Script);
+    }
+}
+
+#[test]
+fn meta_property_context() {
+    script("function f(){return ()=>new.target} async ()=>{}");
+    reject("new.target", Goal::Script);
+    reject("import.meta", Goal::Script);
+    assert!(program("import.meta?.p(); import('x')?.q", Goal::Module).is_ok());
+}

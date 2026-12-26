@@ -8,10 +8,12 @@ type Result<T> = std::result::Result<T, Error>;
 pub(super) enum Value {
     Eof,
     Word(String),
+    Private(String),
     Op(&'static str),
     Number(f64),
     BigInt(Vec<u16>),
     String(Vec<u16>),
+    LegacyString(Vec<u16>),
     Template(Option<Vec<u16>>, bool),
 }
 
@@ -114,6 +116,13 @@ impl Scanner<'_> {
                     self.advance()?;
                 }
                 Value::Word(self.source[start..self.pos].iter().map(|x| *x as u8 as char).collect())
+            }
+            Some(35) if self.source.get(start + 1).is_some_and(|c| first(*c)) => {
+                self.advance()?;
+                while self.peek().is_some_and(|x| first(x) || digit(x)) {
+                    self.advance()?;
+                }
+                Value::Private(self.source[start + 1..self.pos].iter().map(|x| *x as u8 as char).collect())
             }
             Some(c) if digit(c) || (c == 46 && self.source.get(start + 1).is_some_and(|d| digit(*d))) => {
                 self.number()?
@@ -251,6 +260,7 @@ impl Scanner<'_> {
     fn string(&mut self, quote: u16) -> Result<Value> {
         let mut s = Vec::new();
         let mut valid = true;
+        let mut legacy = false;
         loop {
             let c = self.advance()?;
             match c {
@@ -265,7 +275,7 @@ impl Scanner<'_> {
                     }
                     s.push(10);
                 }
-                c if c == quote => return Ok(Value::String(s)),
+                c if c == quote => return Ok(if legacy { Value::LegacyString(s) } else { Value::String(s) }),
                 10 | 13 => return Err(self.invalid()),
                 92 => {
                     let e = self.advance()?;
@@ -280,7 +290,21 @@ impl Scanner<'_> {
                         118 => 11,
                         48 if !self.peek().is_some_and(digit) => 0,
                         48..=57 if quote == 96 => { valid = false; continue; }
-                        48..=57 => return Err(self.error(ErrorKind::Unsupported("legacy decimal escape"))),
+                        48..=55 => {
+                            legacy = true;
+                            let mut octal = e - 48;
+                            for _ in 0..2 {
+                                if octal > 31 || !matches!(self.peek(), Some(48..=55)) {
+                                    break;
+                                }
+                                octal = octal * 8 + (self.advance()? - 48);
+                            }
+                            octal
+                        }
+                        56 | 57 => {
+                            legacy = true;
+                            e
+                        }
                         120 | 117 => {
                             let cp = match self.escape_codepoint(e) {
                                 Ok(cp) => cp,
