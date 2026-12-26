@@ -1,7 +1,7 @@
 //! Partial port of V8 src/objects/map.cc: named shape transitions without representation changes.
 //! Partial port of V8 src/objects/elements.cc: ordered sparse elements.
 
-use crate::{Context, Descriptor, Element, Gc, JsResult, Key, Limit, List, Object, Shape, Value, Weak};
+use crate::{Context, Descriptor, Element, Gc, JsResult, Key, List, Object, Shape, Value, Weak};
 
 const WRITABLE: u8 = 1;
 const ENUMERABLE: u8 = 2;
@@ -43,7 +43,7 @@ impl Context {
         for i in 0..choices.len() {
             self.poll()?;
             if let Some(shape) = choices.get(i).and_then(|weak| weak.get(&self.heap)) {
-                let lease = shape.borrow().ok_or(Limit)?;
+                let lease = shape.borrow().expect("a selected live transition or freshly allocated shape is live");
                 if matches(&lease) { return Ok(shape); }
             } else { free = Some(i); }
         }
@@ -60,18 +60,18 @@ impl Context {
 
     fn copy_shape(&self, old: &Shape, proto: Value, omit: Option<usize>, dictionary: bool) -> JsResult<Gc<Shape>> {
         let shape = self.shape(proto, dictionary)?;
-        let next = shape.borrow().ok_or(Limit)?;
+        let next = shape.borrow().expect("a selected live transition or freshly allocated shape is live");
         for i in 0..old.keys.get().len() {
             self.poll()?;
             if omit == Some(i) { continue; }
-            next.keys.get().push(&self.heap, old.keys.get().get(i).ok_or(Limit)?)?;
-            next.flags.get().push(&self.heap, old.flags.get().get(i).ok_or(Limit)?)?;
+            next.keys.get().push(&self.heap, old.keys.get().get(i).expect("shape copies iterate the original keys"))?;
+            next.flags.get().push(&self.heap, old.flags.get().get(i).expect("each shape key has flags"))?;
         }
         Ok(shape)
     }
 
     pub(super) fn change_prototype(&self, object: &Object, proto: Value) -> JsResult<()> {
-        let old = object.shape.get().borrow().ok_or(Limit)?;
+        let old = object.layout();
         let next = self.copy_shape(&old, proto, None, old.dictionary.get())?;
         object.shape.set(next);
         object.invalidate();
@@ -93,7 +93,7 @@ impl Context {
         while low < high {
             self.poll()?;
             let mid = low + (high - low) / 2;
-            let item = elements.get(mid).and_then(Gc::borrow).ok_or(Limit)?;
+            let item = elements.get(mid).and_then(Gc::borrow).expect("binary search stays inside the traced element list");
             match item.index.get().cmp(&index) {
                 std::cmp::Ordering::Less => low = mid + 1,
                 std::cmp::Ordering::Equal => return Ok((mid, true)),
@@ -108,14 +108,14 @@ impl Context {
             let elements = object.elements.get();
             let (i, exists) = self.element_index(elements, index)?;
             if !exists { return Ok(None); }
-            let item = elements.get(i).and_then(Gc::borrow).ok_or(Limit)?;
+            let item = elements.get(i).and_then(Gc::borrow).expect("an in-range element is traced by its object");
             return Ok(Some(Descriptor::decode(item.flags.get(), item.first.get(), item.second.get())));
         }
-        let shape = object.shape.get().borrow().ok_or(Limit)?;
+        let shape = object.layout();
         let Some(i) = self.slot_index(&shape, key)? else { return Ok(None); };
         let slots = object.slots.get();
-        Ok(Some(Descriptor::decode(shape.flags.get().get(i).ok_or(Limit)?,
-            slots.get(2*i).ok_or(Limit)?, slots.get(2*i+1).ok_or(Limit)?)))
+        Ok(Some(Descriptor::decode(shape.flags.get().get(i).expect("each shape key has flags"),
+            slots.get(2*i).expect("each shape key has a value or getter slot"), slots.get(2*i+1).expect("each shape key has a reserved setter slot"))))
     }
 
     pub(super) fn write(&self, object: &Object, key: Key, desc: Descriptor) -> JsResult<()> {
@@ -125,7 +125,7 @@ impl Context {
             let elements = object.elements.get();
             let (i, exists) = self.element_index(elements, index)?;
             if exists {
-                let item = elements.get(i).and_then(Gc::borrow).ok_or(Limit)?;
+                let item = elements.get(i).and_then(Gc::borrow).expect("an in-range element is traced by its object");
                 item.flags.set(flags);
                 item.first.set(first);
                 item.second.set(second);
@@ -136,12 +136,12 @@ impl Context {
             }
             return Ok(());
         }
-        let old = object.shape.get().borrow().ok_or(Limit)?;
+        let old = object.layout();
         let slots = object.slots.get();
         if let Some(i) = self.slot_index(&old, key)? {
             if old.flags.get().get(i) != Some(flags) {
                 let next = self.copy_shape(&old, old.prototype.get(), None, true)?;
-                next.borrow().ok_or(Limit)?.flags.get().set(i, flags);
+                next.borrow().expect("a freshly copied shape is live").flags.get().set(i, flags);
                 object.shape.set(next);
             }
             slots.set(2*i, first);
@@ -159,14 +159,14 @@ impl Context {
         };
         let next = if old.dictionary.get() { None } else if n >= 32 {
             let private = self.copy_shape(&old, old.prototype.get(), None, true)?;
-            let lease = private.borrow().ok_or(Limit)?;
+            let lease = private.borrow().expect("a freshly copied private shape is live");
             append(&lease)?;
             Some(private)
         } else {
             Some(self.transition(old.transitions.get(),
                 |s| s.keys.get().get(n) == Some(key) && s.flags.get().get(n) == Some(flags), || {
                     let shape = self.copy_shape(&old, old.prototype.get(), None, false)?;
-                    let lease = shape.borrow().ok_or(Limit)?;
+                    let lease = shape.borrow().expect("a selected live transition or freshly allocated shape is live");
                     append(&lease)?;
                     Ok(shape)
                 })?)
@@ -188,7 +188,7 @@ impl Context {
         let elements = object.elements.get();
         for i in (0..elements.len()).rev() {
             self.poll()?;
-            let item = elements.get(i).and_then(Gc::borrow).ok_or(Limit)?;
+            let item = elements.get(i).and_then(Gc::borrow).expect("an in-range element is traced by its object");
             if item.index.get() < length { break; }
             if item.flags.get() & CONFIGURABLE == 0 { return Ok(Some(item.index.get())); }
             elements.truncate(i);
@@ -205,7 +205,7 @@ impl Context {
                 if let Some(item) = insert { next.push(&self.heap, item)?; }
                 else { continue; }
             }
-            next.push(&self.heap, elements.get(i).ok_or(Limit)?)?;
+            next.push(&self.heap, elements.get(i).expect("splice iterates an unchanged element list"))?;
         }
         object.elements.set(next);
         Ok(())
@@ -219,14 +219,14 @@ impl Context {
             if exists && start + 1 == elements.len() { elements.truncate(start); }
             else if exists { self.splice(object, start, None)?; }
         } else {
-            let old = object.shape.get().borrow().ok_or(Limit)?;
-            let start = self.slot_index(&old, key)?.ok_or(Limit)?;
+            let old = object.layout();
+            let Some(start) = self.slot_index(&old, key)? else { return Ok(()); };
             let shape = self.copy_shape(&old, old.prototype.get(), Some(start), true)?;
             let slots = object.slots.get();
             let next = self.list();
             for i in 0..slots.len() {
                 self.poll()?;
-                if i / 2 != start { next.push(&self.heap, slots.get(i).ok_or(Limit)?)?; }
+                if i / 2 != start { next.push(&self.heap, slots.get(i).expect("removal iterates the original slot list"))?; }
             }
             object.slots.set(next);
             object.shape.set(shape);

@@ -97,7 +97,7 @@ impl Context {
         let realm = heap.try_alloc(Realm::new(Value::undefined(), Value::undefined(), heap.list(), Value::undefined()))?;
         let roots = heap.try_alloc(Roots::new(realm, Value::undefined(), heap.list_of(), heap.list(), heap.list_of()))?;
         let cx = Self {
-            roots: roots.borrow().ok_or(Limit)?, heap,
+            roots: roots.borrow().expect("freshly allocated context roots are live"), heap,
             hooks: Cell::default(), console: Cell::new(None), termination: TerminationFlag::new(),
             pending: Cell::new(None), depth: Cell::new(0),
             job_head: Cell::new(0), draining: Cell::new(false),
@@ -109,7 +109,7 @@ impl Context {
     fn initialize_realm(&self) -> JsResult<()> {
         self.set_intrinsic(Intrinsic::ObjectPrototype, self.object_with_prototype(Value::null())?)?;
         let global = self.object()?;
-        let realm = self.realm().borrow().ok_or(Limit)?;
+        let realm = self.realm().borrow().expect("the context roots trace the active realm");
         realm.global.set(global);
         realm.global_this.set(global);
         self.poll()
@@ -123,8 +123,8 @@ impl Context {
 
     pub fn in_realm<T>(&self, realm: Gc<Realm>, run: impl FnOnce() -> JsResult<T>) -> JsResult<T> {
         let previous = self.realm();
-        let _pin = previous.borrow().ok_or(Limit)?;
-        let _next = realm.borrow().ok_or(Limit)?;
+        let _pin = previous.borrow().expect("the context roots trace the active realm");
+        let _next = realm.borrow().ok_or_else(|| self.type_error("Realm expected"))?;
         self.roots.realm.set(realm);
         let result = run();
         self.roots.realm.set(previous);
@@ -151,7 +151,7 @@ impl Context {
     }
 
     pub fn set_intrinsic(&self, id: Intrinsic, value: Value) -> JsResult<()> {
-        self.store_at(self.realm().borrow().ok_or(Limit)?.intrinsics.get(), id as usize, value)
+        self.store_at(self.realm().borrow().expect("the context roots trace the active realm").intrinsics.get(), id as usize, value)
     }
 
     fn store_at(&self, slots: Slots, index: usize, value: Value) -> JsResult<()> {

@@ -242,3 +242,26 @@ fn deferred_method_keeps_private_metadata_and_attributes() -> JsResult<()> {
     assert!(!format!("{cx:?}").contains("replacement"));
     Ok(())
 }
+
+#[test]
+fn private_shapes_and_sparse_elements_survive_collection() -> JsResult<()> {
+    let cx = stress()?;
+    let array = cx.array()?;
+    for i in 0..36 {
+        let key = cx.key(&format!("field{i}"))?;
+        cx.define(array, key, Value::number(i as f64))?;
+    }
+    let last = cx.key("field35")?;
+    assert!(cx.delete(array, cx.key("field17")?)?);
+    cx.define(array, cx.key("9")?, cx.string("nine")?)?;
+    cx.define(array, cx.key("2")?, cx.string("two")?)?;
+    cx.heap().collect();
+    assert_eq!(cx.get(array, last)?.as_number(), Some(35.));
+    assert_eq!(cx.get(array, cx.key("length")?)?.as_number(), Some(10.));
+    assert!(cx.strict_equals(cx.get(array, cx.key("2")?)?, cx.string("two")?));
+    assert!(cx.set_prototype(array, cx.object()?)?);
+    cx.set(array, cx.key("length")?, Value::number(4.))?;
+    assert!(!cx.has(array, cx.key("9")?)?);
+    assert_eq!(cx.own_keys(array)?.len(), 37);
+    Ok(())
+}

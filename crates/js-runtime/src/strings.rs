@@ -1,7 +1,7 @@
 //! Partial port of V8 src/objects/string.cc: flat two-byte strings, including lone surrogates.
 //! Partial port of V8 src/objects/string-table.cc: internalized property names.
 
-use crate::{Buf, Context, Flat, Gc, JsResult, JsSymbol, Key, Limit, Symbol, Value, cell};
+use crate::{Buf, Context, Flat, Gc, JsResult, JsSymbol, Key, Symbol, Value, cell};
 
 pub const MAX_STRING_LENGTH: usize = (1 << 29) - 24;
 
@@ -36,7 +36,7 @@ impl Context {
     }
 
     pub fn with_str<R>(&self, value: Value, read: impl FnOnce(&[u16]) -> R) -> JsResult<R> {
-        self.flatten(value)?.with(read).ok_or_else(|| Limit.into())
+        self.flatten(value)?.with(read).ok_or_else(|| self.type_error("String expected"))
     }
 
     pub fn concat(&self, left: Value, right: Value) -> JsResult<Value> {
@@ -87,13 +87,13 @@ impl Context {
         let mut free = None;
         for i in 0..names.len() {
             self.poll()?;
-            let Some(name) = names.get(i).ok_or(Limit)?.get(&self.heap) else {
+            let Some(name) = names.get(i).expect("the intern bucket is unchanged while scanning").get(&self.heap) else {
                 free = Some(i);
                 continue;
             };
             if self.with_str(name.into(), |s| s == units)? { return Ok(Key::name(name)); }
         }
-        let name = self.utf16(units)?.downcast::<JsString>().ok_or(Limit)?;
+        let name = self.utf16(units)?.downcast::<JsString>().expect("utf16 returns a string");
         let weak = self.heap.weak(name);
         if let Some(i) = free { names.set(i, weak); }
         else { names.push(&self.heap, weak)?; }
@@ -124,7 +124,7 @@ impl Context {
         }
         let value = self.symbol(self.string(symbol.description())?)?;
         self.store_at(symbols, symbol as usize, value)?;
-        Ok(Key::name(value.downcast::<JsSymbol>().ok_or(Limit)?))
+        Ok(Key::name(value.downcast::<JsSymbol>().expect("symbol creates a symbol")))
     }
 }
 

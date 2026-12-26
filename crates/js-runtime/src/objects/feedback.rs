@@ -1,6 +1,6 @@
 //! Partial port of V8 src/objects/feedback-vector.h: monomorphic named data accesses.
 
-use crate::{Context, Function, Gc, JsResult, Key, Limit, Object, PrimitiveWrapper, Shape, Value, cell};
+use crate::{Context, Function, Gc, JsResult, Key, Object, PrimitiveWrapper, Shape, Value, cell};
 
 cell! { struct Access {
     key: Key, shape: Gc<Shape>, slot: usize, writable: bool,
@@ -28,7 +28,7 @@ impl Context {
         if key.as_index().is_some() || site > u16::MAX as usize { return Ok(()); }
         let Some(object) = receiver.downcast::<Object>().and_then(Gc::borrow) else { return Ok(()); };
         if object.kind.get().is_some() || receiver.downcast::<PrimitiveWrapper>().is_some() { return Ok(()); }
-        let shape = object.shape.get().borrow().ok_or(Limit)?;
+        let shape = object.layout();
         if shape.dictionary.get() { return Ok(()); }
         let own = self.slot_index(&shape, key)?;
         let (slot, desc, prototype, validity) = if let Some(index) = own {
@@ -37,13 +37,13 @@ impl Context {
             let proto = shape.prototype.get();
             let Some(parent) = proto.downcast::<Object>().and_then(Gc::borrow) else { return Ok(()); };
             if parent.kind.get().is_some() || proto.downcast::<PrimitiveWrapper>().is_some() { return Ok(()); }
-            let layout = parent.shape.get().borrow().ok_or(Limit)?;
+            let layout = parent.layout();
             let Some(index) = self.slot_index(&layout, key)? else { return Ok(()); };
             if parent.validity.get().is_none() { parent.validity.set(Some(self.heap.try_alloc(true)?)); }
             (index, self.read(&parent, key)?, Some(proto), parent.validity.get())
         };
         let Some(desc) = desc.filter(|d| d.is_data()) else { return Ok(()); };
-        let f = function.borrow().ok_or(Limit)?;
+        let Some(f) = function.borrow() else { return Ok(()); };
         let entry = Access::new(key, object.shape.get(), slot * 2, desc.writable == Some(true), prototype, validity);
         self.store_at(f.feedback.get(), site, self.heap.try_alloc(entry)?.into())
     }
@@ -52,7 +52,7 @@ impl Context {
         self.poll()?;
         if let Some(hit) = self.feedback(function, site, receiver, key).and_then(Gc::borrow) {
             let source = hit.prototype.get().unwrap_or(receiver);
-            return self.require_object(source)?.slots.get().get(hit.slot.get()).ok_or_else(|| Limit.into());
+            if let Some(value) = self.require_object(source)?.slots.get().get(hit.slot.get()) { return Ok(value); }
         }
         let result = self.get(receiver, key)?;
         self.record_access(function, site, receiver, key)?;
