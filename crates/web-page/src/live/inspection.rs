@@ -74,7 +74,8 @@ impl Page<'_> {
     }
 
     /// Copy the current DOM without running script. The document is node zero
-    /// and its own parent. Other numbers are preorder indices local to this page.
+    /// and its own parent. Node numbers and parents are preorder indices in this
+    /// snapshot. Keys identify the same node across snapshots of this document.
     /// The returned strings remain valid after the page is dropped.
     ///
     /// # Errors
@@ -89,7 +90,8 @@ impl Page<'_> {
         };
         charge(web_protocol::Node::snapshot_overhead(self.loaded.tree.count()))?;
         let mut nodes = Buf::new();
-        nodes.push(web_protocol::Node { parent: 0, kind: NodeKind::Document });
+        let key = NonZeroU32::new(self.loaded.tree.node(0)?.key()).ok_or(Error::Limit)?;
+        nodes.push(web_protocol::Node { key, parent: 0, kind: NodeKind::Document });
         for entry in self.descendants(0)? {
             let Entry { parent, node, .. } = entry?;
             let kind = match &*node.data() {
@@ -114,7 +116,8 @@ impl Page<'_> {
                     }
                 }
             };
-            nodes.push(web_protocol::Node { parent: parent as u32, kind });
+            let key = NonZeroU32::new(node.key()).ok_or(Error::Limit)?;
+            nodes.push(web_protocol::Node { key, parent: parent as u32, kind });
         }
         poll(self.cx)?;
         Ok(nodes)
