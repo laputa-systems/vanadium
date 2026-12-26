@@ -101,6 +101,12 @@ web-shell-options	expert	web-shell-font	crates/wsh/src/cli.rs	-	-
 web-async-messages	expert	web-pointer-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/request.rs	-	-
 web-window-stack	expert	web-font-interface	crates/wsh/src/main.rs crates/wsh/tests/evaluation.rs	-	-
 web-fragment-positions	expert	web-inline-flow web-font-interface	crates/web-layout crates/web-font/src/lib.rs crates/web-page/tests/lines.rs	-	-
+web-character-data	expert	web-dom-events web-node-api web-inspection-bounds	crates/web-dom/src/lib.rs crates/web-api-dom/src/lib.rs crates/web-api-dom/src/nodes.rs crates/web-page/tests/nodes.rs	-	-
+web-color-spaces	expert	web-colors	crates/web-css/src/color.rs	-	-
+web-inline-boxes	expert	web-fragment-positions web-live-input web-box-geometry	crates/web-layout crates/web-page/tests/lines.rs crates/web-page/tests/input.rs crates/web-page/src/live/input.rs	-	-
+web-document-counts	expert	web-dom-events web-async-messages web-inspection-bounds	crates/web-api-dom/src/events.rs crates/web-api-dom/src/events/listeners.rs crates/web-api-dom/src/lib.rs crates/web-page/src/live/inspection.rs crates/web-page/tests/events.rs crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs	-	-
+web-window-events	expert	web-dom-events web-live-input web-request-queue web-document-counts	crates/web-api-dom crates/web-page/src/window.rs crates/web-page/src/scripts.rs crates/web-page/src/live.rs crates/web-page/tests/events.rs crates/web-page/tests/input.rs	-	-
+web-shell-interrupt	expert	web-window-stack	crates/wsh/tests/evaluation.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
