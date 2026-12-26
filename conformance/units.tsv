@@ -75,6 +75,8 @@ web-execute	expert	web-preload-messages	crates/web-protocol	-	-
 web-node-messages	expert	web-execute	crates/web-protocol	-	-
 web-form-markup	expert	web-preload	crates/web-html	-	-
 web-sizing	expert	web-lines	crates/web-css crates/web-layout	-	-
+web-ink	expert	web-text	crates/web-paint crates/web-page/tests/lines.rs	-	-
+web-block-edges	expert	web-sizing	crates/web-css crates/web-layout	-	-
 web-document-view	expert	web-node-messages web-dom-errors web-form-markup web-interrupt	crates/web-page/src/live.rs crates/web-page/src/live crates/web-html crates/web-page/tests/inspection.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-

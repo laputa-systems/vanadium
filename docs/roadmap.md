@@ -119,6 +119,8 @@ The browser needs to inspect live nodes without invoking page-defined getters or
 - `web-document-view` supplies those three operations from the live document. Use the existing CSS selector matcher and HTML serializer. Test document order, escaping, updates, limits, cancellation and absence of script side effects.
 - `web-form-markup` parses ordinary forms and their labels, inputs, buttons and text areas. Check nesting, void elements, raw text, escaping and script visibility. Keep unsupported controls and active behavior explicit.
 - `web-sizing` implements minimum and maximum dimensions and their logical equivalents for horizontal left-to-right blocks. Include cascade order, percentages, box sizing, conflicting constraints and margins. Compare box geometry with Hydrogen.
+- `web-ink` converts grayscale mask coverage for the actual foreground before compositing, following the pinned [Skia mask gamma](https://skia.googlesource.com/skia/+/aa789d9bd566b9865add4070dc6777b3266c64e9/src/core/SkMaskGamma.cpp). At `bf3f56f`, the native host placed glyphs correctly but omitted contrast and gamma. Compare colored text and fractional positions as well as black on white.
+- `web-block-edges` adds horizontal left-to-right logical margins and padding, including shorthands and their interaction with physical edges. Implement block-axis `margin-trim` for supported normal-flow blocks, including collapsed margins and empty children. Use the CSS box references to distinguish missing layout from incorrect results.
 
 ### JavaScript performance
 
