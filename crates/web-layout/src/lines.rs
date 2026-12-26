@@ -1,7 +1,10 @@
-use super::{Block, bounded};
+use super::{Block, Layout, LayoutBox, bounded};
 use web_css::Color;
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Result};
+
+mod geometry;
+use geometry::{Advance, Fragments, Mark, Source};
 
 /// Normal line metrics in CSS pixels. Baseline is measured down from line top.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,19 +59,20 @@ pub(super) struct Paragraph {
     pub height: f64,
     width: f64,
     glyphs: Buf<PositionedGlyph>,
+    fragments: Fragments,
 }
 
 impl Paragraph {
-    pub fn place(&self, block: &Block, viewport: (u32, u32), output: &mut Buf<PositionedGlyph>) -> Result<()> {
+    pub fn place(&self, block: &Block, viewport: (u32, u32), output: &mut Layout) -> Result<()> {
         let x = block.content_x;
         let y = block.rect.y + block.top;
         if x + self.width > f64::from(viewport.0) || y + self.height > f64::from(viewport.1) {
             return Err(Unsupported("viewport scrollbars"));
         }
         for &glyph in self.glyphs.as_slice() {
-            output.push(PositionedGlyph { x: bounded(x + glyph.x)?, y: bounded(y + glyph.y)?, ..glyph });
+            output.glyphs.push(PositionedGlyph { x: bounded(x + glyph.x)?, y: bounded(y + glyph.y)?, ..glyph });
         }
-        Ok(())
+        self.fragments.place(x, y, output)
     }
 }
 
@@ -76,19 +80,28 @@ const MAX_GLYPHS: usize = 64 << 10;
 
 enum Item {
     Word { start: usize, end: usize, color: Color },
-    Break,
+    Break(usize),
 }
 
 pub(super) struct Content {
     text: String,
     ends: Buf<usize>,
+    marks: Buf<Mark>,
     items: Buf<Item>,
     word: Option<(usize, Color)>,
 }
 
 impl Content {
     pub fn new() -> Self {
-        Self { text: String::new(), ends: Buf::new(), items: Buf::new(), word: None }
+        Self { text: String::new(), ends: Buf::new(), marks: Buf::new(), items: Buf::new(), word: None }
+    }
+
+    pub fn mark_text(&mut self, node: usize, parent: usize) {
+        self.marks.push(Mark { node, source: Source::Text { parent }, offset: self.text.len() });
+    }
+
+    pub fn mark_element(&mut self, node: usize, end: usize) {
+        self.marks.push(Mark { node, source: Source::Element { end }, offset: self.text.len() });
     }
 
     fn finish_word(&mut self) -> Result<()> {
@@ -102,7 +115,8 @@ impl Content {
     pub fn line_break(&mut self) -> Result<()> {
         self.finish_word()?;
         if self.items.as_slice().len() >= MAX_GLYPHS { return Err(Limit); }
-        self.items.push(Item::Break);
+        self.items.push(Item::Break(self.text.len()));
+        self.text.push('\n');
         Ok(())
     }
 }
@@ -119,7 +133,7 @@ impl Pen<'_> {
         // belongs to the fragment containing its first character.
         while let Some((&end, rest)) = self.ends.split_first() {
             if offset < end { break; }
-            self.x = (self.x * 64.).ceil() / 64.;
+            self.x = geometry::rounded(self.x);
             self.ends = rest;
         }
         let origin = self.x;
@@ -132,12 +146,13 @@ pub(super) struct Lines<'a> {
     font: Option<&'a mut dyn Font>,
     bytes: usize,
     glyphs: usize,
+    fragments: usize,
     pub paragraphs: Buf<Paragraph>,
 }
 
 impl<'a> Lines<'a> {
     pub fn new(font: Option<&'a mut dyn Font>) -> Self {
-        Self { font, bytes: 1 << 20, glyphs: MAX_GLYPHS, paragraphs: Buf::new() }
+        Self { font, bytes: 1 << 20, glyphs: MAX_GLYPHS, fragments: 64 << 10, paragraphs: Buf::new() }
     }
 
     pub fn append(&mut self, content: &mut Content, fragment: &str, color: Color) -> Result<()> {
@@ -162,22 +177,34 @@ impl<'a> Lines<'a> {
 
     pub fn format(&mut self, mut content: Content, width: f64) -> Result<Option<usize>> {
         content.finish_word()?;
-        if content.items.as_slice().is_empty() { return Ok(None); }
+        let marks = content.marks.as_slice();
+        let mut paragraph = Paragraph { height: 0., width: 0., glyphs: Buf::new(), fragments: Fragments::new() };
+        if content.items.as_slice().is_empty() {
+            if !marks.iter().any(|mark| matches!(mark.source, Source::Element { .. })) { return Ok(None); }
+            paragraph.fragments = geometry::collect(marks, &[], 0., &mut self.fragments)?;
+            let index = self.paragraphs.as_slice().len();
+            self.paragraphs.push(paragraph);
+            return Ok(Some(index));
+        }
         let font = self.font.as_deref_mut().ok_or(Unsupported("text layout"))?;
         let Metrics { baseline, line_height, space_advance } = font.metrics()?;
         if bounded(line_height)? <= 0. || bounded(space_advance)? <= 0.
             || !(0.0..=line_height).contains(&baseline) {
             return Err(Limit);
         }
-        let mut paragraph = Paragraph { height: 0., width: 0., glyphs: Buf::new() };
+        let mut advances = Buf::new();
         let mut pen = Pen { x: 0., ends: content.ends.as_slice() };
         let mut top = 0.;
         for item in content.items.as_slice() {
             if top == paragraph.height { paragraph.height = bounded(top + line_height)?; }
-            let Item::Word { start, end, color } = *item else {
-                top = paragraph.height;
-                pen.x = 0.;
-                continue;
+            let (start, end, color) = match *item {
+                Item::Word { start, end, color } => (start, end, color),
+                Item::Break(offset) => {
+                    advances.push(Advance::new(offset, top, pen.x, pen.x));
+                    top = paragraph.height;
+                    pen.x = 0.;
+                    continue;
+                }
             };
             let word = content.text.get(start..end).ok_or(Limit)?;
             if !word.bytes().all(|b| b.is_ascii_graphic()) {
@@ -187,7 +214,11 @@ impl<'a> Lines<'a> {
             if run.is_empty() { return Err(Unsupported("empty glyph run")); }
             self.glyphs = self.glyphs.checked_sub(run.len()).ok_or(Limit)?;
             let mut measured = pen;
-            if pen.x > 0. { measured.advance(start.checked_sub(1).ok_or(Limit)?, space_advance)?; }
+            let space = if pen.x > 0. {
+                let index = start.checked_sub(1).ok_or(Limit)?;
+                let x = measured.advance(index, space_advance)?;
+                Some(Advance::new(index, top, x, measured.x))
+            } else { None };
             let mut origin = measured;
             if let Some(offsets) = clusters {
                 if offsets.len() != run.len() || offsets.first() != Some(&0)
@@ -215,9 +246,11 @@ impl<'a> Lines<'a> {
                     origin.x = 0.;
                 }
             }
+            if origin.x > 0. && let Some(space) = space { advances.push(space); }
             pen = origin;
             for (i, glyph) in run.iter().enumerate() {
                 let x = pen.advance(offset(i), glyph.advance)?;
+                advances.push(Advance::new(offset(i), top, x, pen.x));
                 paragraph.glyphs.push(PositionedGlyph {
                     id: glyph.id,
                     x: bounded(x + glyph.x_offset)?,
@@ -227,6 +260,7 @@ impl<'a> Lines<'a> {
             }
             paragraph.width = paragraph.width.max(pen.x);
         }
+        paragraph.fragments = geometry::collect(marks, advances.as_slice(), line_height, &mut self.fragments)?;
         let index = self.paragraphs.as_slice().len();
         self.paragraphs.push(paragraph);
         Ok(Some(index))

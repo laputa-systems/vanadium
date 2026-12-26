@@ -194,7 +194,7 @@ fn geometry_errors_and_interruption_run_no_callbacks_and_clear_the_press() {
     assert_eq!(page.mouse(VIEW, &mut face, MouseInput::new(1., 1., UP).unwrap()), Err(Error::Interrupted));
     send(&mut page, 1., 1., UP).unwrap();
     check(&page, "log === 'DU'");
-    for (markup, feature) in [("other", "test face"), ("<span>a</span>", "inline mouse target")] {
+    for (markup, feature) in [("other", "test face"), ("<span style='padding:1px'>a</span>", "inline decoration or spacing")] {
         let html = format!("<body style='margin:0'><div>{markup}</div><script>
             let calls = 0; document.addEventListener('mousedown', function() {{ calls++; }});
         </script>");
@@ -237,4 +237,41 @@ fn fractional_border_edges_overlap_and_viewport_fallback_use_css_pixels() {
         send(&mut page, x, y, MouseAction::Move).unwrap();
     }
     check(&page, "log === 'aaBODYbHTMLHTML'");
+}
+
+#[test]
+fn inline_hits_follow_each_line_and_click_uses_the_shared_span() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = br#"<body style="margin:0"><div style="width:5px">
+        a <span id="s">a <span id="t">a a</span> a</span> a</div>
+        <script>
+            let log = '';
+            function record(e) { log += e.target.id || e.target.nodeName; }
+            document.addEventListener('mousemove', record);
+            document.addEventListener('click', record);
+        </script>"#;
+    let mut page = Page::load(&cx, "/", html, &mut Offline::default()).unwrap();
+    for (x, y) in [(0., 1.), (3., 1.), (1., 5.), (4., 5.), (0., 9.), (4., 9.),
+        (1., 7.), (1., 7.01), (1., 9.), (1.01, 9.)] {
+        send(&mut page, x, y, MouseAction::Move).unwrap();
+    }
+    send(&mut page, 1., 5., DOWN).unwrap();
+    send(&mut page, 1., 9., UP).unwrap();
+    check(&page, "log === 'DIVsttsDIVtssDIVs'");
+}
+
+#[test]
+fn mouse_probes_one_pixel_after_rounding_to_the_layout_grid() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = br#"<div style="width:11.5px"><span>a</span></div>
+        <script>
+            let log = '';
+            document.addEventListener('mousemove', function(e) { log += e.target.nodeName + ' '; });
+        </script>"#;
+    let mut page = Page::load(&cx, "/", html, &mut Offline::default()).unwrap();
+    for (x, y) in [(7., 9.), (7.01, 9.), (9., 7.), (9., 7.01), (9.99, 9.), (9.999, 9.),
+        (19.49, 9.), (19.499, 9.), (9., 11.99), (9., 12.)] {
+        send(&mut page, x, y, MouseAction::Move).unwrap();
+    }
+    check(&page, "log === 'HTML SPAN HTML SPAN SPAN DIV DIV BODY SPAN HTML '");
 }
