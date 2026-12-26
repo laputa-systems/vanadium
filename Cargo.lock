@@ -7,6 +7,10 @@ name = "climb"
 version = "0.0.0"
 
 [[package]]
+name = "js-heap"
+version = "0.0.0"
+
+[[package]]
 name = "js-numbers"
 version = "0.0.0"
 
