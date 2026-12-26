@@ -119,11 +119,10 @@ fn invalid_patterns_are_distinct_from_missing_features() {
         assert!(matches!(Regex::compile(b"", flags, 0, || Ok::<_, ()>(())), Err(Error::Syntax { .. })));
     }
     for (pattern, flags, feature) in [
-        (b"(?<name>x)".as_slice(), b"u".as_slice(), Feature::NamedCapture),
-        (b"(?<=x)", b"u", Feature::Lookbehind),
+        (b"(?<=x)".as_slice(), b"u".as_slice(), Feature::Lookbehind),
         (br"\p{L}", b"u", Feature::UnicodePropertyEscape),
         (b"(?i:x)", b"u", Feature::Modifiers),
-        (br"\1", b"", Feature::LegacyDecimalEscape),
+        (br"(?<\u{10400}>x)", b"", Feature::UnicodeCaptureIdentifier),
         (b"[a-\xff]", b"i", Feature::NonAsciiCaseInsensitiveRange),
         (b"", b"v", Feature::UnicodeSets),
         (b"", b"ui", Feature::UnicodeCaseFolding),
@@ -188,4 +187,92 @@ fn nested_groups_do_not_recurse_on_the_native_stack() {
     let found = re.exec(b"za", 0, || Ok::<_, ()>(())).unwrap().unwrap();
     assert_eq!(found.capture(1), Some(1..2));
     assert_eq!(found.capture(4096), Some(1..2));
+}
+
+#[test]
+fn capture_names_are_decoded_and_reported_in_source_order() {
+    let pattern = r"^\k<a>(?<z>é)(?<\u{61}>.)(?<$_2\u200c>x)\k<z>\k<a>\k<$_2\u200c>$";
+    let pattern: Vec<_> = pattern.encode_utf16().collect();
+    let poll = || Ok::<_, ()>(());
+    let re = Regex::compile(&pattern, b"", 10, poll).unwrap();
+    let metadata: Vec<_> = re.named_captures().collect();
+    assert_eq!(metadata, [("z", &[1][..]), ("a", &[2]), ("$_2\u{200c}", &[3])]);
+    assert_eq!(re.capture_count(), 3);
+    let m = re.exec(b"\xe9bx\xe9bx", 0, poll).unwrap().unwrap();
+    assert_eq!(m.capture(2), Some(1..2));
+    assert_eq!(re.exec(b"\xe9bx\xe9cx", 0, poll).unwrap(), None);
+    assert!(search(br"^(?<\u00e9>a\k<\u00E9>)\1$", b"aa").is_some());
+    assert!(search(br"^\k<unknown>$", b"k<unknown>").is_some());
+    assert!(search(br"^[\k]$", b"k").is_some());
+}
+
+#[test]
+fn duplicate_names_need_disjoint_alternatives() {
+    let re = compile(br"^(?:(?<x>a)|(?:(?<x>b)|(?<x>c)))+\k<x>$", b"u");
+    assert_eq!(re.named_captures().next(), Some(("x", &[1, 2, 3][..])));
+    let poll = || Ok::<_, ()>(());
+    let m = re.exec(b"abcc", 0, poll).unwrap().unwrap();
+    assert_eq!(m.capture(1), None);
+    assert_eq!(m.capture(2), None);
+    assert_eq!(m.capture(3), Some(2..3));
+    assert_eq!(re.exec(b"abca", 0, poll).unwrap(), None);
+    assert!(search(br"^(?:(?<x>a)|b)\k<x>$", b"b").is_some());
+    for pattern in [
+        br"(?<x>a)(?<x>b)".as_slice(), br"(?<x>a|(?<x>x))", br"(?<x>a)(?:b|(?<x>c))",
+        br"(?:(?<x>a)|b)(?<x>c)", br"(?<x>a)(?<\u0078>x)", br"(?:(?<x>x)|(?<x>y))(?<x>z)",
+    ] {
+        let error = Regex::compile(pattern, b"", 10, poll).unwrap_err();
+        assert!(matches!(error, Error::Syntax { reason: SyntaxError::DuplicateCaptureGroupName, .. }));
+    }
+}
+
+#[test]
+fn named_references_follow_each_iteration_of_mixed_alternatives() {
+    let re = compile(br"(?:(?:(?<key>a)|(?<key>b)|(c)|(?<other>d)|(?<key>e))\k<key>){3}", b"");
+    let names: Vec<_> = re.named_captures().collect();
+    assert_eq!(names, [("key", &[1, 2, 5][..]), ("other", &[4][..])]);
+    let poll = || Ok::<_, ()>(());
+    let m = re.exec(b"aeebbaab", 0, poll).unwrap().unwrap();
+    assert_eq!(m.capture(0), Some(1..7));
+    assert_eq!(m.capture(1), Some(5..6));
+    for index in 2..=5 {
+        assert_eq!(m.capture(index), None);
+    }
+    let m = re.exec(b"eecd", 0, poll).unwrap().unwrap();
+    assert_eq!(m.capture(0), Some(0..4));
+    assert_eq!(m.capture(4), Some(3..4));
+    assert!(names[0].1.iter().all(|&i| m.capture(i).is_none()));
+    assert_eq!(search(br"(?<k>b)|(?<k>a)", b"zzaab").unwrap().capture(2), Some(2..3));
+}
+
+#[test]
+fn malformed_names_and_references_are_syntax_errors() {
+    for (pattern, flags, expected) in [
+        (br"(?<>x)".as_slice(), b"".as_slice(), SyntaxError::InvalidCaptureGroupName),
+        (br"(?<0>x)", b"", SyntaxError::InvalidCaptureGroupName),
+        (br"(?<x->x)", b"u", SyntaxError::InvalidCaptureGroupName),
+        (br"(?<\uD800>x)", b"", SyntaxError::InvalidCaptureGroupName),
+        (br"(?<\u{zz}>x)", b"", SyntaxError::InvalidUnicodeEscape),
+        (br"\k", b"u", SyntaxError::InvalidNamedReference),
+        (br"\k(?<x>x)", b"", SyntaxError::InvalidNamedReference),
+        (br"[\k](?<x>x)", b"", SyntaxError::InvalidEscape),
+        (br"\k<x>", b"u", SyntaxError::InvalidNamedCaptureReference),
+        (br"(?<x>a)\k<y>", b"", SyntaxError::InvalidNamedCaptureReference),
+    ] {
+        let error = Regex::compile(pattern, flags, 10, || Ok::<_, ()>(())).unwrap_err();
+        assert!(matches!(error, Error::Syntax { reason, .. } if reason == expected));
+    }
+}
+
+#[test]
+fn decimal_escapes_prefer_complete_group_numbers_before_legacy_octal() {
+    assert!(search(br"^\2(a)(?<b>b)\2$", b"abb").is_some());
+    assert!(search(br"^(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)\10$", b"abcdefghijj").is_some());
+    assert!(search(br"^(a)\10\18\8\9$", b"a\x08\x01889").is_some());
+    assert!(search(br"^\377\400\777+\08$", b"\xff 0?77\x008").is_some());
+    assert!(search(br"^\1[(]\((?:a)[\1-\7][\8][\9]$", b"\x01((a\x0589").is_some());
+    assert!(search(br"^(x)[\1]\1$", b"x\x01x").is_some());
+    for pattern in [br"\01".as_slice(), br"\8", br"(x)\10", br"[\1]", br"[\9]"] {
+        assert!(matches!(Regex::compile(pattern, b"u", 10, || Ok::<_, ()>(())), Err(Error::Syntax { .. })));
+    }
 }

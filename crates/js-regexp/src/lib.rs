@@ -42,6 +42,10 @@ pub enum SyntaxError {
     UnterminatedCharacterClass,
     InvalidUnicodeEscape,
     InvalidDecimalEscape,
+    InvalidCaptureGroupName,
+    DuplicateCaptureGroupName,
+    InvalidNamedReference,
+    InvalidNamedCaptureReference,
 }
 
 impl SyntaxError {
@@ -63,6 +67,10 @@ impl SyntaxError {
             Self::UnterminatedCharacterClass => "Unterminated character class",
             Self::InvalidUnicodeEscape => "Invalid Unicode escape",
             Self::InvalidDecimalEscape => "Invalid decimal escape",
+            Self::InvalidCaptureGroupName => "Invalid capture group name",
+            Self::DuplicateCaptureGroupName => "Duplicate capture group name",
+            Self::InvalidNamedReference => "Invalid named reference",
+            Self::InvalidNamedCaptureReference => "Invalid named capture referenced",
         }
     }
 }
@@ -77,9 +85,8 @@ impl std::fmt::Display for SyntaxError {
 pub enum Feature {
     UnicodeSets,
     UnicodeCaseFolding,
-    LegacyDecimalEscape,
     Lookbehind,
-    NamedCapture,
+    UnicodeCaptureIdentifier,
     Modifiers,
     NonAsciiCaseInsensitiveRange,
     UnicodePropertyEscape,
@@ -90,9 +97,8 @@ impl Feature {
         match self {
             Self::UnicodeSets => "RegExp Unicode sets",
             Self::UnicodeCaseFolding => "RegExp Unicode case folding",
-            Self::LegacyDecimalEscape => "RegExp legacy decimal escape",
             Self::Lookbehind => "RegExp lookbehind",
-            Self::NamedCapture => "RegExp named capture",
+            Self::UnicodeCaptureIdentifier => "RegExp Unicode capture identifier",
             Self::Modifiers => "RegExp modifiers",
             Self::NonAsciiCaseInsensitiveRange => "RegExp non-ASCII case insensitive range",
             Self::UnicodePropertyEscape => "RegExp Unicode property escape",
@@ -221,6 +227,7 @@ enum Op {
     Jump(usize),
     Save(usize),
     Backref(usize),
+    NamedBackref(usize),
     Look(usize, usize),
     EndLook(usize, bool),
     Fail,
@@ -242,6 +249,7 @@ pub struct Regex {
     flags: Flags,
     code: Vec<Op>,
     captures: usize,
+    names: Vec<(String, Vec<usize>)>,
     temporaries: usize,
 }
 
@@ -259,6 +267,12 @@ impl Match {
 }
 
 impl Regex {
+    /// Names in declaration order and their one-based capture indices.
+    /// Only one alternative can participate for each name in a match.
+    pub fn named_captures(&self) -> impl Iterator<Item = (&str, &[usize])> {
+        self.names.iter().map(|(name, ids)| (name.as_str(), ids.as_slice()))
+    }
+
     /// Number of capturing groups, excluding the whole match.
     pub fn capture_count(&self) -> usize {
         self.captures

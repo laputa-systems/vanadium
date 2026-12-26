@@ -179,18 +179,27 @@ impl<E, P: FnMut() -> Result<(), E>> Machine<P> {
                     }
                     false
                 }
-                Op::Backref(id) => {
-                    let (Some(start), Some(end)) = (self.registers[id * 2], self.registers[id * 2 + 1]) else {
-                        continue;
+                Op::Backref(ref id) | Op::NamedBackref(ref id) => {
+                    let ids = if matches!(op, Op::NamedBackref(_)) {
+                        regex.names[*id].1.as_slice()
+                    } else {
+                        std::slice::from_ref(id)
                     };
                     let mut equal = true;
-                    for &u in &input[start..end] {
+                    for &group in ids {
                         self.step()?;
-                        if !unit(pos).is_some_and(|v| same(u.into() as u32, v, flags.ignore_case)) {
-                            equal = false;
-                            break;
+                        let (Some(start), Some(end)) = (self.registers[group * 2], self.registers[group * 2 + 1]) else {
+                            continue;
+                        };
+                        for &u in &input[start..end] {
+                            self.step()?;
+                            if !unit(pos).is_some_and(|v| same(u.into() as u32, v, flags.ignore_case)) {
+                                equal = false;
+                                break;
+                            }
+                            pos += 1;
                         }
-                        pos += 1;
+                        break;
                     }
                     equal
                 }
