@@ -33,6 +33,8 @@ fn version_one_browser_packets() {
     let serial = NonZeroU64::new(0x1817_1615_1413_1211).unwrap();
     for (request, packet, size) in [
         (ToPage::TakeRequest { id }, &b"VP\x01\x01\x10\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::CheckRequest { id, serial },
+            &b"VP\x01\x01\x16\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18"[..], None),
         (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::HitTest { id, width: 800, height: 600, x: 799, y: 599 },
             &b"VP\x01\x01\x14\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x1f\x03\0\0\x57\x02\0\0"[..], None),
@@ -82,6 +84,10 @@ fn version_one_page_packets() {
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::Completed { id }, &[18][..], None),
+        (FromPage::RequestState { id, serial, state: RequestState::Live },
+            &[22, 1, 2, 3, 4, 5, 6, 7, 8, 1][..], None),
+        (FromPage::RequestState { id, serial, state: RequestState::Aborted },
+            &[22, 1, 2, 3, 4, 5, 6, 7, 8, 2][..], None),
         (FromPage::Counters { id, nodes: 258, listeners: 0x0403_0201 }, &[19, 2, 1, 0, 0, 1, 2, 3, 4][..], None),
         (FromPage::HitTest { id, node: NonZeroU32::new(258) }, &[20, 2, 1, 0, 0][..], None),
         (FromPage::HitTest { id, node: None }, &[20, 0, 0, 0, 0][..], None),
@@ -137,11 +143,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=21).contains(&tag) {
+        if !(1..=22).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=21).contains(&tag) {
+        if !(1..=22).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -361,6 +367,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Counters { id },
         ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
         ToPage::ClientRects { id, width: 1, height: 1, node: 1 },
+        ToPage::CheckRequest { id, serial: ID },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -382,6 +389,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::HitTest { id, node: None }, 17),
         (FromPage::HitTest { id, node: Some(NonZeroU32::MIN) }, 17),
         (FromPage::ClientRects { id, bytes: 7 }, 18),
+        (FromPage::RequestState { id, serial: ID, state: RequestState::Live }, 19),
+        (FromPage::RequestState { id, serial: ID, state: RequestState::Aborted }, 19),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -416,6 +425,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Idle { id }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
                   FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
+                  FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -620,6 +630,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Counters { id },
         ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
         ToPage::ClientRects { id, width: 1, height: 1, node: 1 },
+        ToPage::CheckRequest { id, serial: ID },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -1105,4 +1116,33 @@ fn client_rects_check_geometry_and_bound_allocations() {
             assert_eq!(decode_rects(&packet), Err(Error::InvalidBoxes));
         }
     }
+}
+
+#[test]
+fn checking_a_request_requires_its_own_serial_and_never_completes_it() {
+    let id = ID;
+    let serial = NonZeroU64::MAX;
+    let check = ToPage::CheckRequest { id, serial };
+    let pending = FromPage::Request { id, serial, reference: "/data".into() };
+    assert_eq!(check.validate_completion(&pending), Err(Error::UnexpectedReply));
+    let mut packet = check.encode().unwrap();
+    packet[13..21].fill(0);
+    assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+    for state in [RequestState::Live, RequestState::Aborted] {
+        let reply = FromPage::RequestState { id, serial, state };
+        assert_eq!(reply.validate_reply(&check), Ok(()));
+        let other = ToPage::CheckRequest { id, serial: ID };
+        assert_eq!(reply.validate_reply(&other), Err(Error::UnexpectedReply));
+        assert_eq!(reply.validate_reply(&ToPage::NetworkError { id, serial }), Err(Error::UnexpectedReply));
+    }
+    let mut packet = FromPage::RequestState { id, serial, state: RequestState::Live }.encode().unwrap();
+    for code in 0..=u8::MAX {
+        if !matches!(code, 1 | 2) {
+            packet[21] = code;
+            assert_eq!(FromPage::decode(&packet), Err(Error::UnknownRequestState(code)));
+        }
+    }
+    packet[21] = 2;
+    packet[13..21].fill(0);
+    assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
 }

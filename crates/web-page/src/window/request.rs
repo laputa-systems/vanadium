@@ -6,6 +6,7 @@ use js_engine::{Args, Attributes, Context, Descriptor, Function, Gc, JsResult, L
     Realm, Symbol, Value, cell};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
+use web_protocol::RequestState;
 
 /// A GET awaiting browser authorization and resolution.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,11 +102,20 @@ impl Queue {
         Ok(Some(TextRequest { serial, reference }))
     }
 
+    fn taken(&self, serial: NonZeroU64) -> Option<(usize, Lease<Slot>)> {
+        self.find(|slot| slot.serial.get() == serial.get() && slot.taken.get())
+    }
+
+    pub(crate) fn state(&self, cx: &Context, serial: NonZeroU64) -> Result<RequestState, Error> {
+        scripts::poll(cx)?;
+        let (_, slot) = self.taken(serial).ok_or(Error::Failed("unexpected request check"))?;
+        Ok(if slot.target.get().same_bits(Value::undefined()) { RequestState::Aborted } else { RequestState::Live })
+    }
+
     pub(crate) fn complete(&self, cx: &Context, realm: Gc<Realm>, serial: NonZeroU64,
         result: Result<TextResponse<'_>, NetworkError>) -> Result<(), Error> {
         scripts::poll(cx)?;
-        let (index, slot) = self.find(|slot| slot.serial.get() == serial.get() && slot.taken.get())
-            .ok_or(Error::Failed("unexpected request completion"))?;
+        let (index, slot) = self.taken(serial).ok_or(Error::Failed("unexpected request completion"))?;
         if let Ok(response) = result {
             if !(200..=599).contains(&response.status) { return Err(Error::Failed("invalid response status")); }
             if response.text.len() > web_protocol::MAX_RESOURCE { return Err(Error::Limit); }
@@ -375,7 +385,9 @@ fn matching_serial_before_extraction_is_rejected() {
     let queue = window.requests();
     let (_, slot) = queue.find(|_| true).unwrap();
     let serial = NonZeroU64::new(slot.serial.get()).unwrap();
+    assert!(matches!(queue.state(&cx, serial), Err(Error::Failed(_))));
     let result = queue.complete(&cx, window.realm(), serial, Err(NetworkError));
     assert!(matches!(result, Err(Error::Failed(_))));
     assert_eq!(queue.take(&cx).unwrap().unwrap().serial, serial);
+    assert_eq!(queue.state(&cx, serial), Ok(RequestState::Live));
 }

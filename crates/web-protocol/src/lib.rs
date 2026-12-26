@@ -78,6 +78,8 @@ pub use boxes::{
 };
 #[doc(inline)]
 pub use input::{MouseAction, MouseInput};
+#[doc(inline)]
+pub use request::RequestState;
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 pub use utf16::Utf16;
 
@@ -123,6 +125,7 @@ pub enum Error {
     ZeroId,
     ZeroSerial,
     UnknownDestination(u8),
+    UnknownRequestState(u8),
     InvalidReference,
     InvalidStatus,
     InvalidCounters,
@@ -153,6 +156,7 @@ impl fmt::Display for Error {
             Self::ZeroId => "zero request identifier",
             Self::ZeroSerial => "zero resource serial",
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
+            Self::UnknownRequestState(code) => return write!(f, "unknown request state {code}"),
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidStatus => "invalid response status",
             Self::InvalidCounters => "invalid document counters",
@@ -294,6 +298,8 @@ pub enum ToPage {
     FetchFailed { id: NonZeroU64, serial: NonZeroU32, reason: FetchFailure },
     /// Take one queued GET. Expect [FromPage::Request] or [FromPage::Idle].
     TakeRequest { id: NonZeroU64 },
+    /// Check a taken GET without completing it or authorizing any transfer.
+    CheckRequest { id: NonZeroU64, serial: NonZeroU64 },
     /// Read the document node and listener counts without running script.
     Counters { id: NonZeroU64 },
     /// Complete a page-local request with HTTP status 200 through 599.
@@ -348,6 +354,8 @@ pub enum FromPage {
     Idle { id: NonZeroU64 },
     /// Acknowledge [ToPage::Response] or [ToPage::NetworkError].
     Completed { id: NonZeroU64 },
+    /// Echo the serial from [`ToPage::CheckRequest`] with the current state.
+    RequestState { id: NonZeroU64, serial: NonZeroU64, state: RequestState },
     /// Document nodes, including whitespace, and their live event registrations.
     Counters { id: NonZeroU64, nodes: u32, listeners: u32 },
 }
@@ -385,7 +393,7 @@ impl ToPage {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
-            | Self::Response { id, .. } | Self::NetworkError { id, .. }
+            | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -435,7 +443,7 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
-            | Self::Counters { .. } => Ok(None),
+            | Self::Counters { .. } | Self::CheckRequest { .. } => Ok(None),
             Self::Response { status, bytes, .. } => {
                 if !(200..=599).contains(status) { return Err(Error::InvalidStatus); }
                 attachment(*bytes, MAX_RESOURCE)
@@ -470,7 +478,7 @@ impl FromPage {
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
-            | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
+            | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
     }
 
@@ -506,7 +514,8 @@ impl FromPage {
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
-            | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. } => Ok(None),
+            | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
+            | Self::RequestState { .. } => Ok(None),
             Self::Counters { nodes, listeners, .. } => {
                 if !(1..=MAX_NODES as u32).contains(nodes) || *listeners > MAX_LISTENERS {
                     return Err(Error::InvalidCounters);
@@ -542,7 +551,7 @@ impl FromPage {
     /// and ancestry against the live tree, which these packets do not carry.
     ///
     /// # Errors
-    /// Rejects invalid messages and mismatched identifiers, operations or dimensions.
+    /// Rejects invalid messages and mismatched identifiers, serials, operations or dimensions.
     pub fn validate_reply(&self, request: &ToPage) -> Result<(), Error> {
         request.attachment_len()?;
         self.attachment_len()?;
@@ -553,7 +562,10 @@ impl FromPage {
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Query { scope, .. }, Self::Selected { node, .. })
                 if node.is_none_or(|n| n.get() > *scope) => Ok(()),
-            (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::Failed { .. })
+            (ToPage::CheckRequest { serial, .. }, Self::RequestState { serial: echoed, .. })
+                if serial == echoed => Ok(()),
+            (ToPage::CheckRequest { .. }, Self::Failed { .. })
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })

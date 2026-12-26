@@ -1,6 +1,7 @@
 use js_engine::{Buf, Context, EvaluationError, Stop, Value};
 use web_page::{Answer, Destination, Document, Error, FormResponse, Host, NetworkError, Page, Request,
     Resource, TextResponse, Viewport};
+use web_protocol::RequestState;
 
 struct Offline;
 
@@ -90,6 +91,13 @@ fn completions_are_document_bound_validated_cancellable_and_single_use() {
     let one = a.take_request().unwrap().unwrap();
     let two = b.take_request().unwrap().unwrap();
     assert_ne!(one.serial, two.serial);
+    cx.heap().collect();
+    assert!(matches!(b.request_state(one.serial), Err(Error::Failed(_))));
+    assert!(matches!(a.request_state(two.serial), Err(Error::Failed(_))));
+    cx.termination_flag().request();
+    assert_eq!(a.request_state(one.serial), Err(Error::Interrupted));
+    assert_eq!(a.request_state(one.serial), Ok(RequestState::Live));
+    assert_eq!(b.request_state(two.serial), Ok(RequestState::Live));
     assert!(b.complete_request(one.serial, Err(NetworkError)).is_err());
     for status in [0, 199, 600] {
         assert!(a.complete_request(one.serial, Ok(TextResponse { status, text: "" })).is_err());
@@ -100,7 +108,9 @@ fn completions_are_document_bound_validated_cancellable_and_single_use() {
     cx.termination_flag().request();
     assert_eq!(a.complete_request(one.serial, Err(NetworkError)), Err(Error::Interrupted));
     check(&a, "x.readyState === 1 && x.status === 0 && x.responseText === ''");
+    assert_eq!(a.request_state(one.serial), Ok(RequestState::Live));
     a.complete_request(one.serial, Ok(TextResponse { status: 204, text: "" })).unwrap();
+    assert!(matches!(a.request_state(one.serial), Err(Error::Failed(_))));
     assert!(a.complete_request(one.serial, Err(NetworkError)).is_err());
     check(&a, "x.readyState === 4 && x.status === 204");
     check(&b, "x.readyState === 1");
@@ -119,17 +129,29 @@ fn abort_reopen_and_reentrant_abort_do_not_leak_completions() {
     assert_eq!(page.take_request(), Ok(None));
     run(&page, "x.send()").unwrap();
     let a = page.take_request().unwrap().unwrap();
+    assert_eq!(page.request_state(a.serial), Ok(RequestState::Live));
     run(&page, "x.abort(); x.open('GET', 'b'); x.send()").unwrap();
     let b = page.take_request().unwrap().unwrap();
+    cx.heap().collect();
+    assert_eq!(page.request_state(a.serial), Ok(RequestState::Aborted));
+    assert_eq!(page.request_state(b.serial), Ok(RequestState::Live));
     run(&page, "x.open('GET', 'c'); x.send()").unwrap();
     let c = page.take_request().unwrap().unwrap();
+    cx.heap().collect();
+    assert_eq!(page.request_state(a.serial), Ok(RequestState::Aborted));
+    assert_eq!(page.request_state(b.serial), Ok(RequestState::Aborted));
+    assert_eq!(page.request_state(c.serial), Ok(RequestState::Live));
     page.complete_request(a.serial, Err(NetworkError)).unwrap();
+    assert!(matches!(page.request_state(a.serial), Err(Error::Failed(_))));
     assert!(page.complete_request(a.serial, Err(NetworkError)).is_err());
     let reply = TextResponse { status: 200, text: "wrong" };
     page.complete_request(b.serial, Ok(reply)).unwrap();
+    assert!(matches!(page.request_state(b.serial), Err(Error::Failed(_))));
+    assert_eq!(page.request_state(c.serial), Ok(RequestState::Live));
     check(&page, "log === '44' && x.readyState === 1 && x.response === ''");
     run(&page, "x.onreadystatechange = function() { if (this.readyState === 2) this.abort() }").unwrap();
     page.complete_request(c.serial, Ok(reply)).unwrap();
+    assert!(matches!(page.request_state(c.serial), Err(Error::Failed(_))));
     check(&page, "log === '444' && x.readyState === 0 && x.status === 0 && x.response === ''");
 }
 
@@ -184,6 +206,8 @@ fn fifo_bounds_include_extracted_requests_until_the_browser_replies() {
     let first = page.take_request().unwrap().unwrap();
     assert_eq!(first.reference, "/0");
     check(&page, "first.abort(); limited()");
+    assert_eq!(page.request_state(first.serial), Ok(RequestState::Aborted));
+    check(&page, "limited()");
     page.complete_request(first.serial, Err(NetworkError)).unwrap();
     run(&page, "get(64)").unwrap();
     for i in 1..=64 {
