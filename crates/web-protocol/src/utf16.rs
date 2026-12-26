@@ -1,4 +1,4 @@
-use crate::{Error, MAX_SCRIPT, MAX_STRING};
+use crate::{Error, MAX_SCRIPT, MAX_SELECTOR, MAX_STRING};
 
 /// UTF-16LE attachment roles with distinct byte limits.
 ///
@@ -20,6 +20,8 @@ pub enum Utf16 {
     Script,
     /// Document title or a string returned or thrown by a script.
     String,
+    /// Selector source supplied to a node query.
+    Selector,
 }
 
 impl Utf16 {
@@ -27,6 +29,7 @@ impl Utf16 {
         let limit = match self {
             Self::Script => MAX_SCRIPT,
             Self::String => MAX_STRING,
+            Self::Selector => MAX_SELECTOR,
         };
         if len > limit { return Err(Error::AttachmentTooLarge); }
         if len % 2 != 0 { return Err(Error::OddUtf16Length); }
