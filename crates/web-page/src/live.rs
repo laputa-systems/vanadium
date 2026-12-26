@@ -41,7 +41,18 @@ impl<'a> Loaded<'a> {
             remaining = remaining.checked_sub(std::mem::size_of_val(source)).ok_or(Error::Limit)?;
         }
         let mut scripts = None;
+        scripts::poll(cx)?;
+        let address = match host.document_address() {
+            Some(url) if url.len() > web_protocol::MAX_ADDRESS => return Err(Error::Limit),
+            Some(url) if url.is_empty() || url.chars().any(char::is_control) => {
+                return Err(Error::Failed("invalid document address"));
+            }
+            address => address.map(str::to_owned),
+        };
         let hooks = host.cookie_hooks();
+        let initialize = |tree: &web_dom::Tree<'_>| {
+            Scripts::with_identity(cx, tree, identity, hooks, address.as_deref())
+        };
         let mut loader = Loader::new(cx, host, path, bytes.len())?;
         let mut styles = web_css::Styles::default();
         let mut next = 1;
@@ -49,7 +60,7 @@ impl<'a> Loaded<'a> {
             let source = match event {
                 web_html::ParseEvent::DocumentStart => {
                     if !initial.is_empty() {
-                        let window = scripts.insert(Scripts::with_identity(cx, tree, identity, hooks)?);
+                        let window = scripts.insert(initialize(tree)?);
                         for &source in initial {
                             window.execute_units(cx, source)?;
                         }
@@ -79,7 +90,7 @@ impl<'a> Loaded<'a> {
             };
             let window = match &scripts {
                 Some(window) => window,
-                None => scripts.insert(Scripts::with_identity(cx, tree, identity, hooks)?),
+                None => scripts.insert(initialize(tree)?),
             };
             window.execute(cx, text, binding)?;
             if let Some(report) = report { report.deliver(cx, loader.host)?; }
@@ -87,7 +98,7 @@ impl<'a> Loaded<'a> {
         })?;
         sheets(&tree, next, &mut loader, &mut styles)?;
         if scripts.is_none() && matches!(delivery, Delivery::Live(_)) {
-            scripts = Some(Scripts::with_identity(cx, &tree, identity, hooks)?);
+            scripts = Some(initialize(&tree)?);
         }
         if let Some(window) = &scripts {
             window.requests().charge_load(loader.requests_left, loader.bytes_left)?;
@@ -159,7 +170,9 @@ impl<'a> Page<'a> {
     /// The host, decoded document path and input bytes are borrowed only for loading.
     ///
     /// # Errors
-    /// Returns the first resource, parsing, style or realm initialization error.
+    /// Returns [`Error::Failed`] for an empty address or control characters,
+    /// [`Error::Limit`] for an oversized address, or the first resource, parsing,
+    /// style or realm initialization error.
     pub fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<Self, Error> {
         Self::load_with_scripts(cx, path, bytes, host, &[])
     }
