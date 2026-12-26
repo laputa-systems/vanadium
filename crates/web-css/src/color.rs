@@ -382,7 +382,7 @@ mod tests {
         let mut styles = Styles::default();
         styles.add(b"div {background: rgb(/* red */0\t, 51, 255/* blue */)}")?;
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
         assert_eq!(cascade.compute(None).background, Color([0, 51, 255, 255]));
         assert!(styles.add(b"div {background: rgb(1/**/2,0,0)}").is_err());
@@ -394,7 +394,7 @@ mod tests {
         let mut styles = Styles::default();
         styles.add(b"div {background: PaleTurquoise; background-color: HSL(240DEG 100% 50%) !important}")?;
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
         let inline = declarations("background: RGBA(255, 0, 0, 50%)")?;
         cascade.apply(inline.as_slice(), Source::Inline);

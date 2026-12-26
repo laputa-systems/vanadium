@@ -1,7 +1,8 @@
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Error, Result};
 
-use crate::{Color, Declaration, Length, LengthKind, Property, color, edge_values, length};
+use crate::values::{Distance, LengthKind, SpecifiedLength, length};
+use crate::{Color, Declaration, Property, Viewport, color, edge_values};
 
 /// An edge with its used color and its width before device snapping.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -42,37 +43,38 @@ impl Ink {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Component {
-    Width(f64),
+    Width(Distance),
     Solid(bool),
     Color(Ink),
 }
 
 #[derive(Clone, Copy)]
 pub(super) struct Specified {
-    pub width: f64,
+    pub width: Distance,
     pub solid: bool,
     pub color: Ink,
 }
 
 impl Default for Specified {
-    fn default() -> Self { Self { width: 3.0, solid: false, color: Ink::Current } }
+    fn default() -> Self { Self { width: Distance::px(3.0), solid: false, color: Ink::Current } }
 }
 
 impl Specified {
-    pub(super) fn compute(self, current: Color) -> Border {
-        Border { width: if self.solid { self.width } else { 0.0 }, color: self.color.resolve(current) }
+    pub(super) fn compute(self, current: Color, viewport: Viewport) -> Border {
+        let width = if self.solid { self.width.compute(viewport).max(0.) } else { 0.0 };
+        Border { width, color: self.color.resolve(current) }
     }
 }
 
 const INVALID: Error = Unsupported("CSS border");
 
-fn width(value: &str) -> Result<f64> {
+fn width(value: &str) -> Result<Distance> {
     match value {
-        "thin" => Ok(1.0),
-        "medium" => Ok(3.0),
-        "thick" => Ok(5.0),
+        "thin" => Ok(Distance::px(1.0)),
+        "medium" => Ok(Distance::px(3.0)),
+        "thick" => Ok(Distance::px(5.0)),
         _ => match length(value, LengthKind::Size)? {
-            Length::Px(px) => Ok(px),
+            SpecifiedLength::Length(distance) => Ok(distance),
             _ => Err(INVALID),
         },
     }
@@ -159,7 +161,7 @@ mod tests {
 
     fn resolve(sheet: &str, inline: &str, parent: Option<Color>) -> Result<Style> {
         let element = Element { tag: "div".into(), attributes: Buf::new() };
-        let mut cascade = Cascade::user_agent(&element);
+        let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         cascade.apply(declarations(sheet)?.as_slice(), Source::Sheet([1, 0, 0]));
         cascade.apply(declarations(inline)?.as_slice(), Source::Inline);
         Ok(cascade.compute(parent))

@@ -1,7 +1,7 @@
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Error, Result};
 
-use super::{Length, LengthKind};
+use super::{Distance, LengthKind, SpecifiedLength};
 
 const INVALID: Error = Unsupported("CSS length");
 const MAX_TERMS: usize = 128;
@@ -10,7 +10,7 @@ const MAX_COMPONENT: f64 = 1_000_000.0;
 
 enum Value {
     Number(f64),
-    Dimension { px: f64, percent: Option<f64> },
+    Dimension { distance: Distance, percent: Option<f64> },
 }
 
 impl Value {
@@ -26,7 +26,7 @@ impl Value {
         }
         let scale = match unit {
             "" => return Ok(Self::Number(n)),
-            "%" => return Ok(Self::Dimension { px: 0.0, percent: Some(n) }),
+            "%" => return Ok(Self::Dimension { distance: Distance::default(), percent: Some(n) }),
             "px" => 1.0,
             "in" => 96.0,
             "cm" => 96.0 / 2.54,
@@ -34,20 +34,36 @@ impl Value {
             "q" => 96.0 / 101.6,
             "pt" => 96.0 / 72.0,
             "pc" => 16.0,
-            _ => return Err(INVALID),
+            "em" | "rem" => super::DEFAULT_FONT_SIZE,
+            _ => {
+                let axis = match unit.strip_prefix(['s', 'l', 'd']).unwrap_or(unit) {
+                    "vw" | "vi" => 0,
+                    "vh" | "vb" => 1,
+                    "vmin" => 2,
+                    "vmax" => 3,
+                    _ => return Err(INVALID),
+                };
+                let mut distance = Distance::default();
+                distance.viewport[axis] = n;
+                return Ok(Self::Dimension { distance, percent: None });
+            }
         };
-        Ok(Self::Dimension { px: n * scale, percent: None })
+        Ok(Self::Dimension { distance: Distance::px(n * scale), percent: None })
     }
 
     fn add(self, rhs: Self) -> Result<Self> {
         match (self, rhs) {
             (Self::Number(a), Self::Number(b)) => Ok(Self::Number(a + b)),
-            (Self::Dimension { px: a, percent: p }, Self::Dimension { px: b, percent: q }) => {
+            (Self::Dimension { distance: a, percent: p }, Self::Dimension { distance: b, percent: q }) => {
                 let percent = match (p, q) {
                     (Some(x), Some(y)) => Some(x + y),
                     _ => p.or(q),
                 };
-                Ok(Self::Dimension { px: a + b, percent })
+                let distance = Distance {
+                    px: a.px + b.px,
+                    viewport: std::array::from_fn(|i| a.viewport[i] + b.viewport[i]),
+                };
+                Ok(Self::Dimension { distance, percent })
             }
             _ => Err(INVALID),
         }
@@ -56,7 +72,10 @@ impl Value {
     fn scaled(self, apply: impl Fn(f64) -> f64) -> Self {
         match self {
             Self::Number(n) => Self::Number(apply(n)),
-            Self::Dimension { px, percent } => Self::Dimension { px: apply(px), percent: percent.map(apply) },
+            Self::Dimension { distance, percent } => Self::Dimension {
+                distance: Distance { px: apply(distance.px), viewport: distance.viewport.map(&apply) },
+                percent: percent.map(apply),
+            },
         }
     }
 
@@ -70,14 +89,16 @@ impl Value {
     fn divide(self, rhs: Self) -> Result<Self> {
         match (self, rhs) {
             (value, Self::Number(n)) if n != 0.0 && n.is_finite() => Ok(value.scaled(|v| v / n)),
-            (Self::Dimension { px: a, percent: None }, Self::Dimension { px: b, percent: None })
-                if b != 0.0 && b.is_finite() => Ok(Self::Number(a / b)),
+            (Self::Dimension { distance: a, percent: None }, Self::Dimension { distance: b, percent: None })
+                if a.viewport == [0.; 4] && b.viewport == [0.; 4] && b.px != 0.0 && b.px.is_finite() => {
+                    Ok(Self::Number(a.px / b.px))
+                }
             _ => Err(Unsupported("nonlinear or non-finite CSS division")),
         }
     }
 }
 
-pub(super) fn parse(text: &str, kind: LengthKind) -> Result<Length> {
+pub(super) fn parse(text: &str, kind: LengthKind) -> Result<SpecifiedLength> {
     let math = text.starts_with("calc(");
     let value = if math {
         let mut parser = Parser { rest: text, terms: MAX_TERMS };
@@ -90,21 +111,20 @@ pub(super) fn parse(text: &str, kind: LengthKind) -> Result<Length> {
         Value::literal(text)?
     };
     let nonnegative = !matches!(kind, LengthKind::Margin);
-    let (px, percent) = match value {
-        Value::Number(0.0) if !math => return Ok(Length::Px(0.0)),
+    let (distance, percent) = match value {
+        Value::Number(0.0) if !math => return Ok(SpecifiedLength::Length(Distance::default())),
         Value::Number(_) => return Err(INVALID),
-        Value::Dimension { px, percent } => (px, percent),
+        Value::Dimension { distance, percent } => (distance, percent),
     };
-    if !px.is_finite() || px.abs() > MAX_COMPONENT || percent.is_some_and(|p| !p.is_finite() || p.abs() > MAX_COMPONENT) {
-        return Err(INVALID);
-    }
-    if !math && nonnegative && (px < 0.0 || percent.is_some_and(|p| p < 0.0)) {
-        return Err(INVALID);
+    for n in distance.viewport.into_iter().chain([distance.px]).chain(percent) {
+        if !n.is_finite() || n.abs() > MAX_COMPONENT || (!math && nonnegative && n < 0.) {
+            return Err(INVALID);
+        }
     }
     Ok(match percent {
-        Some(percent) if math => Length::Calc { px, percent, nonnegative },
-        Some(p) => Length::Percent(p),
-        None => Length::Px(if nonnegative { px.max(0.0) } else { px }),
+        Some(percent) if math => SpecifiedLength::Calc { distance, percent },
+        Some(p) => SpecifiedLength::Percent(p),
+        None => SpecifiedLength::Length(distance),
     })
 }
 
@@ -166,7 +186,47 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::values::length;
+    use crate::{Length, TEST_VIEWPORT, Viewport};
+    use crate::values;
+
+    fn length(text: &str, kind: LengthKind) -> Result<Length> {
+        Ok(values::length(text, kind)?.compute(TEST_VIEWPORT, kind))
+    }
+
+    #[test]
+    fn viewport_units_recompute_for_each_orientation() -> Result<()> {
+        let portrait = Viewport { width: 300, height: 900 };
+        for prefix in ["", "s", "l", "d"] {
+            for (axis, wide, tall) in [
+                ("vw", 100., 37.5), ("vi", 100., 37.5), ("vh", 75., 112.5),
+                ("vb", 75., 112.5), ("vmin", 75., 37.5), ("vmax", 100., 112.5),
+            ] {
+                let text = format!("12.5{prefix}{axis}");
+                let parsed = values::length(&text, LengthKind::Size)?;
+                assert_eq!(parsed.compute(TEST_VIEWPORT, LengthKind::Size), Length::Px(wide), "{text}");
+                assert_eq!(parsed.compute(portrait, LengthKind::Size), Length::Px(tall), "{text}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_font_viewport_and_percentage_math_defers_the_range_check() -> Result<()> {
+        for (text, px) in [
+            ("1em", 16.), ("0rem", 0.), ("20vh", 120.), ("calc(1px + 20em)", 321.),
+            ("calc(1rem / 2 + 2 * (3vw - 1vh))", 44.), ("calc(1vmin - 1vmax)", 0.),
+        ] {
+            assert_eq!(length(text, LengthKind::Size)?, Length::Px(px), "{text}");
+        }
+        let mixed = length("calc(50% + .5em - 10vw)", LengthKind::Padding)?;
+        assert_eq!(mixed.resolve(None), None);
+        assert_eq!(mixed.resolve(Some(100.)), Some(0.));
+        assert_eq!(mixed.resolve(Some(200.)), Some(28.));
+        let margin = length("calc(1vmin - 1vmax)", LengthKind::Margin)?;
+        assert_eq!(margin, Length::Px(-2.));
+        assert_eq!(length("calc(3vh + 0%)", LengthKind::Size)?.resolve(None), None);
+        Ok(())
+    }
 
     #[test]
     fn absolute_units_share_the_css_pixel_scale() {
@@ -231,14 +291,16 @@ mod tests {
     #[test]
     fn reject_malformed_or_unsupported_lengths() {
         for text in [
-            "1.px", "1.e2px", "1 px", "1e+px", "px", "1", "1em", "0rem", "20vh",
+            "1.px", "1.e2px", "1 px", "1e+px", "px", "1", "1ex", "0ch", "20lh", "1rex",
+            "2cap", "1ic", "10rlh", "1dpx", "3ssvw", "3vmaxx", "1e999vh", "1e7vw", "-1vi",
             "calc()", "calc(7px * up)", "calc([])", "calc(0)", "calc(0 + 5px)",
             "calc(2px*3px)", "calc(4px / 0)", "calc(4px / (1 - 1))", "calc(1 / 2px)",
             "calc(5px +2px)", "calc(5px+ 2px)", "calc(5px-2px)", "calc(5px -2px)",
             "calc(+ 2px)", "calc(-(2px))", "calc(5px 2px)", "calc(1px + )",
             "calc(1px))", "calc(1px)px", "calc(1px + (2px)", "calc(10px + auto)",
             "calc(1px * 1e9999)", "calc(1px / 1e-320)", "calc(1e6px + 1px)",
-            "calc(1px + 20em)", "calc(1px / 30% * 20px)", "calc(1px + 2s)",
+            "calc(1px + 20rch)", "calc(1px / 30% * 20px)", "calc(1px + 2s)",
+            "calc(2vw * 3vh)", "calc(1vw / 2vh * 3px)", "calc(1e6vmax + 1vmax)",
         ] {
             assert!(matches!(length(text, LengthKind::Size), Err(Unsupported(_))), "{text}");
         }
