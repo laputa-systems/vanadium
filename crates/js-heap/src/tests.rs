@@ -278,6 +278,9 @@ fn impossible_byte_length_stops_before_allocation() {
 fn bytes_limits_and_cleanup() {
     let heap = Heap::new(128, false);
     let bytes = heap.bytes(64).unwrap().borrow().unwrap();
+    assert!(heap.allocated() > 128);
+    assert!(heap.used() <= 128);
+    assert!(!heap.limit_pending());
     assert!(bytes.write(60, &[1, 2, 3, 4]));
     assert!(!bytes.write(usize::MAX, &[0]));
     let mut out = [0; 4];
@@ -309,4 +312,59 @@ fn shared_field_holds_a_counted_copy() {
     heap.collect_with(&(), false);
     assert_eq!(copy.as_slice(), [12]);
     assert_eq!(Rc::strong_count(&copy), 1);
+}
+
+fn backing_storage(stress: bool) {
+    const BLOCK: usize = 64 * 1024;
+    const HALF: usize = BLOCK / 2;
+    let heap = Heap::new(8 * BLOCK, stress);
+    assert_eq!((heap.used(), heap.allocated()), (0, 0));
+
+    let first = heap.alloc([0u8; HALF]).borrow().unwrap();
+    assert_eq!((heap.used(), heap.allocated()), (HALF, BLOCK));
+    let second = heap.alloc([0u8; HALF]).borrow().unwrap();
+    assert_eq!((heap.used(), heap.allocated()), (BLOCK, BLOCK));
+    let third = heap.alloc([0u8; HALF]).borrow().unwrap();
+    assert_eq!((heap.used(), heap.allocated()), (BLOCK + HALF, 2 * BLOCK));
+
+    // The older block now has only its second slot occupied. Its first
+    // slot stays available for reuse until the last survivor is gone.
+    drop(first);
+    heap.collect_with(&(), false);
+    assert_eq!((heap.used(), heap.allocated()), (BLOCK, 2 * BLOCK));
+    let reused = heap.alloc([0u8; HALF]).borrow().unwrap();
+    let fourth = heap.alloc([0u8; HALF]).borrow().unwrap();
+    assert_eq!((heap.used(), heap.allocated()), (2 * BLOCK, 2 * BLOCK));
+    drop((second, reused));
+    heap.collect_with(&(), false);
+    assert_eq!((heap.used(), heap.allocated()), (BLOCK, BLOCK));
+
+    let large = heap.alloc([0u8; HALF + 1]).borrow().unwrap();
+    assert_eq!(heap.allocated(), BLOCK + HALF + 1);
+    drop((third, fourth, large));
+    // Reading the counters must not trigger collection.
+    assert_eq!(heap.allocated(), BLOCK + HALF + 1);
+    heap.collect_with(&(), false);
+    assert_eq!((heap.used(), heap.allocated()), (0, 0));
+
+    let a = heap.bytes(12).unwrap().borrow().unwrap();
+    let b = heap.bytes(90000).unwrap().borrow().unwrap();
+    assert_eq!(heap.used(), 2 * size_of::<Bytes>() + 90012);
+    assert_eq!(heap.allocated(), BLOCK + 90012);
+    drop(b);
+    heap.collect_with(&(), false);
+    assert_eq!(heap.allocated(), BLOCK + 12);
+    drop(a);
+    heap.collect_with(&(), false);
+    assert_eq!(heap.allocated(), 0);
+}
+
+#[test]
+fn allocated_counts_shared_sparse_and_dedicated_blocks() {
+    backing_storage(false);
+}
+
+#[test]
+fn allocated_under_stress_collection() {
+    backing_storage(true);
 }

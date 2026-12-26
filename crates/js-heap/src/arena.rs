@@ -90,6 +90,23 @@ pub(crate) struct Arena {
 }
 
 impl Arena {
+    pub(crate) fn allocated(&self) -> usize {
+        // Records are ordered by slot address. Blocks are disjoint, so even
+        // when the first slot is free, all survivors in a block are adjacent.
+        // After trim every retained block has at least one such record.
+        let mut previous = None;
+        let mut bytes = 0;
+        for record in self.records.values() {
+            if previous != Some(record.block.pointer) {
+                bytes += record.block.layout.size();
+                previous = Some(record.block.pointer);
+            }
+            // The slot itself is already included in the backing block.
+            bytes += record.charge - record.layout.size();
+        }
+        bytes
+    }
+
     pub fn insert<T: Trace>(&mut self, layout: Layout, charge: usize, init: impl FnOnce(NonNull<u8>) -> T) -> usize {
         let (block, pointer) = if layout.size() > BLOCK / 2 {
             let block = Block::new(layout);

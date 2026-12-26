@@ -96,7 +96,25 @@ impl Heap {
 
     pub fn limit_pending(&self) -> bool { self.0.pending.get() }
     pub fn take_limit(&self) -> bool { self.0.pending.replace(false) }
+    /// Current charge against the heap limit, including uncollected garbage.
     pub fn used(&self) -> usize { self.0.arena.borrow().used }
+
+    /// Bytes of arena backing storage plus charged out-of-line data.
+    ///
+    /// Includes unused slots in retained blocks, so this can exceed both
+    /// [Self::used] and the heap limit. Excludes bookkeeping and allocator
+    /// overhead. This is independent of process resident memory.
+    ///
+    /// Walks allocation records without collecting or allocating.
+    ///
+    /// ```
+    /// let heap = js_heap::Heap::new(1024, false);
+    /// let value = heap.alloc(7u32);
+    /// assert_eq!(heap.used(), 4);
+    /// assert!(heap.allocated() >= heap.used());
+    /// assert_eq!(*value.borrow().unwrap(), 7);
+    /// ```
+    pub fn allocated(&self) -> usize { self.0.arena.borrow().allocated() }
 
     pub fn alloc<T: Trace>(&self, value: T) -> Gc<T> {
         let layout = layout_of::<T>();
