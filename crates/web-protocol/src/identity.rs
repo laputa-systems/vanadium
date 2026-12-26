@@ -8,6 +8,7 @@ const MAX_USER_AGENT: usize = 4096;
 const MAX_PLATFORM: usize = 256;
 const MAX_LANGUAGE: usize = 128;
 const MAX_LANGUAGES: usize = 32;
+const _: () = assert!(MAX_LANGUAGES <= u8::MAX as usize);
 pub(super) const MAX_PAYLOAD: usize =
     2 + MAX_USER_AGENT + 2 + MAX_PLATFORM + 1 + MAX_LANGUAGES * (2 + MAX_LANGUAGE);
 
@@ -22,14 +23,19 @@ pub enum IdentityError {
     MissingLanguage,
 }
 
-impl fmt::Display for IdentityError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl IdentityError {
+    /// Return the diagnostic for a host that accepts only static messages.
+    pub const fn message(self) -> &'static str {
+        match self {
             Self::Limit => "navigator identity exceeds the size limit",
             Self::InvalidValue => "invalid navigator value",
             Self::MissingLanguage => "missing navigator language",
-        })
+        }
     }
+}
+
+impl fmt::Display for IdentityError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.message()) }
 }
 
 impl std::error::Error for IdentityError {}
@@ -99,7 +105,8 @@ impl Identity {
     pub(super) fn write(&self, out: &mut Vec<u8>) -> Result<(), Error> {
         append_text(out, &self.user_agent)?;
         append_text(out, &self.platform)?;
-        out.push(u8::try_from(self.languages.len()).map_err(|_| Error::PacketTooLarge)?);
+        // Construction bounds this immutable list by MAX_LANGUAGES, which fits in one byte.
+        out.push(self.languages.len() as u8);
         for language in &self.languages { append_text(out, language)?; }
         Ok(())
     }
@@ -117,5 +124,27 @@ impl Identity {
         let mut languages = Vec::with_capacity(count);
         for _ in 0..count { languages.push(field(reader, MAX_LANGUAGE)?); }
         Self::new(user_agent, platform, languages).map_err(Error::InvalidIdentity)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validated_language_count_occupies_one_byte() {
+        for count in 1..=32 {
+            let identity = Identity::new("A".into(), "B".into(), vec!["fr".into(); count]).unwrap();
+            let mut payload = Vec::new();
+            identity.write(&mut payload).unwrap();
+            assert_eq!(usize::from(payload[6]), count, "language count {count}");
+            let mut reader = Reader(&payload);
+            assert_eq!(Identity::read(&mut reader), Ok(identity), "language count {count}");
+            reader.finish().unwrap();
+        }
+        for count in [33, 255, 256] {
+            let languages = vec!["fr".into(); count];
+            assert_eq!(Identity::new("A".into(), "B".into(), languages), Err(IdentityError::Limit), "{count}");
+        }
     }
 }

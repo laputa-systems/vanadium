@@ -159,6 +159,10 @@ fn deep_subtrees_unwind_to_the_next_sibling_at_the_node_limit() {
     let last = web_protocol::MAX_NODES - 1;
     assert_eq!(snapshot.as_slice()[last].parent, 3);
     assert_eq!(snapshot.as_slice()[last].key.get(), web_protocol::MAX_NODES as u32);
+    let bytes = web_protocol::encode_snapshot(snapshot.as_slice()).unwrap();
+    let decoded = web_protocol::decode_snapshot(&bytes).unwrap();
+    assert_eq!(decoded[0].key, std::num::NonZeroU32::MIN);
+    assert_eq!(decoded[last].key, snapshot.as_slice()[last].key);
     assert_eq!(query(&page, 4, "input"), None);
     assert_eq!(query(&page, 3, "input"), Some(last as u32));
     assert_eq!(page.outer_html(4).unwrap(), html.strip_suffix("<input>").unwrap());
