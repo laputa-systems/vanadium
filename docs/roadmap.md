@@ -2,11 +2,13 @@
 
 ## Status
 
-**2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers, the regexp engine, heap, parser and runtime landed. None has standalone test262 cases. Core is claimed. The shell on main still reports unsupported evaluation.
+**2026-12-26: H3 verification.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. At `eedb47b` all twelve pilot units appeared in `make next`. Finish the measurements and review below before starting H4.
 
-The parser accepts all 32 top-level helpers and 116 harness scripts. At `08795dc` it classified all 2170 core cases correctly, including 402 expected parse errors. The core lane ran arithmetic, a function call and an exception under forced collection. At `73e88d7` it passed 1603 cases, reported 567 unsupported and passed three stressed samples. Work on host services and missing intrinsic tables continues. [Waits](../conformance/waiting.tsv) expire as dependencies land. All the tests still run at core acceptance and every pass counts.
+The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
 
-For W1, Manganese `1bc26ff7` exports a target for 289 documents from `oracle/harness/wpt`. The [page shell](page-shell.md) can start in parallel with core. The first page needs both. The grader and the rest of the kept surface are open.
+At `eedb47b`, 28 of the 32 top-level helpers loaded. Two of the four others belong to excluded suites. The admitted helpers still need classes and async functions. Six of eleven SpiderMonkey helpers loaded. The rest need Float64Array, Symbol.for, destructuring or classes. The first full run had 27643 passes, 4068 failures and 61293 unsupported results, with no regressions, crashes or timeouts. It exposed global and switch binding bugs fixed at `d18ebae` and arrow parameter and declaration grammar bugs addressed at `83dccdd`.
+
+For W1, Manganese `a4d98d10` exports a target for 289 documents. The [page shell and grader](page-shell.md) are on main. At `1248d7d` the grader requires 10847 subtests and checks 279 observations. The shell reports unsupported rendering for all 289 documents. Extend coverage to reference pairs and the rest of the kept surface. The first page will use the same shell.
 
 Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
@@ -71,7 +73,7 @@ Requirements beyond the units' own acceptance:
 
   If the scan misses a case, add an explicit scoped root there and state the rule in the contract. If that is not enough, stop and correct the contract before any worker starts.
 - **Stress.** At `7e83eb8`, the 222 harness cases took 1.47 s normally and 465.61 s with collection at each allocation in a shared-host screen. Results matched. The collector improvement at `f2ebc2b` reduced the CPU cost of a single stressed assertion about fivefold. Run a sample before accepting a unit. The first, middle and last passing cases in suite order are repeated, preferring positive cases. Use `climb run --gc-stress` for a wider check.
-- **Speed.** Measure the build limits below on Threadripper, with stock rustc and with Forge. The Forge repository's tools lock at `2487a256` selects release `a64817340a324123b77c432f0c6c04350fe098a2`. Its x86-64 musl archive and the matching nightly of 2026-11-09 built the empty shell with fallback disabled. This only checks setup.
+- **Speed.** The Forge tools lock at `2487a256` selects release `a64817340a324123b77c432f0c6c04350fe098a2`. On Threadripper with four processors, the first warm screen at `8ddaa8d` took 0.50 s after a builtin edit, 1.87 s after a runtime edit and 55.56 s for the core unit with stock rustc. Strict Forge with the nightly of 2026-11-09 took 0.42 s, 0.79 s and 58.17 s. Both ran the real unit and stressed samples. Repeat on the integrated tree. Shared load leaves the absolute limits and compiler choice open.
 
 H3 is done when `make next` offers the 12 pilot units and the build limits hold.
 
