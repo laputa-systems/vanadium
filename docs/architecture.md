@@ -27,7 +27,7 @@ In layers, from the bottom:
 5. **`js-engine`:** the one interface for embedders. `vsh` and the web crates use nothing below it.
 6. **`web-*`:** the page. Their rows are a first draft, to be settled when that work starts.
 
-The browser is another repository, Manganese. It depends on this one, never the reverse. The leaf crates it already has, such as shaping, rasterizing and image decoding, move here when the web crates start.
+The browser is another repository, Manganese. It depends on this one, never the reverse. The leaf crates it already has, such as shaping, rasterizing and image decoding, move here when the web crates start. The libraries moved from Manganese retain [its Apache-2.0 license](../LICENSE.manganese). The embedder supplies font bytes to both the shell and the browser. The engine never opens a font path.
 
 ## Values
 

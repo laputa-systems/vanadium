@@ -81,6 +81,10 @@ web-document-view	expert	web-node-messages web-dom-errors web-form-markup web-in
 web-cancel	expert	web-interrupt web-node-messages	crates/web-protocol crates/web-page/src/scripts.rs crates/web-page/tests/preload.rs crates/wsh	-	-
 web-node-api	expert	web-dom-errors	crates/web-dom crates/web-api-dom crates/web-page/tests/nodes.rs	-	-
 web-background-clip	expert	web-block-edges web-ink	crates/web-css crates/web-layout crates/web-paint	-	-
+web-font-leaves	expert	web-ink	crates/web-raster-2d crates/web-shaping crates/web-glyph-outlines crates/web-glyph-masks crates/web-font	-	-
+web-viewport-lengths	expert	web-background-clip	crates/web-css crates/web-layout	-	-
+web-node-lists	expert	web-node-api	crates/web-dom crates/web-api-dom crates/web-page/tests/node_lists.rs	-	-
+web-image-markup	expert	web-document-view	crates/web-html crates/web-page/tests/replaced.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

@@ -9,6 +9,11 @@ js-builtins-*	js-heap js-numbers js-regexp js-runtime	One builtin family each
 js-engine	js-*	Puts the crates above together and offers them to embedders
 vsh	js-engine shell-interrupt	The test shell
 web-protocol	-	Every message between a page and the browser process
+web-raster-2d	tiny-skia	Paths, coverage and frame replay
+web-shaping	harfrust read-fonts skrifa	OpenType shaping and metrics
+web-glyph-outlines	skrifa	Font scaling and hinted outlines
+web-glyph-masks	web-glyph-outlines web-raster-2d	Subpixel glyph rasterization
+web-font	web-shaping web-glyph-outlines web-glyph-masks web-dom web-layout web-paint	Font and mask adapter for supplied face bytes
 web-dom	js-engine	Nodes, ranges, events, mutation records
 web-html	web-dom js-engine	HTML and XML parsers and serializers
 web-css	web-dom js-engine	Style sheets, selectors, the cascade
