@@ -203,6 +203,55 @@ impl Index {
     pub fn handle(&self, number: usize) -> Result<Gc<Node>> {
         self.nodes.get().get(number).ok_or(Error::Limit)
     }
+
+    fn node(&self, number: usize) -> Result<Lease<Node>> {
+        self.handle(number)?.borrow().ok_or(Error::Limit)
+    }
+
+    /// Iterate over direct children present at the time of the call, in tree order.
+    /// The index traces the list even while the parser has the parent open.
+    ///
+    /// # Errors
+    /// Missing nodes and inconsistent child links return [`Error::Limit`].
+    pub fn children(&self, parent: usize) -> Result<impl DoubleEndedIterator<Item = Result<(usize, Lease<Node>)>> + '_> {
+        let children = self.node(parent)?.children.get();
+        let len = children.len();
+        if len > self.count() { return Err(Error::Limit); }
+        Ok((0..len).map(move |i| {
+            let child = children.get(i).and_then(Gc::borrow).ok_or(Error::Limit)?;
+            let number = child.number.get();
+            if number <= parent || number >= self.count() || child.parent() != Some(parent) {
+                return Err(Error::Limit);
+            }
+            Ok((number, child))
+        }))
+    }
+
+    /// Read the first HTML title's child text and collapse ASCII whitespace.
+    /// Does not look up script properties or invoke callbacks.
+    ///
+    /// # Errors
+    /// Returns [`Error::Limit`] for an invalid tree or more than 1 MiB of title text.
+    pub fn title(&self) -> Result<String> {
+        for i in 1..self.count() {
+            if !matches!(&*self.node(i)?.data(), Data::Element(e) if e.tag == "title") { continue; }
+            let mut title = String::new();
+            let mut space = false;
+            let mut remaining = 1usize << 20;
+            for child in self.children(i)? {
+                let data = child?.1.data();
+                let Data::Text(text) = &*data else { continue; };
+                remaining = remaining.checked_sub(text.len()).ok_or(Error::Limit)?;
+                for ch in text.chars() {
+                    if ch.is_ascii_whitespace() { space = !title.is_empty(); continue; }
+                    if space { title.push(' '); space = false; }
+                    title.push(ch);
+                }
+            }
+            return Ok(title);
+        }
+        Ok(String::new())
+    }
 }
 
 /// The index stays leased even across collections triggered by a resource callback.
@@ -240,8 +289,14 @@ impl<'a> Tree<'a> {
     /// # Errors
     /// Returns [`Error::Limit`] for an out-of-bounds or unavailable node.
     pub fn node(&self, number: usize) -> Result<Lease<Node>> {
-        self.index.handle(number)?.borrow().ok_or(Error::Limit)
+        self.index.node(number)
     }
+
+    /// Read the live document's title without evaluating JavaScript.
+    ///
+    /// # Errors
+    /// See [`Index::title`].
+    pub fn title(&self) -> Result<String> { self.index.title() }
 
     /// Parent of the next insertion.
     pub fn current(&self) -> usize { self.current }
@@ -343,6 +398,42 @@ mod tests {
         let Data::Element(original) = &*snapshot else { panic!() };
         assert_eq!(original.attr("id"), Some("old"));
         assert_eq!(node.update_attribute("id", None, remaining), Ok(ATTRIBUTE_BUDGET));
+    }
+
+    #[test]
+    fn title_reads_only_direct_text_of_the_first_title() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        let element = |tag: &str| Data::Element(Element { tag: tag.into(), attributes: Buf::new() });
+        assert_eq!(tree.title().unwrap(), "");
+        tree.append(element("title")).unwrap();
+        tree.append(Data::Text(" \tOne".into())).unwrap();
+        tree.append(Data::Comment("hidden".into())).unwrap();
+        tree.append(element("span")).unwrap();
+        tree.append(Data::Text("hidden".into())).unwrap();
+        tree.close().unwrap();
+        tree.append(Data::Text("word \n".into())).unwrap();
+        assert_eq!(tree.title().unwrap(), "Oneword");
+        tree.append(Data::Text("\x0c next\u{a0} \t".into())).unwrap();
+        tree.close().unwrap();
+        tree.append(element("title")).unwrap();
+        tree.append(Data::Text("other".into())).unwrap();
+        cx.heap().collect();
+        assert_eq!(tree.title().unwrap(), "Oneword next\u{a0}");
+    }
+
+    #[test]
+    fn title_rejects_oversized_text_and_inconsistent_links() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        tree.append(Data::Element(Element { tag: "title".into(), attributes: Buf::new() })).unwrap();
+        tree.append(Data::Text("a".repeat(1 << 20))).unwrap();
+        tree.append(Data::Text("b".into())).unwrap();
+        assert_eq!(tree.title(), Err(Error::Limit));
+        let index = tree.index().borrow().unwrap();
+        assert!(index.children(tree.count()).is_err());
+        tree.node(2).unwrap().parent.set(Some(index.handle(0).unwrap()));
+        assert!(matches!(index.children(1).unwrap().next(), Some(Err(Error::Limit))));
     }
 
     #[test]
