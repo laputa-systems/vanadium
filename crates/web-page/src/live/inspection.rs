@@ -177,7 +177,7 @@ fn live_copy_matches_the_wire_boundary_including_every_record_kind() {
         tree.close()?;
         let scripts = Scripts::new(&cx, &tree)?;
         let loaded = Loaded { tree, styles: web_css::Styles::default() };
-        Page { cx: &cx, loaded, scripts }.snapshot()
+        Page { cx: &cx, loaded, scripts, scroll: Default::default() }.snapshot()
     };
     let fixed = encode_snapshot(snapshot(0).unwrap().as_slice()).unwrap().len();
     let exact = snapshot(MAX_DOM - fixed).unwrap();

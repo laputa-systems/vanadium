@@ -1,9 +1,10 @@
 //! Desktop layout controls at device scale one. Geometry is document-relative.
 
-use js_engine::{Context, Stop, TerminationFlag};
+use js_engine::{Buf, Context, Stop, TerminationFlag};
 use web_css::Styles;
 use web_dom::{Error, Result};
 use web_layout::{Extent, Font, Glyph, Layout, Metrics};
+use web_page::{Answer, Destination, Error as PageError, FormResponse, Host, Page, Resource, Viewport};
 use web_paint::{Mask, Masks, Offset};
 
 fn measure(cx: &Context, html: &str, width: u32, height: u32) -> Result<Layout> {
@@ -343,4 +344,130 @@ fn compressed_tracks_clip_at_the_viewport_and_keep_the_corner_clear() -> Result<
         }
     }
     Ok(())
+}
+
+struct Offline;
+
+impl Host for Offline {
+    type Bytes = &'static [u8];
+
+    fn load(&mut self, _: &str, _: &str, _: Destination) -> std::result::Result<Resource<Self::Bytes>, PageError> {
+        panic!("unexpected load")
+    }
+
+    fn submit_form(&mut self, _: &str, _: &str, _: &[u8]) -> std::result::Result<FormResponse, PageError> {
+        panic!("unexpected submission")
+    }
+
+    fn publish(&mut self, _: &str, _: u32, _: &[u16]) -> std::result::Result<(), PageError> {
+        panic!("unexpected publication")
+    }
+
+    fn present(&mut self, _: Answer<'_>) -> std::result::Result<(), PageError> {
+        panic!("unexpected presentation")
+    }
+}
+
+fn units(value: &str) -> Buf<u16> {
+    let mut text = Buf::new();
+    for unit in value.encode_utf16() { text.push(unit); }
+    text
+}
+
+const DESKTOP: Viewport = Viewport { width: 800, height: 600, scale: 1 };
+
+#[test]
+fn hydrogen_reveal_centers_disjoint_targets_and_keeps_overlapping_intervals_nearby() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    for (height, offsets) in [
+        (52, &[(0,726), (400,726), (401,452), (499,499), (1051,1000), (1052,726)][..]),
+        (600, &[(0,1000), (1000,1000), (1100,1000)]),
+        (620, &[(0,1010), (401,1000), (1010,1010), (1619,1020), (1620,1010)]),
+        (1600, &[(0,1500), (700,1000), (1620,1620), (2800,1500)]),
+        (0, &[(0,701), (401,401), (1000,1000), (1001,701)]),
+    ] {
+        let html = format!("<!doctype html><body style='margin:0'><div style='height:1000px'></div>\
+            <div id=t style='height:{height}px;width:10px'></div><div style='height:1800px'></div>\
+            <div id=hidden style='display:none'></div>");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Offline).unwrap();
+        let target = page.query_selector(0, units("#t").as_slice()).unwrap().unwrap().get();
+        let hidden = page.query_selector(0, units("#hidden").as_slice()).unwrap().unwrap().get();
+        for &(start, expected) in offsets {
+            page.scroll(DESKTOP, &mut face, 0, start).unwrap();
+            let m = page.reveal(DESKTOP, &mut face, target).unwrap();
+            assert_eq!((m.x, m.y), (0, expected), "height {height}, initial {start}");
+        }
+        let last = page.viewport(DESKTOP, &mut face).unwrap();
+        assert!(matches!(page.reveal(DESKTOP, &mut face, hidden), Err(PageError::Failed(_))));
+        assert!(page.client_rects(DESKTOP, &mut face, hidden).unwrap().as_slice().is_empty());
+        assert_eq!(page.viewport(DESKTOP, &mut face).unwrap(), last);
+    }
+}
+
+#[test]
+fn horizontal_and_vertical_reveal_use_the_same_client_as_boxes_hits_and_pixels() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = b"<!doctype html><body style='margin:0'><div style='height:1000px'></div>\
+        <div id=t style='height:50px;width:52px;margin-left:1000px;background:red'></div>\
+        <div style='height:1800px;width:3000px'></div>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let target = page.query_selector(0, units("#t").as_slice()).unwrap().unwrap();
+    for (start, expected) in [(0,634), (215,634), (216,267), (268,268), (1000,1000)] {
+        page.scroll(DESKTOP, &mut face, start, 0).unwrap();
+        let m = page.reveal(DESKTOP, &mut face, target.get()).unwrap();
+        assert_eq!((m.x, m.y, m.client_width, m.client_height), (expected,733,785,585));
+        let rects = page.client_rects(DESKTOP, &mut face, target.get()).unwrap();
+        let rect = rects.as_slice()[0];
+        assert_eq!((rect.x, rect.y), (1000. - f64::from(expected), 267.));
+        let boxes = page.boxes(DESKTOP, &mut face).unwrap();
+        let model = boxes.as_slice().iter().find(|b| b.node == target.get()).unwrap();
+        assert_eq!(model.border, rect);
+        assert_eq!(model.content, rect);
+        assert_eq!(model.padding, rect);
+        assert_eq!(model.margin.x, -f64::from(expected));
+        assert_eq!(page.hit_test(DESKTOP, &mut face, rect.x, rect.y).unwrap(), Some(target));
+        assert_eq!(page.hit_test(DESKTOP, &mut face, 785., rect.y).unwrap(), None);
+        assert_eq!(page.hit_test(DESKTOP, &mut face, rect.x, 585.).unwrap(), None);
+    }
+    let pixels = page.render(DESKTOP).unwrap();
+    assert_eq!(pixel(pixels.as_slice(), 800, 0, 267), [255, 0, 0, 255]);
+    assert_eq!(pixel(pixels.as_slice(), 800, 52, 267), [255; 4]);
+}
+
+#[test]
+fn scroll_reuses_layout_across_adapters_and_clamps_after_resize_and_script() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let view = Viewport { width: 100, height: 80, scale: 1 };
+    let html = b"<!doctype html><style>#short div{display:none}</style><body style='margin:0'>\
+        <div style='height:180px'></div><p style='margin:0'>a</p>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut first = Face { stop: None, calls: 0 };
+    assert_eq!(page.viewport(view, &mut first).unwrap().content_height, 190);
+    assert!(first.calls > 0);
+    let mut face = Face { stop: None, calls: 0 };
+    let m = page.scroll(view, &mut face, 900, 900).unwrap();
+    assert_eq!((m.x, m.y), (0,110));
+    let pixels = page.render_with_text(view, &mut face).unwrap();
+    assert_eq!(pixel(pixels.as_slice(), 100, 1, 77), [0,0,0,255]);
+    assert_eq!(page.boxes(view, &mut face).unwrap().as_slice()[0].border.y, -110.);
+    assert_eq!(face.calls, 0);
+    let larger = Viewport { height: 150, ..view };
+    assert_eq!(page.viewport(larger, &mut face).unwrap().y, 40);
+    assert!(face.calls > 0);
+    page.evaluate(units("document.body.id='short'").as_slice()).unwrap();
+    let updated = page.viewport(larger, &mut face).unwrap();
+    assert_eq!((updated.y, updated.content_height), (0,150));
+    page.evaluate(units("document.body.id=''").as_slice()).unwrap();
+    page.scroll(view, &mut face, 0, 99).unwrap();
+    let mut replacement = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    assert_eq!(replacement.viewport(view, &mut face).unwrap().y, 0);
+    assert_eq!(page.viewport(view, &mut face).unwrap().y, 99);
+    cx.termination_flag().request();
+    assert_eq!(page.scroll(view, &mut face, 0, 2), Err(PageError::Interrupted));
+    assert_eq!(page.viewport(view, &mut face).unwrap().y, 99);
+    assert_eq!(page.scroll(view, &mut face, u32::MAX, 0), Err(PageError::Limit));
+    let scaled = Viewport { scale: 2, ..view };
+    assert!(matches!(page.viewport(scaled, &mut face), Err(PageError::Unsupported(_))));
 }
