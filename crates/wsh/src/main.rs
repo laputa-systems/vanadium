@@ -4,6 +4,7 @@
 compile_error!("wsh requires x86-64 Linux with O_PATH, O_NOFOLLOW and /proc/self/fd");
 
 mod cli;
+mod form;
 mod report;
 mod resources;
 
@@ -11,7 +12,7 @@ use cli::{Action, Options};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::ExitCode;
-use web_page::{Answer, Document, Error, Host, Request, Resource, Source, Viewport};
+use web_page::{Answer, Document, Error, FormResponse, Host, Request, Resource, Source, Viewport};
 
 const VIEWPORT: Viewport = Viewport { width: 800, height: 600, scale: 1 };
 const PIXEL_BYTES: usize = VIEWPORT.width as usize * VIEWPORT.height as usize * 4;
@@ -88,11 +89,23 @@ impl Host for Shell {
         self.accept(|host| {
             host.files.request()?;
             let path = resources::resolve(base, reference)?;
+            if path == form::PATH { return Err(Error::Unavailable(path)); }
             let source = if host.request == Request::Run && path == report::PATH {
                 host.report.inject();
                 Source::HostScript(report::SCRIPT)
             } else { Source::Bytes(host.files.read(&path)?) };
             Ok(Resource { path, source })
+        })
+    }
+
+    fn submit_form(&mut self, base: &str, action: &str, body: &[u8]) -> Result<FormResponse, Error> {
+        self.accept(|host| {
+            host.files.request()?;
+            if host.request != Request::Run { return Err(Error::Unsupported("form submission")); }
+            let path = resources::resolve(base, action)?;
+            if path != form::PATH { return Err(Error::Unavailable(path)); }
+            let text = form::echo(&mut host.files, body)?;
+            Ok(FormResponse { path, text })
         })
     }
 

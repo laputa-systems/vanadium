@@ -41,6 +41,15 @@ pub struct Resource<T> {
     pub source: Source<T>,
 }
 
+/// A form navigation to a `text/plain; charset=UTF-8` document.
+#[derive(Debug, PartialEq, Eq)]
+pub struct FormResponse {
+    /// Resolved, decoded origin-relative path of the navigation.
+    pub path: String,
+    /// Display verbatim as text, even when it contains markup.
+    pub text: String,
+}
+
 /// Only the host can supply an injected script with a private binding.
 #[derive(Debug)]
 pub enum Source<T> {
@@ -102,6 +111,14 @@ pub trait Host {
     /// # Errors
     /// Returns an error for unavailable or denied resources.
     fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error>;
+
+    /// Resolve the form action against the decoded document path and POST
+    /// the exact bytes serialized by the page, regardless of form encoding.
+    ///
+    /// # Errors
+    /// Returns an error for unsupported submissions, unavailable destinations,
+    /// invalid requests, resource limits and interrupted navigation.
+    fn submit_form(&mut self, base: &str, action: &str, body: &[u8]) -> Result<FormResponse, Error>;
 
     /// Forward a host script message, preserving lone UTF-16 surrogates.
     /// The script binding rejects wrong types and numbers outside the exact u32 range.
