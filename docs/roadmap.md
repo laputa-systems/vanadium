@@ -2,9 +2,9 @@
 
 ## Status
 
-**2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers and the regexp engine landed. Neither has standalone test262 cases. Their Rust tests cover UTF-16 number conversion, signed BigInt arithmetic and bounded pattern execution. The parser and heap come next, then runtime and core. The shell still reports unsupported evaluation.
+**2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers, the regexp engine and heap landed. None has standalone test262 cases. The parser and runtime are in progress, then core. The shell still reports unsupported evaluation.
 
-Use checked cell leases as described in [Values](architecture.md#values). A copied address alone cannot guarantee that the allocation survived. The independent heap review and compiler matrix remain required before H4.
+Use checked cell leases as described in [Values](architecture.md#values). At `2b4523d` the 20 heap tests and five documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
 The builtin units still owe BigInt bitwise operations, fixed and precision formatting, and comparisons of platform power results with V8. RegExp currently reports unsupported for Unicode sets and properties, Unicode case folding, named captures, lookbehind, inline modifiers and legacy decimal or octal escapes. Extend the lower crates when needed. Do not implement second versions in builtins.
 

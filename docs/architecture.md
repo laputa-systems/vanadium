@@ -44,12 +44,12 @@ The browser is another repository, Manganese. It depends on this one, never the 
 
 - **Collector.** Mark and sweep, stopping the thread, without moving anything. Cells of one size share a 64 KiB block; large cells have blocks of their own. A generational mode may come later, so every write to a cell goes through a cell type that could hold a barrier.
 - **When it runs.** Only inside an allocation, or when the embedder asks between tasks.
-- **Stack scan.** It covers the native stack from the current position to the thread's real start, which is read from the system before the sandbox closes. First, every callee-saved register is written to the stack, on arm64 also d8 to d15. A word counts, with or without a value's tag, if it lies anywhere from the start of a cell to one past its end.
+- **Stack scan.** It covers aligned machine words from the current position to the thread's real stack start. The heap reads both bounds before the sandbox closes. First, every callee-saved register is written to the stack, on arm64 also d8 to d15. A word counts, with or without a value's tag, if it lies anywhere from the start of a cell to one past its end. A packed field can straddle two words. Hold a lease across every possible collection if an unaligned copy would otherwise be the only reference.
 - **Exact roots.** The interpreter's register stack up to its top, the job queue, and one cell that belongs to the embedder. New frames are filled with undefined first.
 - **Borrowed cells.** Each lease pins its allocation and the collector traces its fields, including during reentrant calls. Pinning does not freeze a field. Read it again after calling script. A lease keeps its allocation alive even during thread-local destruction.
 - **One per thread, as long as the thread.** Creating a second `Context` on a thread panics. References cannot be sent to another thread. The heap is freed when the thread ends, not when the `Context` is dropped, because safe code may still hold references then.
 - **Addresses.** Only `js-heap` turns a reference into bits and back, and it exposes the pointer's provenance when it does. Compressed or otherwise changed addresses are not allowed: the scan would miss them.
-- **Weak references.** The heap offers `Weak<T>` and `WeakTable<K, V>` as field types. A table entry lives as long as its key, also when the value refers to the key. `WeakRef` targets stay alive until the current job ends.
+- **Weak references.** The heap offers `Weak<T>` and `WeakTable<K, V>` as field types. A table entry lives as long as its key, also when the value refers to the key. Creating or reading a live weak reference marks its target as kept until the current job ends. Repeated reads consume no extra storage.
 
 ### Storage
 
