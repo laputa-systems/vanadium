@@ -27,6 +27,12 @@ use std::fmt;
 
 /// Script heap budget for a fresh one-shot page, in bytes.
 pub const DEFAULT_HEAP_BYTES: usize = 32 << 20;
+/// Requests per page including the document.
+pub const MAX_REQUESTS: usize = 4096;
+/// Largest individual resource accepted from a host.
+pub const MAX_RESOURCE_BYTES: usize = 16 << 20;
+/// Total bytes in the document and resources, counting repeated loads.
+pub const MAX_PAGE_BYTES: usize = 64 << 20;
 
 /// Dimensions in CSS pixels and device pixels per CSS pixel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -125,6 +131,8 @@ pub trait Host {
     type Bytes: AsRef<[u8]>;
 
     /// Resolve a reference against the decoded path of its requesting resource.
+    /// Ordinary pages require bytes for both style sheets and external classic
+    /// scripts. Only the test reporter can consume a [`Source::HostScript`].
     ///
     /// # Errors
     /// Returns an error for unavailable or denied resources.
@@ -174,7 +182,45 @@ fn stylesheet_relation(rel: &str) -> Result<bool, Error> {
     Ok(stylesheet)
 }
 
-fn sheets(tree: &web_dom::Tree<'_>, next: usize, path: &str, host: &mut impl Host,
+// The host must bound its reads before returning. Enforce the same limits for
+// all embedders at consumption and keep injected sources out of normal pages.
+struct Loader<'a, H> {
+    cx: &'a js_engine::Context,
+    host: &'a mut H,
+    path: &'a str,
+    requests_left: usize,
+    bytes_left: usize,
+}
+
+impl<'a, H: Host> Loader<'a, H> {
+    fn new(cx: &'a js_engine::Context, host: &'a mut H, path: &'a str, size: usize) -> Result<Self, Error> {
+        let bytes_left = MAX_PAGE_BYTES.checked_sub(size).ok_or(Error::Limit)?;
+        Ok(Self { cx, host, path, requests_left: MAX_REQUESTS - 1, bytes_left })
+    }
+
+    fn read(&mut self, reference: &str) -> Result<H::Bytes, Error> {
+        scripts::poll(self.cx)?;
+        if let Some((scheme, data)) = reference.split_once(':')
+            && scheme.eq_ignore_ascii_case("data") {
+            if !data.split('#').next().is_some_and(|body| body.contains(',')) {
+                return Err(Error::Failed("invalid data URL"));
+            }
+            return Err(Error::Unsupported("data URL"));
+        }
+        self.requests_left = self.requests_left.checked_sub(1).ok_or(Error::Limit)?;
+        let resource = self.host.load(self.path, reference)?;
+        scripts::poll(self.cx)?;
+        let Source::Bytes(bytes) = resource.source else {
+            return Err(Error::Unsupported("injected host script"));
+        };
+        let size = bytes.as_ref().len();
+        if size > MAX_RESOURCE_BYTES { return Err(Error::Limit); }
+        self.bytes_left = self.bytes_left.checked_sub(size).ok_or(Error::Limit)?;
+        Ok(bytes)
+    }
+}
+
+fn sheets(tree: &web_dom::Tree<'_>, next: usize, loader: &mut Loader<'_, impl Host>,
     styles: &mut web_css::Styles) -> Result<(), Error> {
     use web_dom::Data;
     for i in next..tree.count() {
@@ -192,8 +238,7 @@ fn sheets(tree: &web_dom::Tree<'_>, next: usize, path: &str, host: &mut impl Hos
         }
         if element.tag == "link" {
             let href = element.attr("href").filter(|s| !s.trim_ascii().is_empty()).ok_or(Error::Unsupported("style sheet URL"))?;
-            let resource = host.load(path, href.trim_ascii())?;
-            let Source::Bytes(bytes) = resource.source else { return Err(Error::Unsupported("script as style sheet")) };
+            let bytes = loader.read(href.trim_ascii())?;
             styles.add(bytes.as_ref())?;
         } else if node.end() > i + 1 && let Data::Text(text) = &*tree.node(i + 1)?.data() {
             styles.add(text.as_bytes())?;
@@ -215,7 +260,7 @@ pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
     run_in(&cx, document, host)
 }
 
-/// Evaluate a document with inline classic scripts in an existing agent's heap.
+/// Evaluate a document with parser-blocking classic scripts in an existing agent's heap.
 ///
 /// # Errors
 /// Returns the first load, rendering or output error. Test reporting is unsupported.

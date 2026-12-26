@@ -17,6 +17,10 @@ fn failure(cx: &Context, reason: &'static str) -> Error {
     }
 }
 
+pub(super) fn poll(cx: &Context) -> Result<(), Error> {
+    cx.poll().map_err(|_| failure(cx, "page loading"))
+}
+
 impl Scripts {
     pub(super) fn new(cx: &Context, tree: &web_dom::Tree<'_>) -> Result<Self, Error> {
         let initialize = || -> JsResult<Self> {
@@ -32,9 +36,16 @@ impl Scripts {
         initialize().map_err(|_| failure(cx, "page initialization"))
     }
 
-    pub(super) fn inline(&self, cx: &Context, text: &str) -> Result<(), Error> {
+    pub(super) fn execute(&self, cx: &Context, text: &str) -> Result<(), Error> {
+        // Check the parser's UTF-16 source limit before evaluation so a
+        // resource failure cannot be mistaken for an ordinary exception.
+        const MAX_UNITS: usize = 4 << 20;
         let mut units = Buf::new();
-        for unit in text.encode_utf16() { units.push(unit); }
+        for (i, unit) in text.encode_utf16().enumerate() {
+            if i == MAX_UNITS { return Err(Error::Limit); }
+            if i % 4096 == 0 { poll(cx)?; }
+            units.push(unit);
+        }
         cx.in_realm(self.0.realm.get(), || {
             // An uncaught exception ends that script or job. The host does
             // not yet dispatch error events. Stops still abort the load.
@@ -47,7 +58,7 @@ impl Scripts {
                 cx.poll()?;
             }
             Ok(())
-        }).map_err(|_| failure(cx, "inline script execution"))
+        }).map_err(|_| failure(cx, "script execution"))
     }
 
     pub(super) fn evaluate(&self, cx: &Context, source: &[u16]) -> Result<Value, EvaluationError> {

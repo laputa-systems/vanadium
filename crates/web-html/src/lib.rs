@@ -111,6 +111,44 @@ pub fn parse_with_scripts<'a, E: From<web_dom::Error>>(
     bytes: &[u8],
     mut run: impl FnMut(&Tree<'a>, &str) -> std::result::Result<(), E>,
 ) -> std::result::Result<Tree<'a>, E> {
+    parse_with_script_sources(cx, bytes, |tree, source| match source {
+        Script::Inline(text) => run(tree, text),
+        Script::External(_) => Err(Unsupported("external script").into()),
+    })
+}
+
+/// Source of a parser-blocking classic script.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Script<'a> {
+    /// Literal script data in the document.
+    Inline(&'a str),
+    /// A decoded src attribute, relative to the document URL.
+    External(&'a str),
+}
+
+/// Pause parsing for each complete classic script.
+/// The caller resolves external references against the document. When src is
+/// present, child text remains in the tree but never supplies executable code.
+///
+/// ```
+/// # let cx = js_engine::Context::new(8 << 20, false).map_err(|_| web_dom::Error::Limit)?;
+/// let html = b"<script src='a.js'>ignored</script><script>1</script>";
+/// let mut expected = [web_html::Script::External("a.js"), web_html::Script::Inline("1")].into_iter();
+/// web_html::parse_with_script_sources(&cx, html, |_, source| {
+///     assert_eq!(expected.next(), Some(source));
+///     Ok::<(), web_dom::Error>(())
+/// })?;
+/// assert_eq!(expected.len(), 0);
+/// # Ok::<(), web_dom::Error>(())
+/// ```
+///
+/// # Errors
+/// Returns markup and resource errors or the first callback failure.
+pub fn parse_with_script_sources<'a, E: From<web_dom::Error>>(
+    cx: &'a Context,
+    bytes: &[u8],
+    mut run: impl FnMut(&Tree<'a>, Script<'_>) -> std::result::Result<(), E>,
+) -> std::result::Result<Tree<'a>, E> {
     use Mode::*;
     if bytes.len() > 1 << 20 { return Err(Limit.into()); }
     let source = std::str::from_utf8(bytes).map_err(|_| Unsupported("document encoding"))?;
@@ -193,6 +231,7 @@ pub fn parse_with_scripts<'a, E: From<web_dom::Error>>(
                 if mode == AfterHead && tag != "body" && !metadata(&tag) {
                     ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
+                let mut external = None;
                 match tag.as_str() {
                     "html" if mode == BeforeHtml => mode = BeforeHead,
                     "head" if mode == BeforeHead => mode = Head,
@@ -210,7 +249,7 @@ pub fn parse_with_scripts<'a, E: From<web_dom::Error>>(
                             return Err(Unsupported("document metadata").into());
                         }
                     }
-                    "script" if matches!(mode, Head | AfterHead | Body) => script::classic(&element)?,
+                    "script" if matches!(mode, Head | AfterHead | Body) => external = script::classic(&element)?,
                     "title" | "style" | "link" if matches!(mode, Head | AfterHead | Body) => {}
                     _ if mode == Body => flow.start(&mut tree, &tag)?,
                     _ => return Err(Unsupported("HTML element or insertion mode").into()),
@@ -226,11 +265,16 @@ pub fn parse_with_scripts<'a, E: From<web_dom::Error>>(
                     };
                     if !text.is_empty() { tree.append(Data::Text(text.into()))?; }
                     tree.close()?;
-                    let execute = matches!(data, token::ScriptData::Closed(_)) && !text.is_empty();
-                    scripts.charge(if execute { tree.count() } else { 0 })?;
-                    if execute {
+                    let source = match (data, external.as_deref()) {
+                        (token::ScriptData::Eof(_), _) => None,
+                        (_, Some(reference)) => Some(Script::External(reference)),
+                        (_, None) if text.is_empty() => None,
+                        (_, None) => Some(Script::Inline(text)),
+                    };
+                    scripts.charge(if source.is_some() { tree.count() } else { 0 })?;
+                    if let Some(source) = source {
                         tree.checkpoint()?;
-                        run(&tree, text)?;
+                        run(&tree, source)?;
                     }
                 } else if matches!(tag.as_str(), "style" | "title") {
                     let text = token::raw(&mut input, &tag)?;
