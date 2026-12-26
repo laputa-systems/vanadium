@@ -15,7 +15,7 @@ use js_engine::{
     accessor, cell, constant, getter, method,
 };
 use web_css::SelectorQuery;
-use web_dom::{ATTRIBUTE_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
+use web_dom::{ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
 mod events;
 mod exception;
@@ -29,7 +29,7 @@ cell! { struct EventTarget: Object { first: Option<Gc<events::Listener>> } }
 cell! { struct Document: EventTarget {
     index: Gc<Index>, element_prototype: Value, text_prototype: Value, comment_prototype: Value,
     doctype_prototype: Value, list_prototype: Value, child_nodes: Value,
-    exception_prototype: Value, attribute_budget: usize,
+    exception_prototype: Value, attribute_budget: usize, character_budget: usize,
     event_prototype: Value, mouse_prototype: Value, readiness: Shared<events::ReadyState>,
     window: Option<Gc<events::Window>>
 } }
@@ -96,7 +96,8 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     let base = EventTarget::new(cx.object_base(document, None)?, None);
     let exception = exception::install(cx)?;
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
-        interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception, ATTRIBUTE_BUDGET,
+        interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception,
+        ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET,
         interfaces.event, interfaces.mouse, Shared::new(events::ReadyState::Loading), cx.global().downcast()))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));

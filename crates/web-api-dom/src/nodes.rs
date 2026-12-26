@@ -279,8 +279,25 @@ fn character_data(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 }
 
 fn set_character_data(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    character(cx, args)?;
-    Err(cx.unsupported("DOM mutation"))
+    let item = character(cx, args)?;
+    write_character_data(cx, &item, args.get(0))
+}
+
+fn write_character_data(cx: &Context, item: &ChildNode, value: Value) -> JsResult<Value> {
+    let value = if value.same_bits(Value::null()) { None } else { Some(cx.to_string(value)?) };
+    cx.poll()?;
+    let document = item.document.get().borrow().expect("the node traces its document");
+    let target = node(&index(item.document.get()), item.number.get());
+    let replace = |units: &[u16]| target.replace_character_data(units, document.character_budget.get());
+    let remaining = match value {
+        Some(string) => cx.with_str(string, replace)?,
+        None => replace(&[]),
+    }.map_err(|error| match error {
+        web_dom::Error::Limit => cx.range_error("Character data storage limit"),
+        web_dom::Error::Unsupported(feature) => cx.unsupported(feature),
+    })?;
+    document.character_budget.set(remaining);
+    Ok(Value::undefined())
 }
 
 fn node_value(cx: &Context, args: Args<'_>) -> JsResult<Value> {
@@ -307,8 +324,12 @@ fn set_text_content(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 }
 
 fn set_node_value(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    if args.this().downcast::<CharacterData>().is_some() {
+        let item = character(cx, args)?;
+        let value = if nullish(args.get(0)) { Value::null() } else { args.get(0) };
+        return write_character_data(cx, &item, value);
+    }
     receiver(cx, args.this())?;
-    if args.this().downcast::<CharacterData>().is_some() { return Err(cx.unsupported("DOM mutation")); }
     // The nullable DOMString is converted even for node kinds with no value.
     if !nullish(args.get(0)) { cx.to_string(args.get(0))?; }
     Ok(Value::undefined())

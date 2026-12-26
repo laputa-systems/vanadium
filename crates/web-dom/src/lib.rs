@@ -50,6 +50,9 @@ pub const MAX_NODES: usize = 8192;
 /// Maximum growth in live attribute storage per document beyond its source.
 pub const ATTRIBUTE_BUDGET: usize = 1 << 20;
 
+/// Maximum growth in live UTF-8 text and comment bytes per document.
+pub const CHARACTER_DATA_BUDGET: usize = 1 << 20;
+
 /// The HTML tokenizer admits names up to 128 UTF-8 bytes.
 pub const MAX_ATTRIBUTE_NAME: usize = 128;
 
@@ -127,6 +130,35 @@ impl fmt::Debug for Node {
 impl Node {
     /// Snapshot without managed references. Read it again after running script.
     pub fn data(&self) -> impl Deref<Target = Data> + use<> { self.data.get().get() }
+
+    /// Replace text or comment data and return the remaining document budget.
+    ///
+    /// Start with [`CHARACTER_DATA_BUDGET`]. Existing snapshots retain the old data.
+    ///
+    /// # Errors
+    /// Rejects non-character nodes, unpaired surrogates, excess growth and changes
+    /// requiring stylesheet invalidation. Failure leaves the node unchanged.
+    pub fn replace_character_data(&self, units: &[u16], remaining: usize) -> Result<usize> {
+        let data = self.data();
+        let (old, kind): (&str, fn(String) -> Data) = match &*data {
+            Data::Text(text) => (text, Data::Text),
+            Data::Comment(text) => (text, Data::Comment),
+            _ => return Err(Error::Unsupported("non-character node")),
+        };
+        let available = remaining.checked_add(old.len()).ok_or(Error::Limit)?;
+        if units.len() > available { return Err(Error::Limit); }
+        let mut text = String::from_utf16(units)
+            .map_err(|_| Error::Unsupported("unpaired surrogate in character data"))?;
+        if text == old { return Ok(remaining); }
+        if let Some(parent) = self.parent.get().and_then(Gc::borrow)
+            && matches!(&*parent.data(), Data::Element(element) if element.tag == "style") {
+            return Err(Error::Unsupported("style sheet mutation"));
+        }
+        let remaining = available.checked_sub(text.len()).ok_or(Error::Limit)?;
+        text.shrink_to_fit();
+        self.data.set(Shared::new(kind(text)));
+        Ok(remaining)
+    }
 
     /// Replace or remove a normalized HTML attribute, returning the document's
     /// remaining growth budget. The caller starts with [`ATTRIBUTE_BUDGET`].
@@ -410,6 +442,23 @@ mod tests {
         }
         let Data::Element(element) = &*node.data() else { unreachable!() };
         assert!(element.attributes.as_slice().is_empty());
+    }
+
+    #[test]
+    fn character_snapshots_and_byte_charges_survive_replacement() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        tree.append(Data::Comment("a".into())).unwrap();
+        let node = tree.node(1).unwrap();
+        let original = node.data();
+        let remaining = node.replace_character_data(&[0xd83d, 0xde00], 3).unwrap();
+        assert_eq!(remaining, 0);
+        assert_eq!(node.replace_character_data(&[0x800, 0x800], remaining), Err(Error::Limit));
+        assert_eq!(node.replace_character_data(&[0xdc00], remaining),
+            Err(Error::Unsupported("unpaired surrogate in character data")));
+        assert!(matches!(&*node.data(), Data::Comment(text) if text == "😀"));
+        assert_eq!(node.replace_character_data(&[], remaining), Ok(4));
+        assert!(matches!(&*original, Data::Comment(text) if text == "a"));
     }
 
     #[test]
