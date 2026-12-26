@@ -160,10 +160,13 @@ fn version_one_page_packets() {
             &[5, 5, 8, 7, 6, 5, 4, 3, 2, 1][..], None),
         (FromPage::Evaluated { id, value: Primitive::String { bytes: 0x1002 } },
             &[5, 6, 2, 16, 0, 0][..], Some(0x1002)),
+        (FromPage::Evaluated { id, value: Primitive::BigInt { bytes: 0x10203 } },
+            &[5, 7, 3, 2, 1, 0][..], Some(0x10203)),
         (FromPage::Title { id, bytes: 0x1020 }, &[6, 0x20, 0x10, 0, 0][..], Some(0x1020)),
         (FromPage::Thrown { id, value: Primitive::Number((-0.0_f64).to_bits()) },
             &[7, 5, 0, 0, 0, 0, 0, 0, 0, 128][..], None),
         (FromPage::Thrown { id, value: Primitive::String { bytes: 0 } }, &[7, 6, 0, 0, 0, 0][..], Some(0)),
+        (FromPage::Thrown { id, value: Primitive::BigInt { bytes: 1 } }, &[7, 7, 1, 0, 0, 0][..], Some(1)),
         (FromPage::Serialized { id, bytes: 0x1021 }, &[8, 0x21, 0x10, 0, 0][..], Some(0x1021)),
     ] {
         let mut packet = b"VP\x01\x02".to_vec();
@@ -204,7 +207,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             failure[13] = tag;
             assert_eq!(FromPage::decode(&failure), Err(Error::UnknownFailure(tag)));
         }
-        if !(1..=6).contains(&tag) {
+        if !(1..=7).contains(&tag) {
             thrown[13] = tag;
             assert_eq!(FromPage::decode(&thrown), Err(Error::UnknownPrimitive(tag)));
             primitive[13] = tag;
@@ -571,6 +574,7 @@ fn thrown_primitives_keep_the_return_value_representation() {
         Primitive::Undefined, Primitive::Null, Primitive::Boolean(false), Primitive::Boolean(true),
         Primitive::Number(f64::INFINITY.to_bits()), Primitive::Number(f64::NEG_INFINITY.to_bits()),
         Primitive::Number(0xfff8_1234_5678_9abc), Primitive::String { bytes: 6 },
+        Primitive::BigInt { bytes: 17 },
     ] {
         let thrown = FromPage::Thrown { id, value };
         let returned = FromPage::Evaluated { id, value };
@@ -2092,4 +2096,79 @@ fn structured_values_charge_names_strings_and_framing_before_copying() {
     }
     assert_eq!(decode_value(b"VV\x01\x06\x01\0\0\0\x05\xff\xff\xff\xff"), Err(Error::Truncated));
     assert_eq!(decode_value(b"VV\x01\x07\x01\0\0\0\xff\xff\xff\xff\x01"), Err(Error::Truncated));
+}
+
+#[test]
+fn bigint_results_round_trip_without_floating_point_conversion() {
+    let id = ID;
+    let huge = "9".repeat(400);
+    for text in ["0", "1", "-1", "9007199254740993", "-9007199254740993", &huge] {
+        let value = Primitive::BigInt { bytes: text.len() as u32 };
+        assert_eq!(value.bigint_text(text.as_bytes()), Ok(text), "{text}");
+        for reply in [FromPage::Evaluated { id, value }, FromPage::Thrown { id, value }] {
+            assert_eq!(reply.attachment_len(), Ok(Some(text.len())), "{reply:?}");
+            assert_eq!(FromPage::decode(&reply.encode().unwrap()).unwrap(), reply);
+            for parent in [ToPage::Evaluate { id, bytes: 2 }, ToPage::EvaluateByValue { id, bytes: 2 }] {
+                assert_eq!(reply.validate_reply(&parent), Ok(()), "{parent:?} {reply:?}");
+            }
+            for parent in [
+                ToPage::Evaluate { id: NonZeroU64::MAX, bytes: 2 },
+                ToPage::EvaluateByValue { id: NonZeroU64::MAX, bytes: 2 },
+                ToPage::Execute { id, bytes: 2 }, ToPage::Title { id },
+            ] {
+                assert_eq!(reply.validate_reply(&parent), Err(Error::UnexpectedReply), "{parent:?} {reply:?}");
+            }
+        }
+    }
+    // An array containing the next unassigned tree tag and a decimal payload
+    // is still invalid. Primitive wire tags do not extend the value tree.
+    assert_eq!(decode_value(b"VV\x01\x06\x01\0\0\0\x08\x01\0\0\0\x31"), Err(Error::InvalidValue));
+}
+
+#[test]
+fn bigint_spelling_and_lengths_are_canonical() {
+    for bytes in [
+        &b""[..], b"-", b"+1", b"-0", b"00", b"01", b"-01", b"--1", b"1-", b" 1", b"1\n", b"1\0",
+        b"1.0", b"1e3", b"0x10", b"1_000", b"12n", b"\xff", "١".as_bytes(), "−1".as_bytes(),
+    ] {
+        let value = Primitive::BigInt { bytes: bytes.len() as u32 };
+        assert_eq!(value.bigint_text(bytes), Err(Error::InvalidBigInt), "{bytes:?}");
+    }
+    let value = Primitive::BigInt { bytes: 2 };
+    assert_eq!(value.bigint_text(b"1"), Err(Error::Truncated));
+    assert_eq!(value.bigint_text(b"123"), Err(Error::TrailingData));
+    for other in [Primitive::Number(1), Primitive::String { bytes: 2 }, Primitive::Undefined] {
+        assert_eq!(other.bigint_text(b"12"), Err(Error::UnexpectedReply), "{other:?}");
+    }
+}
+
+#[test]
+fn bigint_attachment_bound_includes_the_sign_and_is_checked_before_reading() {
+    let id = ID;
+    assert_eq!(MAX_BIGINT_BYTES, 1 << 20);
+    let full = String::from("-") + &"9".repeat(MAX_BIGINT_BYTES - 1);
+    let value = Primitive::BigInt { bytes: MAX_BIGINT_BYTES as u32 };
+    assert!(value.bigint_text(full.as_bytes()).is_ok());
+    for reply in [FromPage::Evaluated { id, value }, FromPage::Thrown { id, value }] {
+        assert_eq!(reply.attachment_len(), Ok(Some(MAX_BIGINT_BYTES)), "{reply:?}");
+        assert_eq!(FromPage::decode(&reply.encode().unwrap()).unwrap(), reply);
+    }
+    for (bytes, error) in [
+        (0, Error::InvalidBigInt),
+        (MAX_BIGINT_BYTES as u32 + 1, Error::AttachmentTooLarge),
+        (u32::MAX, Error::AttachmentTooLarge),
+    ] {
+        let value = Primitive::BigInt { bytes };
+        assert_eq!(value.bigint_text(b""), Err(error), "{bytes}");
+        for reply in [FromPage::Evaluated { id, value }, FromPage::Thrown { id, value }] {
+            assert_eq!(reply.encode(), Err(error), "{reply:?}");
+            assert_eq!(reply.validate_reply(&ToPage::Evaluate { id, bytes: 0 }), Err(error), "{reply:?}");
+        }
+        let value = Primitive::BigInt { bytes: 1 };
+        for reply in [FromPage::Evaluated { id, value }, FromPage::Thrown { id, value }] {
+            let mut packet = reply.encode().unwrap();
+            packet[14..].copy_from_slice(&bytes.to_le_bytes());
+            assert_eq!(FromPage::decode(&packet), Err(error), "{reply:?} length {bytes}");
+        }
+    }
 }

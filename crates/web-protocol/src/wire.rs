@@ -6,7 +6,7 @@
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
-//! followed by u64 bits for numbers or a u32 byte count for strings.
+//! followed by u64 bits for numbers or a u32 byte count for strings and BigInts.
 //! EvaluateByValue and ByValue carry a u32 attachment byte count.
 //! ValueError carries a single value failure code.
 //! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
@@ -307,6 +307,7 @@ impl Primitive {
     const TRUE: u8 = 4;
     const NUMBER: u8 = 5;
     const STRING: u8 = 6;
+    const BIGINT: u8 = 7;
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
         match reader.byte()? {
@@ -316,6 +317,7 @@ impl Primitive {
             Self::TRUE => Ok(Self::Boolean(true)),
             Self::NUMBER => Ok(Self::Number(u64::from_le_bytes(reader.read()?))),
             Self::STRING => Ok(Self::String { bytes: reader.number()? }),
+            Self::BIGINT => Ok(Self::BigInt { bytes: reader.number()? }),
             tag => Err(Error::UnknownPrimitive(tag)),
         }
     }
@@ -333,6 +335,10 @@ impl Primitive {
             }
             Self::String { bytes } => {
                 out.push(Self::STRING);
+                out.extend_from_slice(&bytes.to_le_bytes());
+            }
+            Self::BigInt { bytes } => {
+                out.push(Self::BIGINT);
                 out.extend_from_slice(&bytes.to_le_bytes());
             }
         }
@@ -577,8 +583,11 @@ impl ToPage {
     }
 
     /// Decode and validate exactly one browser message.
-    /// Check nested responses with [Self::validate_fetch_reply] or
-    /// [Self::validate_cookie_reply] before accepting them.
+    ///
+    /// Match nested responses to the pending operation with [`Self::validate_fetch_reply`],
+    /// [`Self::validate_cookie_reply`] or [`Self::validate_storage_reply`]. Check asynchronous
+    /// completions with [`Self::validate_completion`]. The transport must separately
+    /// verify any sealed attachment against [`Self::attachment_len`].
     ///
     /// # Errors
     /// Rejects malformed packets, other directions, unknown tags and invalid fields.
@@ -740,8 +749,12 @@ impl FromPage {
     }
 
     /// Decode and validate exactly one page message.
-    /// Call [Self::validate_fetch] or [Self::validate_cookie] for nested requests
-    /// and [Self::validate_reply] for terminal replies.
+    ///
+    /// Check nested requests with [`Self::validate_fetch`], [`Self::validate_cookie`]
+    /// or [`Self::validate_storage`] and terminal replies with [`Self::validate_reply`].
+    /// After verifying the seal and [`Self::attachment_len`], validate inspector
+    /// attachments with [`Primitive::bigint_text`] for BigInts, [`crate::Utf16::decode`]
+    /// for strings or [`crate::decode_value`] for [`Self::ByValue`].
     ///
     /// # Errors
     /// Rejects malformed packets, other directions, unknown codes and invalid fields.
