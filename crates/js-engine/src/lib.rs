@@ -208,6 +208,38 @@ mod tests {
     }
 
     #[test]
+    fn array_species_skips_only_the_other_realms_intrinsic() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        let foreign = cx.in_realm(cx.new_realm()?, || {
+            initialize(&cx)?;
+            Ok(cx.global())
+        })?;
+        cx.define(cx.global(), cx.key("other")?, foreign)?;
+        for source in [
+            "var original = other.Array, src = [1], log = ''; \
+             Object.defineProperty(src, 'constructor', { get() { log += 'C'; return original } }); \
+             Object.defineProperty(original, Symbol.species, { get() { throw 42 } }); \
+             Object.defineProperty(Array, Symbol.species, { get() { log += 'S'; return Array } }); \
+             var result = src.map(x => { log += 'M'; return x }); \
+             log === 'CM' && Object.getPrototypeOf(result) === Array.prototype",
+            "log = ''; [1].map(x => { log += 'M'; return x }); log === 'SM'",
+            "other.Array = other.Object; log = ''; var result = src.slice(); \
+             log === 'C' && Object.getPrototypeOf(result) === Array.prototype",
+            "function Custom(n) { log += 'N' + n } \
+             Object.defineProperty(other.Object, Symbol.species, { get() { log += 'S'; return Custom } }); \
+             var a = [1]; Object.defineProperty(a, 'constructor', { get() { log += 'C'; return other.Object } }); \
+             log = ''; var result = a.map(x => { log += 'M'; return x }); \
+             log === 'CSN1M' && Object.getPrototypeOf(result) === Custom.prototype",
+            "log = ''; var result = original.prototype.concat.call([1]); \
+             log === '' && Object.getPrototypeOf(result) === original.prototype",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn spread_observes_iterator_effects_and_holes() -> JsResult<()> {
         let cx = Context::new(4 << 20, true)?;
         initialize(&cx)?;
