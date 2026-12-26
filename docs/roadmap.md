@@ -4,6 +4,8 @@
 
 **2026-12-26. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. Continue W1, D1 and the page protocol while H4 waits for independent heap review.
 
+At `6ae3dc6`, all 93004 JavaScript cases had the same results as the previous full run at `0d5e049`. The same 28349 passed, 64655 remain unsupported and all 173 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
+
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
 
 At `eedb47b`, 28 of the 32 top-level helpers loaded. Two of the four others belong to excluded suites. The admitted helpers still need classes and async functions. Six of eleven SpiderMonkey helpers loaded. The rest need Float64Array, Symbol.for, destructuring or classes. The first full run had 27643 passes, 4068 failures and 61293 unsupported results, with no regressions, crashes or timeouts. It exposed global and switch binding bugs fixed at `d18ebae` and arrow parameter and declaration grammar bugs addressed at `83dccdd`.
