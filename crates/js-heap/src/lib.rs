@@ -50,6 +50,16 @@ impl TerminationFlag {
     pub fn clear(&self) { self.0.store(false, Ordering::Relaxed); }
 }
 
+/// The collector skips `Buf` and `Shared` contents. The pinned nightly's custom
+/// auto traits propagate `Plain` through nested fields, and negative impls
+/// exclude managed handles even when represented as integers. Remove both
+/// feature gates once stable Rust can enforce the same transitive exclusion.
+///
+/// ```compile_fail
+/// struct Hidden(Option<[js_heap::Gc<u32>; 2]>);
+/// let _ = js_heap::Shared::new(Hidden(None));
+/// ```
+///
 /// # Safety
 /// Implementors must contain no references into the managed heap.
 pub unsafe auto trait Plain {}
@@ -67,6 +77,7 @@ pub unsafe trait Trace: 'static {
 
 macro_rules! scalars {
     ($($ty:ty),*) => { $(
+        // SAFETY: these scalar types have no managed edges and match only themselves.
         unsafe impl Trace for $ty {
             fn trace(&self, _: &mut Tracer<'_>) {}
         }
@@ -75,12 +86,14 @@ macro_rules! scalars {
 
 scalars!((), bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, f32, f64);
 
+// SAFETY: the active payload contains every possible edge and supplies its own trace.
 unsafe impl<T: Trace> Trace for Option<T> {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         if let Some(value) = self { value.trace(tracer); }
     }
 }
 
+// SAFETY: every element is initialized and visited through its Trace implementation.
 unsafe impl<T: Trace, const N: usize> Trace for [T; N] {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         for item in self { item.trace(tracer); }
@@ -128,6 +141,7 @@ impl<T: Trace> Gc<T> {
     pub fn upcast(self) -> Gc<T::Base> where T: Derived { Gc::new(self.address) }
 }
 
+// SAFETY: the sole edge is the cell address. Marking checks it against live records.
 unsafe impl<T: Trace> Trace for Gc<T> {
     fn trace(&self, tracer: &mut Tracer<'_>) { tracer.mark(self.address); }
 }
@@ -207,6 +221,9 @@ macro_rules! cell {
 
         $(impl $crate::Derived for $name { type Base = $base; })?
 
+        // SAFETY: the same declarations generate all fields and tracing calls.
+        // repr(C) puts the base first with its required alignment. Only Self and
+        // the base's own offset-zero views can satisfy matches.
         unsafe impl $crate::Trace for $name {
             fn trace(&self, tracer: &mut $crate::Tracer<'_>) {
                 $(<$base as $crate::Trace>::trace(&self.base, tracer);)?
@@ -245,6 +262,7 @@ impl<T: Plain> Clone for Shared<T> {
     fn clone(&self) -> Self { Self(self.get()) }
 }
 
+// SAFETY: Plain excludes managed edges from the counted payload.
 unsafe impl<T: Plain + 'static> Trace for Shared<T> {
     fn trace(&self, _: &mut Tracer<'_>) {}
 }

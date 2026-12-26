@@ -7,6 +7,12 @@ pub(crate) struct Bounds {
 }
 
 impl Bounds {
+    fn checked(low: usize, size: usize) -> Option<Self> {
+        if low == 0 || size == 0 || size > isize::MAX as usize { return None; }
+        let bounds = Self { low, top: low.checked_add(size)? };
+        bounds.has_space(0).then_some(bounds)
+    }
+
     pub fn has_space(self, reserve: usize) -> bool {
         let sp: usize;
         // SAFETY: read the current stack pointer without touching memory.
@@ -27,9 +33,13 @@ impl Bounds {
 #[cfg(target_os = "linux")]
 pub fn bounds() -> Bounds {
     use std::ffi::c_void;
+    #[cfg(target_env = "musl")]
+    type Pthread = *mut c_void;
+    #[cfg(not(target_env = "musl"))]
+    type Pthread = std::ffi::c_ulong;
     unsafe extern "C" {
-        safe fn pthread_self() -> usize;
-        unsafe fn pthread_getattr_np(thread: usize, attr: *mut c_void) -> i32;
+        safe fn pthread_self() -> Pthread;
+        unsafe fn pthread_getattr_np(thread: Pthread, attr: *mut c_void) -> i32;
         unsafe fn pthread_attr_getstack(attr: *const c_void, base: *mut *mut c_void, size: *mut usize) -> i32;
         unsafe fn pthread_attr_destroy(attr: *mut c_void) -> i32;
     }
@@ -38,30 +48,33 @@ pub fn bounds() -> Bounds {
     let attr = attr.as_mut_ptr().cast();
     // SAFETY: Linux x86-64 and arm64 glibc and musl pthread_attr_t fit in
     // 128 bytes aligned to 16. The query is for the current thread.
-    assert_eq!(unsafe { pthread_getattr_np(pthread_self(), attr) }, 0);
+    assert_eq!(unsafe { pthread_getattr_np(pthread_self(), attr) }, 0, "pthread_getattr_np failed");
     let mut base = std::ptr::null_mut();
     let mut size = 0;
     // SAFETY: attr is initialized, and both output slots are writable.
     let result = unsafe { pthread_attr_getstack(attr, &mut base, &mut size) };
     // SAFETY: the attributes are initialized and exclusively owned here.
-    assert_eq!(unsafe { pthread_attr_destroy(attr) }, 0);
-    assert_eq!(result, 0);
-    Bounds { low: base.addr(), top: base.addr() + size }
+    let destroyed = unsafe { pthread_attr_destroy(attr) };
+    assert_eq!(result, 0, "pthread_attr_getstack failed");
+    assert_eq!(destroyed, 0, "pthread_attr_destroy failed");
+    Bounds::checked(base.addr(), size).expect("invalid pthread stack bounds")
 }
 
 #[cfg(target_os = "macos")]
 pub fn bounds() -> Bounds {
+    use std::ffi::c_void;
     unsafe extern "C" {
-        safe fn pthread_self() -> usize;
-        unsafe fn pthread_get_stackaddr_np(thread: usize) -> usize;
-        unsafe fn pthread_get_stacksize_np(thread: usize) -> usize;
+        safe fn pthread_self() -> *mut c_void;
+        unsafe fn pthread_get_stackaddr_np(thread: *mut c_void) -> *mut c_void;
+        unsafe fn pthread_get_stacksize_np(thread: *mut c_void) -> usize;
     }
     let current = pthread_self();
     // SAFETY: the stack address is queried only for the current thread.
     let top = unsafe { pthread_get_stackaddr_np(current) };
     // SAFETY: the thread is still active and owns this native stack.
     let size = unsafe { pthread_get_stacksize_np(current) };
-    Bounds { low: top - size, top }
+    let low = top.addr().checked_sub(size).expect("invalid pthread stack address");
+    Bounds::checked(low, size).expect("invalid pthread stack bounds")
 }
 
 #[inline(never)]
@@ -101,7 +114,7 @@ pub fn scan(bounds: Bounds, mut visit: impl FnMut(usize)) {
         for word in saved { visit(word); }
     }
     assert!(bounds.has_space_at(cursor, 0), "collection outside the original native stack");
-    while cursor + size_of::<usize>() <= bounds.top {
+    while bounds.top - cursor >= size_of::<usize>() {
         let word: usize;
         // SAFETY: between this frame and the pre-sandbox stack top on this
         // thread. Read padding as machine words, never as Rust references.
@@ -119,6 +132,16 @@ pub fn scan(bounds: Bounds, mut visit: impl FnMut(usize)) {
 #[cfg(test)]
 mod tests {
     use super::Bounds;
+
+    #[test]
+    fn reject_invalid_stack_bounds_before_scanning() {
+        let stack = super::bounds();
+        assert!(Bounds::checked(stack.low, stack.top - stack.low).is_some());
+        assert!(Bounds::checked(0, stack.top).is_none());
+        assert!(Bounds::checked(stack.low, 0).is_none());
+        assert!(Bounds::checked(usize::MAX - 1, 2).is_none());
+        assert!(Bounds::checked(stack.top, 4096).is_none());
+    }
 
     #[test]
     fn native_stack_grows_toward_lower_addresses() {
