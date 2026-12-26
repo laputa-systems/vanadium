@@ -169,3 +169,88 @@ fn nested_template_and_suspension_contexts() {
     assert!(program("function* f(yield){}", Goal::Script).is_err());
     assert!(program("`x${a", Goal::Script).is_err());
 }
+
+#[test]
+fn parameters_track_defaults_rest_and_scope() {
+    let p = script("function f(a,b=a,...tail){return b} function g(a,a){}");
+    let Kind::Function(f) = &p.node(p.body[0]).kind else { panic!() };
+    assert!(!f.has_simple_parameters());
+    assert!(f.rest);
+    assert_eq!(f.params, ["a", "b", "tail"]);
+    let &[(1, default)] = f.defaults.as_slice() else { panic!() };
+    assert!(matches!(&p.node(default).kind, Kind::Identifier(n) if n == "a"));
+    assert_eq!(p.node(default).scope, f.scope);
+    assert_eq!(p.scopes[f.scope].bindings["tail"], Binding::Parameter);
+    let Kind::Function(g) = &p.node(p.body[1]).kind else { panic!() };
+    assert!(g.has_simple_parameters());
+    script("({m(a=1,...tail){return tail;},set x(a=1){}})");
+}
+
+#[test]
+fn bindings_preserve_properties_initializers_and_elisions() {
+    let p = script("let a, {b=0, [k]: [,c,...d], ...rest}=v, e=2;");
+    let Kind::PatternDeclaration(Binding::Let, decls) = &p.node(p.body[0]).kind else { panic!() };
+    assert_eq!(decls.len(), 3);
+    let (crate::BindingTarget::Pattern(id), Some(_)) = decls[1] else { panic!() };
+    let Kind::ObjectPattern { properties, rest: Some(_) } = &p.node(id).kind else { panic!() };
+    assert!(matches!(p.node(properties[0].target).kind, Kind::BindingDefault { .. }));
+    assert!(properties[1].computed);
+    let Kind::ArrayPattern { elements, rest: Some(_) } = &p.node(properties[1].target).kind else { panic!() };
+    assert!(matches!(elements.as_slice(), [None, Some(_)]));
+    let bindings = &p.scopes[0].bindings;
+    for name in ["a", "b", "c", "d", "e", "rest"] {
+        assert_eq!(bindings[name], Binding::Let);
+    }
+    assert!(!bindings.contains_key("k"));
+    let p = script("for (const {key, aliases=[]} of records) { use(key) }");
+    let Kind::ForOf { init, .. } = p.node(p.body[0]).kind else { panic!() };
+    assert_eq!(p.scopes[p.node(init).scope].bindings["aliases"], Binding::Const);
+    assert!(p.scopes[0].bindings.is_empty());
+}
+
+#[test]
+fn tagged_template_preserves_raw_and_invalid_escapes() {
+    let p = script("tag`a\\n${x}\\u{z}${y}b\r\nc`");
+    let Kind::TaggedTemplate { tag, raw, cooked, expressions } = &p.node(expression(&p, 0)).kind else { panic!() };
+    assert!(matches!(&p.node(*tag).kind, Kind::Identifier(n) if n == "tag"));
+    assert_eq!(raw, &[units("a\\n"), units("\\u{z}"), units("b\nc")]);
+    assert_eq!(cooked, &[Some(units("a\n")), None, Some(units("b\nc"))]);
+    assert_eq!(expressions.len(), 2);
+    script("obj.tag`x${other`y`}`(fn)");
+}
+
+#[test]
+fn class_and_literal_property_forms() {
+    let p = script("class C extends Base {constructor(...args){super(...args)} static get [k](){return this}}");
+    let Kind::Class { methods, extends: Some(_), declaration: true, .. } = &p.node(p.body[0]).kind else { panic!() };
+    assert!(!methods[0].is_static);
+    let Kind::Function(ctor) = &p.node(methods[0].function).kind else { panic!() };
+    assert!(ctor.strict && ctor.rest);
+    let Kind::Expression(call) = p.node(ctor.body[0]).kind else { panic!() };
+    let Kind::Call(callee, _) = p.node(call).kind else { panic!() };
+    assert!(matches!(p.node(callee).kind, Kind::Super));
+    assert!(methods[1].is_static && methods[1].computed);
+    assert!(!p.strict);
+    let p = script("({ '__proto__': x, ['__proto__']: y, __proto__, __proto__(){} })");
+    let Kind::Object(props) = &p.node(expression(&p, 0)).kind else { panic!() };
+    assert_eq!(props.iter().map(|(k, _)| p.node(*k).is_proto_setter()).collect::<Vec<_>>(),
+        [true, false, false, false]);
+}
+
+#[test]
+fn reject_bad_parameters_patterns_and_super_calls() {
+    for src in [
+        "function f(...a,){}", "function f(...a=1){}", "function f(...a,b){}",
+        "function f(a,a=1){}", "function f(...a){'use strict'}", "function f(a=1){'use strict'}",
+        "async function f(a=await x){}", "function* f(a=yield x){}", "({set x(...a){}})",
+        "let {x,x}=obj", "let {x}", "const [x,...a,b] = values", "let {...x,}=obj",
+        "let {a:{b}}=x;var b;", "for(const {x}=obj of arr){}", "let [x=]=arr",
+        "`\\u{z}`", "`\\x`", "super()", "class C { constructor(){super()} }",
+        "class C extends D {f(){super()}}", "class C {constructor(){} constructor(){}}",
+        "class C {static prototype(){}}", "class C {get constructor(){}}",
+        "class C extends D { constructor(){function f(){super()}} }",
+    ] {
+        let result = program(src, Goal::Script);
+        assert!(matches!(result, Err(Error { kind: ErrorKind::Syntax(_), .. })), "{src}: {result:?}");
+    }
+}
