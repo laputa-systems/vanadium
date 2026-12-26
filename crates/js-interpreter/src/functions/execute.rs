@@ -80,3 +80,16 @@ pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     cx.heap().registers().truncate(top);
     result
 }
+
+pub(super) fn compile_function(cx: &Context, _: Args<'_>) -> JsResult<Value> {
+    Err(cx.unsupported("Function"))
+}
+
+pub(super) fn extended(cx: &Context, instruction: crate::Instruction) -> JsResult<()> {
+    Err(cx.unsupported(match instruction {
+        Parameters => "non-simple parameters",
+        NewTarget => "new.target",
+        Tagged => "tagged templates",
+        _ => "spread arguments",
+    }))
+}

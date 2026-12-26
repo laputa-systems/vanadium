@@ -265,3 +265,22 @@ impl IteratorRecord {
         result
     }
 }
+
+impl Context {
+    pub fn regexp_literal(&self, source: Value, flags: Value) -> JsResult<Value> {
+        use js_regexp::{Error, Regex};
+        self.check_stack()?;
+        let compiled = self.with_str(source, |pattern| self.with_str(flags, |flags| {
+            Regex::compile(pattern, flags, 32, || self.poll())
+        }))??.map_err(|error| match error {
+            Error::Syntax { reason, .. } => self.syntax_error(reason.as_str()),
+            Error::Unsupported(feature) => self.unsupported(feature.as_str()),
+            Error::Limit(limit) => self.unsupported(limit.as_str()),
+            Error::Stop(stop) => stop,
+        })?;
+        let base = self.object_base(self.intrinsic_or_object(Intrinsic::RegExpPrototype), None)?;
+        let regexp = self.heap().try_alloc(crate::RegExp::new(base, source, flags, Shared::new(compiled)))?.into();
+        self.define_property(regexp, self.key("lastIndex")?, Descriptor::data(Value::number(0.), crate::Attributes::WRITABLE))?;
+        Ok(regexp)
+    }
+}

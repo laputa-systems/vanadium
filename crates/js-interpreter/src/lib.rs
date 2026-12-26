@@ -2,7 +2,8 @@
 
 mod compile;
 mod execute;
-pub use execute::invoke;
+#[doc(inline)]
+pub use execute::hooks;
 
 use std::cell::Cell;
 use js_parser::Op;
@@ -19,6 +20,7 @@ enum Instruction {
     ToKey,
     ToString,
     ObjectLiteral,
+    RegExpLiteral(usize, usize),
     ArrayLiteral(usize),
     SetPrototype(usize),
     Define(usize, Option<js_parser::Method>),
@@ -56,6 +58,14 @@ enum Instruction {
     Unsupported(&'static str),
     Binary(Op, usize),
     Call(usize, usize),
+    EvalCall(usize, usize),
+    Parameters,
+    NewTarget,
+    Tagged,
+    Spread,
+    ForOf,
+    Label,
+    DeleteBinding(usize),
     Construct(usize, usize),
     Class,
     Generator,

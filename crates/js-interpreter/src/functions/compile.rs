@@ -27,7 +27,22 @@ impl Compiler<'_> {
             self.visit(arg)?;
             self.emit(Save(start + 2 + i));
         }
-        self.emit(if construct { Construct(start, args.len()) } else { Call(start, args.len()) });
+        let direct = matches!(self.program.node(id).kind, Kind::Call(..))
+            && matches!(&self.program.node(target).kind, Kind::Identifier(name) if name == "eval");
+        self.emit(if construct { Construct(start, args.len()) }
+            else if direct { EvalCall(start, args.len()) }
+            else { Call(start, args.len()) });
         Ok(())
+    }
+}
+
+impl Compiler<'_> {
+    pub(super) fn extended_function(&mut self, id: Id) {
+        self.emit(match self.program.node(id).kind {
+            Kind::Function(_) => Parameters,
+            Kind::NewTarget => NewTarget,
+            Kind::TaggedTemplate { .. } => Tagged,
+            _ => Spread,
+        });
     }
 }

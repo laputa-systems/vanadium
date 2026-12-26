@@ -13,11 +13,11 @@ const FUNCTION_PROTOTYPE: &[Entry] = &[
     method("", 1, |cx, args| Ok(Value::bool(cx.ordinary_has_instance(args.this(), args.get(0))?))).symbol(Symbol::HasInstance).attributes(Attributes::CONSTANT),
 ];
 
-pub const FUNCTION: Constructor = constructor("Function", 1, |cx, _| Err(cx.unsupported("Function")),
+pub const FUNCTION: Constructor = constructor("Function", 1, |cx, args| (cx.hooks().compile_function)(cx, args),
     &[], FUNCTION_PROTOTYPE);
 
 pub const GLOBALS: &[Entry] = &[
-    unsupported_method("eval", 1, "eval"),
+    method("eval", 1, |cx, args| (cx.hooks().eval)(cx, args)),
 ];
 
 fn tail(cx: &Context, args: Args<'_>) -> JsResult<List> {

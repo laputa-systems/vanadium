@@ -12,7 +12,7 @@ fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 
 pub fn initialize(cx: &Context) -> JsResult<()> {
     builtins::initialize(cx)?;
-    cx.set_hooks(Hooks { call: js_interpreter::invoke, construct: js_interpreter::invoke, ..Hooks::default() });
+    cx.set_hooks(js_interpreter::hooks());
     for (name, value) in [("undefined", Value::undefined()), ("NaN", Value::number(f64::NAN)), ("Infinity", Value::number(f64::INFINITY))] {
         cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, Attributes::CONSTANT))?;
     }
@@ -67,6 +67,35 @@ mod tests {
         script(&cx, "try { fail() } catch (e) { print(e) }")?;
         assert!(cx.strict_equals(cx.state(), cx.string("boom")?));
         assert_eq!(cx.heap().registers().top(), 0);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod hook_tests {
+    use super::*;
+
+    #[test]
+    fn direct_calls_capture_environment_only_for_intrinsic_eval() -> JsResult<()> {
+        let cx = Context::new(4 << 20, false)?;
+        initialize(&cx)?;
+        cx.set_hooks(Hooks {
+            eval: |_, args| Ok(Value::bool(!args.captured(0).same_bits(Value::undefined()))),
+            compile_function: |_, args| Ok(args.get(0)),
+            ..cx.hooks()
+        });
+        for (source, expected) in [
+            ("eval('')", true),
+            ("(0, eval)('')", false),
+            ("function local(eval) { return eval('') } local(function() { return false; })", false),
+            ("Function(true)", true),
+            ("function literal() { return /foo/g; } literal() !== literal()", true),
+        ] {
+            let mut units = Buf::new();
+            for c in source.encode_utf16() { units.push(c); }
+            let result = evaluate(&cx, units.as_slice(), Goal::Script, &mut "parse")?;
+            assert_eq!(result.as_bool(), Some(expected), "{source}");
+        }
         Ok(())
     }
 }

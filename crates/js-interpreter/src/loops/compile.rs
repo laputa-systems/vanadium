@@ -70,3 +70,12 @@ impl Compiler<'_> {
         Ok(())
     }
 }
+
+impl Compiler<'_> {
+    pub(super) fn extended_loop(&mut self, id: Id) {
+        self.emit(match self.program.node(id).kind {
+            Kind::ForOf { .. } => ForOf,
+            _ => Label,
+        });
+    }
+}

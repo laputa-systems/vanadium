@@ -26,7 +26,7 @@ impl Compiler<'_> {
                 self.emit(InvalidTarget);
                 InvalidTarget
             }
-            _ => Unsupported("assignment pattern"),
+            _ => Pattern,
         })
     }
 
@@ -50,18 +50,22 @@ impl Compiler<'_> {
     }
 
     pub(super) fn assignment(&mut self, op: Op, target: Id, value: Id) -> JsResult<()> {
+        if matches!(self.program.node(target).kind, Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. }) {
+            self.destructuring(target);
+            return Ok(());
+        }
         let store = self.reference(target, op != Op::Assign)?;
         if matches!(op, Op::AndAssign | Op::OrAssign | Op::NullishAssign) {
             let skip = self.short_circuit(op);
             self.visit(value)?;
-            if let Set(name) = store { self.infer(value, name); }
+            if let Set(name) = store && !self.program.node(target).is_parenthesized() { self.infer(value, name); }
             self.emit(store);
             self.bind(skip)?;
             return Ok(());
         }
         if op == Op::Assign {
             self.visit(value)?;
-            if let Set(name) = store { self.infer(value, name); }
+            if let Set(name) = store && !self.program.node(target).is_parenthesized() { self.infer(value, name); }
         }
         else {
             let reg = self.reserve(1)?;

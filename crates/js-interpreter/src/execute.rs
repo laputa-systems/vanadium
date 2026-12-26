@@ -46,7 +46,16 @@ fn resolve(cx: &Context, mut scope: Gc<Environment>, key: Key) -> JsResult<Optio
 }
 
 use functions::{closure, enter};
-pub use functions::invoke;
+
+pub fn hooks() -> js_runtime::Hooks {
+    js_runtime::Hooks {
+        call: functions::invoke,
+        construct: functions::invoke,
+        compile_function: functions::compile_function,
+        eval: eval::evaluate,
+        ..js_runtime::Hooks::default()
+    }
+}
 
 pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     let body = bytecode.borrow().ok_or(Limit)?;
@@ -164,6 +173,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 }
             }
             Restore(i) => acc = registers.get(base + i),
+            RegExpLiteral(source, flags) => acc = cx.regexp_literal(constant(source)?, constant(flags)?)?,
             ObjectLiteral => acc = cx.object()?,
             ArrayLiteral(length) => {
                 acc = cx.array()?;
@@ -280,7 +290,14 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Throw => return Err(cx.throw(acc)),
             Binary(op, i) => acc = operators::binary(cx, op, registers.get(base + i), acc)?,
-            Call(i, count) | Construct(i, count) => {
+            Parameters | NewTarget | Tagged | Spread => functions::extended(cx, instruction)?,
+            ForOf | Label => loops::extended(cx, instruction)?,
+            DeleteBinding(i) => {
+                let key = cx.to_property_key(constant(i)?)?;
+                let binding = resolve(cx, env, key)?.map(|(object, _)| object);
+                acc = objects::delete_binding(cx, binding, key)?;
+            }
+            Call(i, count) | EvalCall(i, count) | Construct(i, count) => {
                 let args = cx.list();
                 for j in 0..count {
                     cx.poll()?;
@@ -288,6 +305,10 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 }
                 let callee = registers.get(base + i);
                 let receiver = registers.get(base + i + 1);
+                if matches!(instruction, EvalCall(..)) && callee.same_bits(cx.intrinsic(js_runtime::Intrinsic::Eval)) {
+                    acc = eval::direct(cx, env, code.strict, args)?;
+                    continue;
+                }
                 let construct = matches!(instruction, Construct(..));
                 let target = if construct { callee } else { Value::undefined() };
                 if let Some(f) = callee.downcast::<Function>().and_then(Gc::borrow)

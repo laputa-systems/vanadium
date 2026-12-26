@@ -182,7 +182,7 @@ impl Compiler<'_> {
             }
             Kind::This => self.emit(This),
             Kind::Function(f) => {
-                if !f.has_simple_parameters() { self.emit(Unsupported("non-simple parameters")); }
+                if !f.has_simple_parameters() { self.extended_function(id); }
                 else if f.flavor != js_parser::Flavor::Normal {
                     if f.flavor.is_async() { self.asynchronous(id); } else { self.generators(id); }
                 } else {
@@ -339,7 +339,7 @@ impl Compiler<'_> {
                     self.visit(*key)?;
                     self.emit(Delete(receiver));
                 }
-                Kind::Identifier(_) => self.emit(Unsupported("delete binding")),
+                Kind::Identifier(name) => self.delete_binding(name)?,
                 _ => { self.visit(*value)?; self.emit(Constant(self.pool(Value::bool(true))?)); }
             },
             Kind::Unary(op, value) => {
@@ -373,12 +373,10 @@ impl Compiler<'_> {
             Kind::PatternDeclaration(..) | Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. }
             | Kind::BindingDefault { .. } | Kind::CatchPattern(..) => self.destructuring(id),
             Kind::Debugger => {}
-            Kind::TaggedTemplate { .. } => self.emit(Unsupported("tagged templates")),
-            Kind::Spread(_) => self.emit(Unsupported("spread arguments")),
-            Kind::NewTarget => self.emit(Unsupported("new.target")),
-            Kind::ForOf { .. } => self.emit(Unsupported("for-of")),
-            Kind::RegExp(..) => self.emit(Unsupported("regexp literal")),
-            Kind::Label(..) | Kind::BreakLabel(..) | Kind::ContinueLabel(..) => self.emit(Unsupported("labelled statements")),
+            Kind::TaggedTemplate { .. } | Kind::Spread(_) | Kind::NewTarget => self.extended_function(id),
+            Kind::ForOf { .. } => self.extended_loop(id),
+            Kind::RegExp(source, flags) => self.emit(RegExpLiteral(self.pool(cx.utf16(source)?)?, self.pool(cx.utf16(flags)?)?)),
+            Kind::Label(..) | Kind::BreakLabel(..) | Kind::ContinueLabel(..) => self.extended_loop(id),
             Kind::Try { .. } => self.emit(Unsupported("try-finally")),
         }
         self.next = next;

@@ -36,3 +36,10 @@ pub(super) fn next(cx: &Context, cursor: Value) -> JsResult<Option<Value>> {
     }
     Ok(None)
 }
+
+pub(super) fn extended(cx: &Context, instruction: crate::Instruction) -> JsResult<()> {
+    Err(cx.unsupported(match instruction {
+        crate::Instruction::ForOf => "for-of",
+        _ => "labelled statements",
+    }))
+}
