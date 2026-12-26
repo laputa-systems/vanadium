@@ -32,10 +32,47 @@ pub struct LayoutBox {
     pub height: f64,
 }
 
+/// An axis-aligned rectangle in CSS pixels relative to the viewport.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Rect {
+    fn inset(self, [top, right, bottom, left]: [f64; 4]) -> Self {
+        Self {
+            x: self.x + left,
+            y: self.y + top,
+            width: (self.width - left - right).max(0.),
+            height: (self.height - top - bottom).max(0.),
+        }
+    }
+}
+
+/// The four used CSS boxes for one document node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxModel {
+    pub node: u64,
+    pub content: Rect,
+    pub padding: Rect,
+    pub border: Rect,
+    pub margin: Rect,
+}
+
+#[derive(Debug)]
+struct Edges {
+    content: Rect,
+    margin: [f64; 4],
+}
+
 /// The geometry and backgrounds of one update, in document order.
 #[derive(Debug)]
 pub struct Layout {
     boxes: Buf<LayoutBox>,
+    edges: Buf<Edges>,
     colors: Buf<Color>,
     background_insets: Buf<[f64; 4]>,
     borders: Buf<[Border; 4]>,
@@ -44,8 +81,57 @@ pub struct Layout {
 }
 
 impl Layout {
+    fn new(canvas: Color) -> Self {
+        Self {
+            boxes: Buf::new(), edges: Buf::new(), colors: Buf::new(), background_insets: Buf::new(),
+            borders: Buf::new(), glyphs: Buf::new(), canvas,
+        }
+    }
+
+    fn push(&mut self, block: &Block) {
+        self.boxes.push(block.rect);
+        self.edges.push(Edges {
+            content: Rect {
+                x: block.content_x,
+                y: block.rect.y + block.top,
+                width: block.content_width,
+                height: block.rect.height - block.top - block.bottom,
+            },
+            margin: block.margin,
+        });
+        self.colors.push(block.background);
+        self.background_insets.push(block.background_insets);
+        self.borders.push(block.borders);
+    }
+
     /// All generated boxes, including the root and body.
     pub fn boxes(&self) -> &[LayoutBox] { self.boxes.as_slice() }
+
+    /// Inspect the same generated blocks as [`Self::boxes`], in document order.
+    /// Each box keeps its own margins across collapse and trimming. An inverted
+    /// margin extent has zero size at the adjusted origin.
+    ///
+    /// ```
+    /// # fn inspect(frame: &web_layout::Layout) {
+    /// for (model, rect) in frame.models().zip(frame.boxes()) {
+    ///     assert_eq!(model.node, rect.node);
+    ///     assert_eq!(model.border.width, rect.width);
+    /// }
+    /// # }
+    /// ```
+    pub fn models(&self) -> impl Iterator<Item = BoxModel> {
+        self.boxes().iter().zip(self.borders()).zip(self.edges.as_slice()).map(|((&rect, borders), edges)| {
+            let LayoutBox { node, x, y, width, height } = rect;
+            let border = Rect { x, y, width, height };
+            BoxModel {
+                node,
+                content: edges.content,
+                padding: border.inset(borders.map(|b| b.device_width(1))),
+                border,
+                margin: border.inset(edges.margin.map(|n| -n)),
+            }
+        })
+    }
 
     /// Pair each box with its background after propagation to the canvas.
     pub fn backgrounds(&self) -> impl Iterator<Item = (&LayoutBox, Color)> {
@@ -90,6 +176,7 @@ struct Block {
     content_width: f64,
     definite_height: Option<f64>,
     height_limits: Limits,
+    margin: [f64; 4],
     before: Margin,
     after: Margin,
     trim: MarginTrim,
@@ -156,6 +243,7 @@ impl Block {
             (Length::Auto, _) => extra,
             _ => start,
         };
+        let end = if style.margin[1] == Length::Auto { width - inner - left - right - offset } else { end };
         let definite_height = vertical(style.height).map(|h| height_limits.constrain(h));
         let rect = LayoutBox {
             node: i as u64,
@@ -168,6 +256,7 @@ impl Block {
             rect, background: style.background, background_insets, color: style.color, borders: style.border,
             content_x: rect.x + left, content_width: inner,
             definite_height, height_limits, before: Margin::new(before), after: Margin::new(after),
+            margin: [before, end, after, offset],
             trim: style.margin_trim, last_solid: None, children_end: top, collapses_bottom: false,
             top, bottom, through: false,
             paragraph: None, italic: false,
@@ -196,6 +285,17 @@ impl Block {
         if !parent.trim.block_end || parent.last_solid.is_some_and(|last| self.rect.node < last) { return; }
         if self.through { self.rect.y = parent.children_end; }
         if self.collapses_bottom { self.trim.block_end = true; }
+    }
+
+    fn position(&mut self, parent: Option<&Self>) -> Result<()> {
+        let offset = if let Some(parent) = parent {
+            self.apply_parent_trim(parent);
+            parent.rect.y
+        } else {
+            self.before.size()
+        };
+        self.rect.y = bounded(self.rect.y + offset)?;
+        Ok(())
     }
 
     fn stack(&mut self, arena: &[Cell<Option<Self>>], tree: &Tree<'_>, root: bool, lines: &mut Lines<'_>) -> Result<()> {
@@ -363,21 +463,16 @@ fn rebuild(
             entry.set(Some(block));
         }
     }
-    let mut output = Layout {
-        boxes: Buf::new(), colors: Buf::new(), background_insets: Buf::new(),
-        borders: Buf::new(), glyphs: Buf::new(), canvas,
-    };
+    let mut output = Layout::new(canvas);
     for (i, entry) in arena.iter().enumerate() {
         if let Some(mut block) = entry.get() {
-            let offset = if i == root {
-                block.before.size()
+            if i == root {
+                block.position(None)?;
             } else {
                 let parent = tree.node(i)?.parent().ok_or(Limit)?;
                 let parent = arena.get(parent).ok_or(Limit)?.get().ok_or(Limit)?;
-                block.apply_parent_trim(&parent);
-                parent.rect.y
-            };
-            block.rect.y = bounded(block.rect.y + offset)?;
+                block.position(Some(&parent))?;
+            }
             // Overflow to the left or above the viewport is clipped in LTR flow.
             // A scrollbar on the opposite edge would change the containing block.
             if block.rect.x + block.rect.width > f64::from(width)
@@ -389,10 +484,7 @@ fn rebuild(
                 let paragraph = lines.paragraphs.as_slice().get(index).ok_or(Limit)?;
                 paragraph.place(&block, (width, height), &mut output.glyphs)?;
             }
-            output.boxes.push(block.rect);
-            output.colors.push(block.background);
-            output.background_insets.push(block.background_insets);
-            output.borders.push(block.borders);
+            output.push(&block);
         }
     }
     Ok(output)
@@ -479,6 +571,111 @@ mod tests {
             ..bordered()
         };
         Block::new(node, style, 0., 100., None)
+    }
+
+    #[test]
+    fn asymmetric_box_after_collapse_matches_all_four_hydrogen_rectangles() -> Result<()> {
+        let body_style = Style {
+            width: Length::Auto, height: Length::Auto, margin: [Length::Px(8.); 4],
+            padding: [Length::Px(0.); 4], border: [Border::default(); 4], ..bordered()
+        };
+        let div_style = Style {
+            width: Length::Px(100.), height: Length::Px(21.5), border_box: false,
+            margin: [11., -12., 1., 3.5].map(Length::Px),
+            padding: [8., 2., 3.5, 7.].map(Length::Px),
+            border: [Border { width: 2., color: Color::default() }; 4], ..body_style
+        };
+        for width in [800., 320.] {
+            let root_style = Style { margin: [Length::Px(0.); 4], ..body_style };
+            let mut root = Block::new(2, root_style, 0., width, Some(600.))?;
+            let mut body = Block::new(4, body_style, 0., width, None)?;
+            let mut div = Block::new(5, div_style, body.content_x, body.content_width, None)?;
+            div.finish_stack(Margin::default(), false)?;
+            stack_children(&mut body, std::slice::from_mut(&mut div))?;
+            let mut pending = Margin::default();
+            root.place_child(&mut body, &mut pending, true);
+            root.finish_stack(pending, true)?;
+            root.position(None)?;
+            body.position(Some(&root))?;
+            div.position(Some(&body))?;
+            let mut layout = Layout::new(Color::default());
+            layout.push(&root);
+            layout.push(&body);
+            layout.push(&div);
+            let mut models = layout.models();
+            let root = models.next().ok_or(Limit)?;
+            assert_eq!(root.node, 2);
+            assert_eq!(root.border, Rect { x: 0., y: 0., width, height: 56. });
+            let first = models.next().ok_or(Limit)?;
+            assert_eq!(first.node, 4);
+            assert_eq!(first.border, Rect { x: 8., y: 11., width: width - 16., height: 37. });
+            assert_eq!(first.margin, Rect { x: 0., y: 3., width, height: 53. });
+            assert_eq!(models.next(), Some(BoxModel {
+                node: 5,
+                content: Rect { x: 20.5, y: 21., width: 100., height: 21.5 },
+                padding: Rect { x: 13.5, y: 13., width: 109., height: 33. },
+                border: Rect { x: 11.5, y: 11., width: 113., height: 37. },
+                margin: Rect { x: 8., y: 0., width: 104.5, height: 49. },
+            }));
+            assert_eq!(models.next(), None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn auto_margins_keep_the_fractional_remainder_and_end_overflow() -> Result<()> {
+        for (width, start, end, left, extent) in [
+            (20.015625, Length::Auto, Length::Auto, 39.984375, 100.),
+            (120., Length::Auto, Length::Auto, 0., 100.),
+            (120., Length::Px(10.), Length::Auto, 10., 100.),
+            (120., Length::Auto, Length::Px(5.), 0., 125.),
+            (160., Length::Auto, Length::Px(-50.), 0., 110.),
+            (20., Length::Px(-10.), Length::Px(-35.), -10., 0.),
+        ] {
+            let style = Style {
+                width: Length::Px(width),
+                margin: [Length::Auto, end, Length::Auto, start],
+                ..bordered()
+            };
+            let mut block = Block::new(5, style, 34., 100., None)?;
+            block.finish_stack(Margin::default(), false)?;
+            let mut layout = Layout::new(Color::default());
+            layout.push(&block);
+            let model = layout.models().next().ok_or(Limit)?;
+            assert_eq!(model.border, Rect { x: 34. + left, y: 0., width, height: 20. });
+            assert_eq!(model.margin, Rect { x: 34., y: 0., width: extent, height: 20. });
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn trimmed_children_still_report_their_own_margins() -> Result<()> {
+        let mut parent = flow(1, Length::Auto, [0., 0.])?;
+        parent.trim = MarginTrim { block_start: true, block_end: true };
+        let mut child = flow(2, Length::Px(10.), [10., 8.])?;
+        child.finish_stack(Margin::default(), false)?;
+        stack_children(&mut parent, std::slice::from_mut(&mut child))?;
+        let mut layout = Layout::new(Color::default());
+        layout.push(&child);
+        let model = layout.models().next().ok_or(Limit)?;
+        assert_eq!(model.border.y, 0.);
+        assert_eq!(model.margin, Rect { x: 0., y: -10., width: 24., height: 28. });
+        Ok(())
+    }
+
+    #[test]
+    fn negative_margins_clamp_inverted_extents_at_the_adjusted_origin() -> Result<()> {
+        let style = Style { margin: [-20., -12., -10., -22.].map(Length::Px), ..bordered() };
+        let mut block = Block::new(7, style, 0., 100., None)?;
+        block.finish_stack(Margin::default(), false)?;
+        block.position(None)?;
+        let mut layout = Layout::new(Color::default());
+        layout.push(&block);
+        let model = layout.models().next().ok_or(Limit)?;
+        assert_eq!(model.margin, Rect { x: 0., y: 0., width: 0., height: 0. });
+        assert_eq!(model.padding, Rect { x: -18., y: -19., width: 18., height: 16. });
+        assert_eq!(model.content, Rect { x: -16., y: -17., width: 14., height: 12. });
+        Ok(())
     }
 
     fn stack_children(parent: &mut Block, children: &mut [Block]) -> Result<()> {
