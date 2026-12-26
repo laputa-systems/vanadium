@@ -4,6 +4,7 @@ use super::WindowProxy;
 use crate::Error;
 use js_engine::{Args, Attributes, Context, Descriptor, Function, Gc, JsResult, Lease, Object,
     Symbol, Value, cell, constant, getter};
+use web_protocol::{Identity, IdentityError};
 
 /// Effective navigator values for one window, independent of HTTP headers.
 ///
@@ -37,18 +38,11 @@ impl<'a> NavigatorIdentity<'a> {
     /// empty list. Returns [`Error::Limit`] above 32 languages or the UTF-8
     /// byte limits of 4096 for user agent, 256 for platform and 128 per language.
     pub fn new(user_agent: &'a str, platform: &'a str, languages: &'a [&'a str]) -> Result<Self, Error> {
-        fn validate(text: &str, limit: usize) -> Result<(), Error> {
-            if text.len() > limit { return Err(Error::Limit); }
-            if text.is_empty() || text.contains(char::is_control) {
-                return Err(Error::Failed("invalid navigator value"));
-            }
-            Ok(())
-        }
-        validate(user_agent, 4096)?;
-        validate(platform, 256)?;
-        if languages.is_empty() { return Err(Error::Failed("missing navigator language")); }
-        if languages.len() > 32 { return Err(Error::Limit); }
-        for language in languages { validate(language, 128)?; }
+        Identity::validate(user_agent, platform, languages).map_err(|error| match error {
+            IdentityError::Limit => Error::Limit,
+            IdentityError::InvalidValue => Error::Failed("invalid navigator value"),
+            IdentityError::MissingLanguage => Error::Failed("missing navigator language"),
+        })?;
         Ok(Self { user_agent, platform, languages })
     }
 

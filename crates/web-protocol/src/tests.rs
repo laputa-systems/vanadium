@@ -2,6 +2,10 @@ use super::*;
 
 const ID: NonZeroU64 = NonZeroU64::MIN;
 
+fn identity() -> Identity {
+    Identity::new("A".into(), "B".into(), vec!["fr".into(), "é".into()]).unwrap()
+}
+
 fn commit(path: &str, bytes: u32) -> ToPage {
     ToPage::Commit { id: ID, path: path.into(), bytes }
 }
@@ -44,6 +48,8 @@ fn version_one_browser_packets() {
         (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::HeapUsage { id }, &b"VP\x01\x01\x1a\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::CollectGarbage { id }, &b"VP\x01\x01\x1b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::SetIdentity { id, identity: identity() },
+            &b"VP\x01\x01\x1d\x01\x02\x03\x04\x05\x06\x07\x08\x01\0A\x01\0B\x02\x02\0fr\x02\0\xc3\xa9"[..], None),
         (ToPage::Capture { id, width: 800, height: 600, content_width: 785, content_height: 1200 },
             &b"VP\x01\x01\x1c\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x11\x03\0\0\xb0\x04\0\0"[..], None),
         (ToPage::HitTest { id, width: 800, height: 600, x: 799, y: 599 },
@@ -97,6 +103,7 @@ fn version_one_page_packets() {
         (FromPage::HeapUsage { id, used: 0x0102_0304, allocated: 0x0807_0605 },
             &[24, 4, 3, 2, 1, 5, 6, 7, 8][..], None),
         (FromPage::GarbageCollected { id }, &[25][..], None),
+        (FromPage::IdentitySet { id }, &[26][..], None),
         (FromPage::Viewport { id, metrics: metrics([85, 65, 258, 515, 1, 300]) },
             &[23, 85, 0, 0, 0, 65, 0, 0, 0, 2, 1, 0, 0, 3, 2, 0, 0, 1, 0, 0, 0, 44, 1, 0, 0][..], None),
         (FromPage::RequestState { id, serial, state: RequestState::Live },
@@ -158,11 +165,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=28).contains(&tag) {
+        if !(1..=29).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=25).contains(&tag) {
+        if !(1..=26).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -389,6 +396,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::HeapUsage { id },
         ToPage::CollectGarbage { id },
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
+        ToPage::SetIdentity { id, identity: identity() },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -416,6 +424,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::HeapUsage { id, used: 1, allocated: 2 }, 23),
         (FromPage::GarbageCollected { id }, 24),
         (FromPage::Frame { id, width: 4, height: 3 }, 25),
+        (FromPage::IdentitySet { id }, 26),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -457,6 +466,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
+                  FromPage::IdentitySet { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -607,7 +617,7 @@ fn resource_success_requires_an_exact_sealed_body_and_a_decoded_path() {
     for bytes in [0, MAX_RESOURCE as u32] {
         let reply = response(&path, bytes);
         let packet = reply.encode().unwrap();
-        assert_eq!(packet.len(), MAX_PACKET);
+        assert_eq!(packet.len(), MAX_RESOURCE_PACKET);
         assert_eq!(reply.attachment_len(), Ok(Some(bytes as usize)));
         assert_eq!(ToPage::decode(&packet), Ok(reply));
     }
@@ -668,6 +678,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::HeapUsage { id },
         ToPage::CollectGarbage { id },
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
+        ToPage::SetIdentity { id, identity: identity() },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -950,7 +961,7 @@ fn queued_references_share_parser_limits_but_use_page_serials() {
     let request = |reference| FromPage::Request { id: ID, serial: NonZeroU64::MAX, reference };
     let full = "é".repeat(MAX_REFERENCE / 2);
     let mut bytes = request(full.clone()).encode().unwrap();
-    assert_eq!(bytes.len(), MAX_PACKET);
+    assert_eq!(bytes.len(), MAX_RESOURCE_PACKET);
     assert_eq!(FromPage::decode(&bytes), Ok(request(full.clone())));
     bytes.push(b'x');
     assert_eq!(FromPage::decode(&bytes), Err(Error::PacketTooLarge));
@@ -1366,5 +1377,62 @@ fn capture_bounds_both_dimension_pairs_independently() {
             assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions), "{fields:?}");
             assert_eq!(reply.validate_reply(&request), Err(Error::InvalidDimensions), "{fields:?}");
         }
+    }
+}
+
+#[test]
+fn identity_limits_are_utf8_bytes_and_order_is_preserved() {
+    let agent = "é".repeat(2048);
+    let platform = "é".repeat(128);
+    let languages = vec!["é".repeat(64); 32];
+    let max = Identity::new(agent.clone(), platform.clone(), languages.clone()).unwrap();
+    assert_eq!(max.user_agent(), agent);
+    assert_eq!(max.platform(), platform);
+    assert_eq!(max.languages(), languages);
+    let request = ToPage::SetIdentity { id: ID, identity: max };
+    let mut bytes = request.encode().unwrap();
+    assert_eq!(bytes.len(), MAX_PACKET);
+    assert_eq!(MAX_PACKET, 8530);
+    assert_eq!(MAX_RESOURCE_PACKET, 4119);
+    assert_eq!(ToPage::decode(&bytes), Ok(request));
+    bytes.push(0);
+    assert_eq!(ToPage::decode(&bytes), Err(Error::PacketTooLarge));
+
+    let limit = Err(IdentityError::Limit);
+    assert_eq!(Identity::new(agent + "x", "B".into(), vec!["en".into()]), limit);
+    assert_eq!(Identity::new("A".into(), platform + "x", vec!["en".into()]), limit);
+    assert_eq!(Identity::new("A".into(), "B".into(), vec!["é".repeat(64) + "x"]), limit);
+    assert_eq!(Identity::new("A".into(), "B".into(), vec!["en".into(); 33]), limit);
+    assert_eq!(Identity::new("A".into(), "B".into(), vec![]), Err(IdentityError::MissingLanguage));
+    for value in ["", "\0", "a\r\n", "\u{0085}"] {
+        let invalid = Err(IdentityError::InvalidValue);
+        assert_eq!(Identity::new(value.into(), "B".into(), vec!["en".into()]), invalid, "agent {value:?}");
+        assert_eq!(Identity::new("A".into(), value.into(), vec!["en".into()]), invalid, "platform {value:?}");
+        assert_eq!(Identity::new("A".into(), "B".into(), vec!["en".into(), value.into()]), invalid, "language {value:?}");
+    }
+}
+
+#[test]
+fn identity_decoder_rejects_invalid_fields_before_use() {
+    let request = ToPage::SetIdentity { id: ID, identity: identity() };
+    let bytes = request.encode().unwrap();
+    for (offset, size, limit) in [(13, 1, 4096u16), (16, 1, 256), (20, 2, 128), (24, 2, 128)] {
+        let mut packet = bytes.clone();
+        let start = offset + 2;
+        packet[start] = 255;
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidUtf8), "field {offset}");
+        packet[start..start + size].fill(0);
+        let invalid = Err(Error::InvalidIdentity(IdentityError::InvalidValue));
+        assert_eq!(ToPage::decode(&packet), invalid, "control at {offset}");
+        packet.drain(start..start + size);
+        packet[offset..start].fill(0);
+        assert_eq!(ToPage::decode(&packet), invalid, "empty field {offset}");
+        packet[offset..start].copy_from_slice(&(limit + 1).to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidIdentity(IdentityError::Limit)), "length {offset}");
+    }
+    for (count, reason) in [(0, IdentityError::MissingLanguage), (33, IdentityError::Limit), (255, IdentityError::Limit)] {
+        let mut packet = bytes[..20].to_vec();
+        packet[19] = count;
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidIdentity(reason)), "count {count}");
     }
 }
