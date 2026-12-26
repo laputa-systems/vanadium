@@ -133,3 +133,131 @@ fn cancellation_reaches_inner_loops() {
     assert_eq!(string_to_number(&utf16(" 0"), &mut stop), Err("stop"));
     assert_eq!(BigInt::parse(&utf16("1"), &mut stop), Err("stop"));
 }
+
+#[test]
+fn signed_bitwise_operations_extend_across_words() {
+    let sample = [
+        i128::MIN, -(1 << 96), -4294967297, -4294967296, -2, -1, 0, 1, 2,
+        4294967295, 4294967296, (1 << 96) + 1, i128::MAX,
+    ];
+    for a in sample {
+        let x = big(&a.to_string());
+        assert_eq!(x.bitwise_not(poll).unwrap(), Some(big(&(!a).to_string())));
+        for b in sample {
+            let y = big(&b.to_string());
+            assert_eq!(x.bitwise_and(&y, poll).unwrap(), Some(big(&(a & b).to_string())));
+            assert_eq!(x.bitwise_or(&y, poll).unwrap(), Some(big(&(a | b).to_string())));
+            assert_eq!(x.bitwise_xor(&y, poll).unwrap(), Some(big(&(a ^ b).to_string())));
+        }
+    }
+    let max = big(&format!("0x{}", "f".repeat(64)));
+    let power = big(&format!("0x1{}", "0".repeat(64)));
+    let negative = BigInt::default().subtract(&power, poll).unwrap();
+    assert_eq!(max.bitwise_xor(&big("-1"), poll).unwrap(), negative);
+    assert_eq!(max.bitwise_not(poll).unwrap(), negative);
+}
+
+#[test]
+fn shifts_reverse_with_negative_counts_and_round_toward_minus_infinity() {
+    for a in [i64::MIN, -4294967297, -4294967296, -5, -1, 0, 1, 5, i64::MAX] {
+        let x = BigInt::from(a);
+        for n in [0, 1, 15, 31, 32, 33, 63, 64] {
+            let count = BigInt::from(n);
+            let reverse = BigInt::from(-n);
+            let left = Some(big(&(i128::from(a) << n).to_string()));
+            let right = Some(big(&(i128::from(a) >> n).to_string()));
+            assert_eq!(x.left_shift(&count, poll).unwrap(), left);
+            assert_eq!(x.right_shift(&reverse, poll).unwrap(), left);
+            assert_eq!(x.right_shift(&count, poll).unwrap(), right);
+            assert_eq!(x.left_shift(&reverse, poll).unwrap(), right);
+        }
+    }
+    assert_eq!(big("-18446744073709551615").right_shift(&big("32"), poll).unwrap(), Some(big("-4294967296")));
+    let huge = big("18446744073709551616");
+    let reverse = big("-18446744073709551616");
+    for x in [big("-7"), big("12")] {
+        let saturated = Some(BigInt::from(if x.is_negative() { -1 } else { 0 }));
+        assert_eq!(x.right_shift(&huge, poll).unwrap(), saturated);
+        assert_eq!(x.left_shift(&reverse, poll).unwrap(), saturated);
+        assert_eq!(x.left_shift(&huge, poll).unwrap(), None);
+        assert_eq!(x.right_shift(&reverse, poll).unwrap(), None);
+    }
+    assert_eq!(big("0").left_shift(&huge, poll).unwrap(), Some(big("0")));
+    assert_eq!(big("1").left_shift(&big("1073741760"), poll).unwrap(), None);
+    assert_eq!(big("3").left_shift(&big("1073741759"), poll).unwrap(), None);
+}
+
+#[test]
+fn powers_handle_special_bases_before_the_exponent_limit() {
+    for base in -5..=5 {
+        for exponent in 0..=27 {
+            let expected = i128::from(base).pow(exponent);
+            let actual = BigInt::from(base).exponentiate(&BigInt::from(i64::from(exponent)), poll).unwrap();
+            assert_eq!(actual, Some(big(&expected.to_string())));
+        }
+        assert_eq!(BigInt::from(base).exponentiate(&big("-1"), poll).unwrap(), None);
+    }
+    let even = big("18446744073709551616");
+    let odd = big("18446744073709551617");
+    assert_eq!(big("-1").exponentiate(&even, poll).unwrap(), Some(big("1")));
+    assert_eq!(big("-1").exponentiate(&odd, poll).unwrap(), Some(big("-1")));
+    assert_eq!(big("0").exponentiate(&odd, poll).unwrap(), Some(big("0")));
+    assert_eq!(big("1").exponentiate(&odd, poll).unwrap(), Some(big("1")));
+    assert_eq!(big("-3").exponentiate(&even, poll).unwrap(), None);
+    assert_eq!(big("2").exponentiate(&big("1073741760"), poll).unwrap(), None);
+    assert_eq!(big("-4").exponentiate(&big("536870880"), poll).unwrap(), None);
+    assert_eq!(big("10").exponentiate(&big("101"), poll).unwrap(), Some(big(&format!("1{}", "0".repeat(101)))));
+}
+
+#[test]
+fn number_comparison_preserves_fractional_and_low_integer_bits() {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+
+    for (x, y, expected) in [
+        ("0", -0.0, Equal), ("0", f64::from_bits(1), Less), ("0", -f64::from_bits(1), Greater),
+        ("1", 1.25, Less), ("-1", -1.25, Greater), ("-2", -1.25, Less),
+        ("9007199254740993", 9007199254740992.0, Greater),
+        ("9007199254740995", 9007199254740996.0, Less),
+        ("-9007199254740993", -9007199254740992.0, Less),
+        ("-9007199254740993", -0.0, Less),
+        ("18446744073709551615", 2.0f64.powi(64), Less),
+        ("18446744073709551616", 2.0f64.powi(64), Equal),
+        ("18446744073709551617", 2.0f64.powi(64), Greater),
+    ] {
+        assert_eq!(big(x).compare_number(y, poll).unwrap(), Some(expected), "{x} cmp {y}");
+    }
+    let twice_max = big(&format!("0x1fffffffffffff{}", "0".repeat(243)));
+    let half_max = f64::MAX / 2.0;
+    let exact = twice_max.right_shift(&big("1"), poll).unwrap().unwrap();
+    assert_eq!(exact.compare_number(f64::MAX, poll).unwrap(), Some(Equal));
+    assert_eq!(exact.compare_number(half_max, poll).unwrap(), Some(Greater));
+    assert_eq!(twice_max.compare_number(f64::MAX, poll).unwrap(), Some(Greater));
+    for x in [big("0"), big("-1"), twice_max] {
+        assert_eq!(x.compare_number(f64::NAN, poll).unwrap(), None);
+        assert_eq!(x.compare_number(f64::INFINITY, poll).unwrap(), Some(Less));
+        assert_eq!(x.compare_number(f64::NEG_INFINITY, poll).unwrap(), Some(Greater));
+    }
+}
+
+#[test]
+fn bigint_operator_loops_propagate_cancellation() {
+    fn stop() -> impl FnMut() -> Result<(), &'static str> {
+        let mut calls = 0;
+        move || {
+            calls += 1;
+            if calls == 3 { Err("cancelled") } else { Ok(()) }
+        }
+    }
+
+    let x = big("0x100000000000000000000000000000000");
+    let y = big("-340282366920938463463374607431768211457");
+    assert_eq!(x.compare_number(2.0f64.powi(128), stop()), Err("cancelled"));
+    assert_eq!(x.bitwise_and(&y, stop()), Err("cancelled"));
+    assert_eq!(x.bitwise_or(&y, stop()), Err("cancelled"));
+    assert_eq!(x.bitwise_xor(&y, stop()), Err("cancelled"));
+    assert_eq!(x.bitwise_not(stop()), Err("cancelled"));
+    assert_eq!(x.left_shift(&big("100"), stop()), Err("cancelled"));
+    assert_eq!(y.right_shift(&big("1"), stop()), Err("cancelled"));
+    assert_eq!(x.exponentiate(&big("30"), stop()), Err("cancelled"));
+    assert_eq!(big("2").exponentiate(&big("1073741759"), || Err("cancelled")), Err("cancelled"));
+}

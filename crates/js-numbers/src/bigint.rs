@@ -1,4 +1,5 @@
-//! Partial port of V8 src/bigint/bigint-inl.h: signed addition, subtraction and schoolbook multiplication
+//! Partial port of V8 src/bigint/bigint-inl.h: signed arithmetic, shifts and bitwise operations, no fixed-width truncation
+//! Partial port of V8 src/objects/bigint.cc: exponentiation and double comparison only
 //! Partial port of V8 src/bigint/fromstring.cc: classic accumulation only
 //! Partial port of V8 src/bigint/tostring.cc: successive single-digit division only
 
@@ -182,6 +183,224 @@ impl BigInt {
         }
         let order = self.compare_abs(rhs, &mut poll)?;
         Ok(if self.negative { order.reverse() } else { order })
+    }
+
+    /// Compares the exact integer against a Number. Only NaN returns None.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn compare_number<E>(&self, rhs: f64, mut poll: impl FnMut() -> Result<(), E>) -> Result<Option<Ordering>, E> {
+        if self.bit_len() <= 53 {
+            return Ok(self.to_number().partial_cmp(&rhs));
+        }
+        if !rhs.is_finite() {
+            return Ok(0.0f64.partial_cmp(&rhs));
+        }
+        if self.negative != (rhs < 0.0) {
+            return Ok(Some((rhs < 0.0).cmp(&self.negative)));
+        }
+        let bits = rhs.abs().to_bits();
+        let exponent = (bits >> 52) as i32 - 1023;
+        let mut order = (self.bit_len() as i32).cmp(&(exponent + 1));
+        if order == Ordering::Equal {
+            let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
+            let shift = exponent as usize - 52;
+            for (i, &word) in self.words.iter().enumerate().rev() {
+                poll()?;
+                let offset = i * 32;
+                let other = if offset >= shift {
+                    mantissa >> (offset - shift)
+                } else {
+                    mantissa.checked_shl((shift - offset) as u32).unwrap_or(0)
+                };
+                order = word.cmp(&(other as u32));
+                if order != Ordering::Equal {
+                    break;
+                }
+            }
+        }
+        Ok(Some(if self.negative { order.reverse() } else { order }))
+    }
+
+    /// Returns the infinite two's-complement inverse, or None on magnitude overflow.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn bitwise_not<E>(&self, poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        Self::from(-1).subtract(self, poll)
+    }
+
+    /// Returns the signed bitwise intersection, or None on magnitude overflow.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn bitwise_and<E>(&self, rhs: &Self, poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        self.bitwise(rhs, |x, y| x & y, poll)
+    }
+
+    /// Returns the signed bitwise union.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn bitwise_or<E>(&self, rhs: &Self, poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        self.bitwise(rhs, |x, y| x | y, poll)
+    }
+
+    /// Returns the signed exclusive or, or None on magnitude overflow.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn bitwise_xor<E>(&self, rhs: &Self, poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        self.bitwise(rhs, |x, y| x ^ y, poll)
+    }
+
+    fn bitwise<E>(
+        &self, rhs: &Self, op: fn(u32, u32) -> u32, mut poll: impl FnMut() -> Result<(), E>,
+    ) -> Result<Option<Self>, E> {
+        fn complement(negative: bool) -> impl FnMut(u32) -> u32 {
+            let mut carry = negative;
+            move |word| {
+                if !negative {
+                    return word;
+                }
+                let (digit, next) = (!word).overflowing_add(u32::from(carry));
+                carry = next;
+                digit
+            }
+        }
+        let negative = op(self.negative as u32, rhs.negative as u32) != 0;
+        let mut left = complement(self.negative);
+        let mut right = complement(rhs.negative);
+        let mut magnitude = complement(negative);
+        let count = self.words.len().max(rhs.words.len()) + 1;
+        let mut words = Vec::with_capacity(count);
+        for i in 0..count {
+            poll()?;
+            let a = left(self.words.get(i).copied().unwrap_or(0));
+            let b = right(rhs.words.get(i).copied().unwrap_or(0));
+            words.push(magnitude(op(a, b)));
+        }
+        let mut result = Self { negative, words };
+        result.normalize(&mut poll)?;
+        Ok((result.bit_len() <= MAX_BITS).then_some(result))
+    }
+
+    /// Shifts left, reversing direction for negative counts. Returns None on magnitude overflow.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn left_shift<E>(&self, count: &Self, poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        self.shift(count, !count.negative, poll)
+    }
+
+    /// Shifts right with sign extension, reversing direction for negative counts.
+    /// Returns None on magnitude overflow.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn right_shift<E>(&self, count: &Self, poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        self.shift(count, count.negative, poll)
+    }
+
+    fn shift<E>(&self, count: &Self, left: bool, mut poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        if self.is_zero() {
+            return Ok(Some(Self::default()));
+        }
+        let shift = match count.words.as_slice() {
+            [] => 0,
+            [word] => *word as usize,
+            _ => MAX_BITS,
+        };
+        let whole = shift / 32;
+        let bits = shift % 32;
+        if left {
+            if shift > MAX_BITS - self.bit_len() {
+                return Ok(None);
+            }
+            poll()?;
+            let mut words = Vec::with_capacity((self.bit_len() + shift).div_ceil(32));
+            for _ in 0..whole {
+                poll()?;
+                words.push(0);
+            }
+            let mut carry = 0u64;
+            for &word in &self.words {
+                poll()?;
+                let shifted = (u64::from(word) << bits) | carry;
+                words.push(shifted as u32);
+                carry = shifted >> 32;
+            }
+            if carry != 0 {
+                words.push(carry as u32);
+            }
+            return Ok(Some(Self { negative: self.negative, words }));
+        }
+        if shift >= self.bit_len() {
+            return Ok(Some(Self::from(if self.negative { -1 } else { 0 })));
+        }
+        let mut round_down = false;
+        if self.negative {
+            round_down = self.words[whole] & ((1 << bits) - 1) != 0;
+            for &word in &self.words[..whole] {
+                poll()?;
+                if word != 0 {
+                    round_down = true;
+                    break;
+                }
+            }
+        }
+        let mut words = Vec::with_capacity(self.words.len() - whole);
+        for i in whole..self.words.len() {
+            poll()?;
+            let high = self.words.get(i + 1).copied().unwrap_or(0);
+            let pair = (u64::from(high) << 32) | u64::from(self.words[i]);
+            words.push((pair >> bits) as u32);
+        }
+        let mut result = Self { negative: self.negative, words };
+        result.normalize(&mut poll)?;
+        if round_down {
+            result.mul_add(1, 1, &mut poll)?;
+        }
+        Ok(Some(result))
+    }
+
+    /// Returns None for negative exponents and for magnitude overflow.
+    /// Callers can distinguish the two by checking the exponent's sign.
+    ///
+    /// # Errors
+    /// Propagates a stop from the caller.
+    pub fn exponentiate<E>(&self, exponent: &Self, mut poll: impl FnMut() -> Result<(), E>) -> Result<Option<Self>, E> {
+        if exponent.negative {
+            return Ok(None);
+        }
+        let Some(&low) = exponent.words.first() else {
+            return Ok(Some(Self::from(1)));
+        };
+        if self.is_zero() {
+            return Ok(Some(Self::default()));
+        }
+        let sign = if self.negative && low & 1 != 0 { -1 } else { 1 };
+        if self.words == [1] {
+            return Ok(Some(Self::from(sign)));
+        }
+        if exponent.words.len() > 1 || low as usize > (MAX_BITS - 1) / (self.bit_len() - 1) {
+            return Ok(None);
+        }
+        if self.words == [2] {
+            return Self::from(sign).left_shift(exponent, poll);
+        }
+        poll()?;
+        let mut result = self.clone();
+        for bit in (0..low.ilog2()).rev() {
+            poll()?;
+            let Some(square) = result.multiply(&result, &mut poll)? else { return Ok(None) };
+            result = square;
+            if low & (1 << bit) != 0 {
+                let Some(product) = result.multiply(self, &mut poll)? else { return Ok(None) };
+                result = product;
+            }
+        }
+        Ok(Some(result))
     }
 
     /// Returns None when the sum exceeds the magnitude limit.
