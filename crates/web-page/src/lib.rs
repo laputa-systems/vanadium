@@ -25,6 +25,8 @@ mod window;
 pub use live::Page;
 #[doc(inline)]
 pub use web_protocol::Destination;
+#[doc(inline)]
+pub use window::request::{NetworkError, TextRequest, TextResponse};
 
 /// Host interfaces for [`Page::layout_with_text`], [`Page::render_with_text`] and [`run_in_with_text`].
 pub mod text {
@@ -287,16 +289,17 @@ pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
 ///
 /// # Errors
 /// Returns [`Error::Interrupted`] on host cancellation or the first load, rendering
-/// or output error. For [`Request::Run`] the host must validate completeness
+/// or output error. Pending asynchronous requests require a live [`Page`]
+/// and return [`Error::Unsupported`] here. For [`Request::Run`] the host must validate completeness
 /// when receiving [`Answer::Completed`].
 pub fn run_in(cx: &js_engine::Context, document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
     if document.request == Request::Run {
         let report = report::Report::new(cx)?;
-        live::Loaded::load_with_scripts(cx, document.path, document.bytes, host, &[], Some(&report))?;
+        live::Loaded::one_shot(cx, document.path, document.bytes, host, Some(&report))?;
         scripts::poll(cx)?;
         return host.present(Answer::Completed);
     }
-    let (mut loaded, _scripts) = live::Loaded::load(cx, document.path, document.bytes, host)?;
+    let mut loaded = live::Loaded::one_shot(cx, document.path, document.bytes, host, None)?;
     let mut present = |answer| {
         scripts::poll(cx)?;
         host.present(answer)
@@ -323,7 +326,7 @@ pub fn run_in_with_text(cx: &js_engine::Context, document: Document<'_>, host: &
     if matches!(document.request, Request::Dom | Request::Run) {
         return run_in(cx, document, host);
     }
-    let (mut loaded, _scripts) = live::Loaded::load(cx, document.path, document.bytes, host)?;
+    let mut loaded = live::Loaded::one_shot(cx, document.path, document.bytes, host, None)?;
     if document.request == Request::Layout {
         let layout = loaded.layout_with_text(cx, document.viewport, font)?;
         scripts::poll(cx)?;

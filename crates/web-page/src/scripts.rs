@@ -3,9 +3,10 @@
 
 use super::report::Report;
 use super::{Error, window};
+use super::window::request;
 use js_engine::{Buf, Context, EvaluationError, Gc, Goal, JsResult, Lease, Realm, Stop, Throw, Value, cell};
 
-cell! { struct Root { realm: Gc<Realm> } }
+cell! { struct Root { realm: Gc<Realm>, requests: Gc<request::Queue> } }
 
 pub(super) struct Scripts(Lease<Root>);
 
@@ -22,7 +23,24 @@ pub(super) fn poll(cx: &Context) -> Result<(), Error> {
     cx.poll().map_err(|_| failure(cx, "page loading"))
 }
 
+pub(super) fn checkpoint(cx: &Context) -> JsResult<bool> {
+    let mut failed = false;
+    cx.poll()?;
+    while let Err(error) = cx.run_jobs() {
+        error.exception()?;
+        failed = true;
+        cx.poll()?;
+    }
+    Ok(failed)
+}
+
 impl Scripts {
+    pub(super) fn requests(&self) -> Lease<request::Queue> {
+        self.0.requests.get().borrow().expect("the page pins its request queue")
+    }
+
+    pub(super) fn realm(&self) -> Gc<Realm> { self.0.realm.get() }
+
     pub(super) fn new(cx: &Context, tree: &web_dom::Tree<'_>) -> Result<Self, Error> {
         let initialize = || -> JsResult<Self> {
             cx.poll()?;
@@ -30,7 +48,7 @@ impl Scripts {
             cx.in_realm(realm, || {
                 window::initialize(cx)?;
                 web_api_dom::install(cx, tree)?;
-                let root = cx.heap().try_alloc(Root::new(realm))?;
+                let root = cx.heap().try_alloc(Root::new(realm, request::install(cx)?))?;
                 Ok(Self(root.borrow().expect("the new page root is live")))
             })
         };
@@ -73,14 +91,8 @@ impl Scripts {
             // Ordinary page exceptions end their own script or job. An
             // uncaught error installing trusted callbacks invalidates the run.
             if let Err(error) = result { error.exception()?; }
-            let mut failed = result.is_err();
-            cx.poll()?;
-            while let Err(error) = cx.run_jobs() {
-                error.exception()?;
-                failed = true;
-                cx.poll()?;
-            }
-            Ok(failed)
+            let jobs_failed = checkpoint(cx)?;
+            Ok(result.is_err() || jobs_failed)
         }).map_err(|_| failure(cx, "script execution"))?;
         if failed && let Some(report) = report {
             report.check()?;
