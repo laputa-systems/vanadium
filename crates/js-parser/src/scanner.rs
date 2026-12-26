@@ -177,28 +177,58 @@ impl Scanner<'_> {
                 self.advance()?;
                 self.string(quote)?
             }
-            Some(c) if first(c) => {
-                while self.peek().is_some_and(|x| first(x) || digit(x)) {
-                    self.advance()?;
-                }
-                let name: String = self.source[start..self.pos].iter().map(|x| *x as u8 as char).collect();
-                let symbol = Symbol::word(&name);
-                Value::Word(name, symbol)
-            }
-            Some(35) if self.source.get(start + 1).is_some_and(|c| first(*c)) => {
+            Some(c) if first(c) || c == 92 => self.identifier(false)?,
+            Some(35) => {
                 self.advance()?;
-                while self.peek().is_some_and(|x| first(x) || digit(x)) {
-                    self.advance()?;
-                }
-                Value::Private(self.source[start + 1..self.pos].iter().map(|x| *x as u8 as char).collect())
+                self.identifier(true)?
             }
             Some(c) if digit(c) || (c == 46 && self.source.get(start + 1).is_some_and(|d| digit(*d))) => {
                 self.number()?
             }
-            Some(92 | 128..) => return Err(self.error(ErrorKind::Unsupported("Unicode identifier"))),
+            Some(128..) => return Err(self.error(ErrorKind::Unsupported("Unicode identifier"))),
             _ => self.operator()?,
         };
         Ok(Token { value, start, end: self.pos, newline })
+    }
+
+    fn identifier(&mut self, private: bool) -> Result<Value> {
+        let mut name = String::new();
+        let mut escaped = false;
+        while let Some(c) = self.peek() {
+            let unit = if c == 92 {
+                self.advance()?;
+                if self.advance()? != 117 {
+                    return Err(self.invalid());
+                }
+                let cp = self.escape_codepoint(117)?;
+                if matches!(cp, 0xd800..=0xdfff) || (cp <= 0xffff && space(cp as u16)) {
+                    return Err(self.invalid());
+                }
+                if cp >= 128 {
+                    return Err(self.error(ErrorKind::Unsupported("Unicode identifier")));
+                }
+                escaped = true;
+                cp as u16
+            } else if first(c) || digit(c) {
+                self.advance()?
+            } else if c >= 128 && !space(c) {
+                return Err(self.error(ErrorKind::Unsupported("Unicode identifier")));
+            } else {
+                break;
+            };
+            if !first(unit) && (name.is_empty() || !digit(unit)) {
+                return Err(self.invalid());
+            }
+            name.push(unit as u8 as char);
+        }
+        if name.is_empty() {
+            return Err(self.invalid());
+        }
+        if private {
+            return Ok(Value::Private(name));
+        }
+        let symbol = if escaped { Symbol::Identifier } else { Symbol::word(&name) };
+        Ok(Value::Word(name, symbol))
     }
 
     fn operator(&mut self) -> Result<Value> {
@@ -289,7 +319,7 @@ impl Scanner<'_> {
         if big {
             self.advance()?;
         }
-        if self.peek().is_some_and(|c| first(c) || digit(c)) {
+        if self.peek().is_some_and(|c| first(c) || digit(c) || c == 92) {
             return Err(self.invalid());
         }
         if big {
