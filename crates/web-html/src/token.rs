@@ -205,7 +205,7 @@ fn raw_text<'a>(input: &mut &'a str, tag: &str) -> Result<&'a str> {
 
 pub(super) fn raw(input: &mut &str, tag: &str) -> Result<String> {
     let text = raw_text(input, tag)?;
-    if tag == "style" { return Ok(text.into()); }
+    if super::raw_text(tag) { return Ok(text.into()); }
     let mut decoded = references(text, ReferenceContext::Text);
     if tag == "textarea" && decoded.starts_with('\n') { decoded.remove(0); }
     Ok(decoded)

@@ -19,7 +19,7 @@ fn kind(tag: &str) -> Result<Kind> {
         "dt" | "dd" => Description,
         "pre" | "listing" => Pre,
         "hr" => Rule,
-        "br" | "wbr" | "input" | "textarea" => Leaf,
+        "br" | "wbr" | "input" | "textarea" | "img" | "source" | "iframe" => Leaf,
         "form" => Form,
         "button" => Button,
         "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "search"
@@ -27,15 +27,17 @@ fn kind(tag: &str) -> Result<Kind> {
             | "ol" | "ul" | "menu" | "dl" | "center" | "dir" => Block,
         "a" | "b" | "big" | "code" | "em" | "font" | "i" | "s" | "small" | "strike"
             | "strong" | "tt" | "u" => Formatting,
+        // Canvas fallback and picture children use ordinary body parsing.
+        "canvas" | "picture" => Inline,
         // Keep document structure, other insertion modes, active content,
-        // foreign content and replaced elements out of the generic case.
+        // foreign content and unsupported replaced elements out of the generic case.
         "html" | "head" | "body" | "base" | "link" | "meta" | "title" | "script" | "style"
             | "noscript" | "template" | "slot" | "svg" | "math" | "table" | "caption" | "col"
             | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th"
             | "fieldset" | "legend" | "select" | "selectedcontent"
             | "option" | "optgroup" | "datalist" | "output" | "meter" | "progress" | "details"
-            | "summary" | "dialog" | "img" | "image" | "picture" | "source" | "track" | "audio"
-            | "video" | "canvas" | "map" | "area" | "object" | "embed" | "iframe" | "param"
+            | "summary" | "dialog" | "track" | "audio"
+            | "video" | "map" | "area" | "object" | "embed" | "param"
             | "ruby" | "rb" | "rt" | "rp" | "rtc" | "nobr" | "xmp" | "plaintext" | "noembed"
             | "frameset" | "frame" | "noframes" | "marquee" | "applet" | "basefont" | "bgsound"
             | "keygen" | "isindex" | "fencedframe" => return Err(Unsupported("HTML element or insertion mode")),
@@ -276,6 +278,26 @@ mod tests {
             "<textarea></textarea><textarea>&amp;copy;&lt;x&gt;</textarea>");
         let tree = parse(&cx, b"<textarea>\r\n\nvalue").unwrap();
         assert_eq!(serialize(&tree).unwrap(), "<html><head></head><body><textarea>\nvalue</textarea></body></html>");
+    }
+
+    #[test]
+    fn picture_source_and_img_keep_paragraph_scope_and_ignore_void_end_tags() {
+        check(concat!("<p>first<picture><SOURCE type='image/avif' media='(width &gt; 10px)' /></source>",
+            "<Img ALT='&quot;&amp;&lt;&gt;' alt=ignored width=24></img></picture>",
+            "<IMAGE alt=alias>last</image><div>next"),
+            concat!(r#"<p>first<picture><source type="image/avif" media="(width &gt; 10px)">"#,
+                r#"<img alt="&quot;&amp;&lt;&gt;" width="24"></picture><img alt="alias">last</p><div>next</div>"#));
+    }
+
+    #[test]
+    fn canvas_fallback_is_markup_and_iframe_fallback_is_raw_even_at_eof() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        check_in(&cx, "<p><canvas width=40><b>a &amp; b</b><!--x--><img alt=photo></canvas>tail",
+            r#"<p><canvas width="40"><b>a &amp; b</b><!--x--><img alt="photo"></canvas>tail</p>"#);
+        check_in(&cx, "<iframe sandbox>\r\n&amp;<p onclick=x>é</p></iframeX></IFrAmE ><img>",
+            "<iframe sandbox=\"\">\n&amp;<p onclick=x>é</p></iframeX></iframe><img>");
+        check_in(&cx, "<iframe/><script src=x></script><img src=y>&copy;",
+            "<iframe><script src=x></script><img src=y>&copy;</iframe>");
     }
 
     #[test]

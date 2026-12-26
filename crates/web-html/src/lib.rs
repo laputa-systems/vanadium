@@ -1,5 +1,9 @@
 //! UTF-8 HTML tree construction and document serialization for static documents.
 //!
+//! Picture, source, img, canvas and iframe retain their markup. The parser
+//! rejects image resource attributes and frame navigation, including srcdoc.
+//! It creates neither image data, canvas graphics nor child browsing contexts.
+//!
 //! ```
 //! let cx = js_engine::Context::new(8 << 20, false).map_err(|_| web_dom::Error::Limit)?;
 //! let tree = web_html::parse(&cx, b"<div>hello</div>")?;
@@ -18,7 +22,8 @@ use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, MAX_NODES, Result, Tree};
 
 fn space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') }
-fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr" | "input") }
+fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr" | "input" | "img" | "source") }
+fn raw_text(tag: &str) -> bool { matches!(tag, "style" | "script" | "iframe") }
 fn metadata(tag: &str) -> bool { matches!(tag, "title" | "style" | "meta" | "link" | "script") }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -238,13 +243,16 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                         mode = if tag == "body" { AfterBody } else { AfterHtml };
                     }
                     "wbr" | "hr" | "input" | "textarea" if mode == Body => {}
+                    "img" | "image" | "source" | "iframe" if !matches!(mode, AfterBody | AfterHtml) => {}
                     "form" | "button" | "input" | "textarea" | "label"
                         if matches!(mode, BeforeHtml | BeforeHead | Head | AfterHead) => {}
                     _ if mode == Body => flow.end(&mut tree, &tag)?,
                     _ => return Err(Unsupported("HTML closing tag").into()),
                 }
             }
-            Token::Start(element) => {
+            Token::Start(mut element) => {
+                // In the HTML body the obsolete image start tag is reprocessed as img.
+                if element.tag == "image" { element.tag = "img".into(); }
                 let tag = element.tag.clone();
                 if mode == BeforeHtml && tag != "html" {
                     implied(&mut tree, "html")?;
@@ -280,6 +288,13 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     }
                     "script" if matches!(mode, Head | AfterHead | Body) => external = script::classic(&element)?,
                     "title" | "style" | "link" if matches!(mode, Head | AfterHead | Body) => {}
+                    "img" | "source" if element.attr("src").is_some() || element.attr("srcset").is_some()
+                        || element.attr("attributionsrc").is_some() => {
+                        return Err(Unsupported("image resource").into());
+                    }
+                    "iframe" if element.attr("src").is_some() || element.attr("srcdoc").is_some() => {
+                        return Err(Unsupported("iframe navigation").into());
+                    }
                     "input" if element.attr("type").is_some_and(|value| value.eq_ignore_ascii_case("image")) => {
                         return Err(Unsupported("image input").into());
                     }
@@ -310,7 +325,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                         tree.checkpoint()?;
                         run(&tree, ParseEvent::Script(source))?;
                     }
-                } else if matches!(tag.as_str(), "style" | "title" | "textarea") {
+                } else if raw_text(&tag) || matches!(tag.as_str(), "title" | "textarea") {
                     let text = token::raw(&mut input, &tag)?;
                     if !text.is_empty() { tree.append(Data::Text(text))?; }
                     tree.close()?;
@@ -409,7 +424,7 @@ pub fn outer_html<E: From<web_dom::Error>>(tree: &Tree<'_>, number: usize,
                 out.write("-->")?;
             }
             Data::Text(text) => {
-                if matches!(&*tree.node(open)?.data(), Data::Element(e) if matches!(e.tag.as_str(), "style" | "script")) {
+                if matches!(&*tree.node(open)?.data(), Data::Element(e) if raw_text(&e.tag)) {
                     out.write(text)?;
                 } else {
                     out.escape(text, false, &mut poll)?;
