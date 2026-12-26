@@ -1,5 +1,6 @@
-use super::{Destination, Error, Host, Loader, Viewport, sheets};
-use super::scripts::{Scripts, poll};
+use super::{Destination, Error, Host, Loader, Source, Viewport, scripts, sheets};
+use super::report::Report;
+use super::scripts::Scripts;
 use super::text::{Font, Masks};
 use js_engine::{Buf, Context, EvaluationError, Value};
 
@@ -13,11 +14,11 @@ pub(super) struct Loaded<'a> {
 
 impl<'a> Loaded<'a> {
     pub(super) fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<(Self, Option<Scripts>), Error> {
-        Self::load_with_scripts(cx, path, bytes, host, &[])
+        Self::load_with_scripts(cx, path, bytes, host, &[], None)
     }
 
-    fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
-        initial: &[&[u16]]) -> Result<(Self, Option<Scripts>), Error> {
+    pub(super) fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
+        initial: &[&[u16]], report: Option<&Report>) -> Result<(Self, Option<Scripts>), Error> {
         if initial.len() > web_protocol::MAX_PRELOADS { return Err(Error::Limit); }
         let mut remaining = web_protocol::MAX_SCRIPT;
         for &source in initial {
@@ -44,19 +45,28 @@ impl<'a> Loaded<'a> {
             sheets(tree, next, &mut loader, &mut styles)?;
             next = tree.count();
             let external;
-            let text = match source {
-                web_html::Script::Inline(text) => text,
+            let (text, binding) = match source {
+                web_html::Script::Inline(text) => (text, None),
                 web_html::Script::External(reference) => {
                     external = loader.read(reference, Destination::ClassicScript)?;
-                    let text = std::str::from_utf8(external.as_ref()).map_err(|_| Error::Unsupported("script encoding"))?;
-                    text.strip_prefix('\u{feff}').unwrap_or(text)
+                    match &external {
+                        Source::Bytes(bytes) => {
+                            let text = std::str::from_utf8(bytes.as_ref()).map_err(|_| Error::Unsupported("script encoding"))?;
+                            (text.strip_prefix('\u{feff}').unwrap_or(text), None)
+                        }
+                        Source::HostScript(script) => {
+                            (*script, Some(report.ok_or(Error::Unsupported("injected host script"))?))
+                        }
+                    }
                 }
             };
             let window = match &scripts {
                 Some(window) => window,
                 None => scripts.insert(Scripts::new(cx, tree)?),
             };
-            window.execute(cx, text)
+            window.execute(cx, text, binding)?;
+            if let Some(report) = report { report.deliver(cx, loader.host)?; }
+            Ok(())
         })?;
         sheets(&tree, next, &mut loader, &mut styles)?;
         Ok((Self { tree, styles }, scripts))
@@ -68,9 +78,9 @@ impl<'a> Loaded<'a> {
 
     pub(super) fn layout_with_text(&mut self, cx: &Context, view: Viewport, font: &mut impl Font)
         -> Result<web_layout::Layout, Error> {
-        poll(cx)?;
+        scripts::poll(cx)?;
         let layout = web_layout::layout_with_font(&self.tree, &mut self.styles, view.width, view.height, font);
-        poll(cx)?;
+        scripts::poll(cx)?;
         Ok(layout?)
     }
 
@@ -78,7 +88,7 @@ impl<'a> Loaded<'a> {
         -> Result<Buf<u8>, Error> {
         let layout = self.layout_with_text(cx, view, font)?;
         let frame = web_paint::paint_with_masks(&layout, view.width, view.height, view.scale, font);
-        poll(cx)?;
+        scripts::poll(cx)?;
         Ok(frame?)
     }
 
@@ -149,7 +159,7 @@ impl<'a> Page<'a> {
     /// [`Self::load`], including execution stops.
     pub fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
         scripts: &[&[u16]]) -> Result<Self, Error> {
-        let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts)?;
+        let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts, None)?;
         let scripts = match scripts {
             Some(scripts) => scripts,
             None => Scripts::new(cx, &loaded.tree)?,

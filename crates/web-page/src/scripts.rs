@@ -1,6 +1,7 @@
 //! The document's window is created lazily at its first executable script.
 //! Its pinned realm follows the parsed tree into the live page.
 
+use super::report::Report;
 use super::{Error, window};
 use js_engine::{Buf, Context, EvaluationError, Gc, Goal, JsResult, Lease, Realm, Stop, Throw, Value, cell};
 
@@ -8,7 +9,7 @@ cell! { struct Root { realm: Gc<Realm> } }
 
 pub(super) struct Scripts(Lease<Root>);
 
-fn failure(cx: &Context, reason: &'static str) -> Error {
+pub(super) fn failure(cx: &Context, reason: &'static str) -> Error {
     match cx.take_stop() {
         Some(Stop::Memory) => Error::Limit,
         Some(Stop::Unsupported(feature)) => Error::Unsupported(feature),
@@ -36,34 +37,56 @@ impl Scripts {
         initialize().map_err(|_| failure(cx, "page initialization"))
     }
 
-    pub(super) fn execute(&self, cx: &Context, text: &str) -> Result<(), Error> {
+    pub(super) fn execute(&self, cx: &Context, text: &str, report: Option<&Report>) -> Result<(), Error> {
         // Check the parser's UTF-16 source limit before evaluation so a
         // resource failure cannot be mistaken for an ordinary exception.
         const MAX_UNITS: usize = 4 << 20;
         let mut units = Buf::new();
-        for (i, unit) in text.encode_utf16().enumerate() {
+        // Only trusted sources are wrapped. Passing the function directly
+        // avoids any temporary global property or page-controlled lookup.
+        let (prefix, suffix) = if report.is_some() {
+            ("(function(publish){'use strict';\n", "\n})")
+        } else { ("", "") };
+        let source = [prefix, text, suffix].into_iter().flat_map(str::encode_utf16);
+        for (i, unit) in source.enumerate() {
             if i == MAX_UNITS { return Err(Error::Limit); }
             if i % 4096 == 0 { poll(cx)?; }
             units.push(unit);
         }
-        self.execute_units(cx, units.as_slice())
+        self.run(cx, units.as_slice(), report)
     }
 
     pub(super) fn execute_units(&self, cx: &Context, source: &[u16]) -> Result<(), Error> {
+        self.run(cx, source, None)
+    }
+
+    fn run(&self, cx: &Context, source: &[u16], report: Option<&Report>) -> Result<(), Error> {
         poll(cx)?;
-        cx.in_realm(self.0.realm.get(), || {
-            // An uncaught exception ends that script or job. The host does
-            // not yet dispatch error events. Stops still abort the load.
-            if let Err(error) = js_engine::evaluate(cx, source, Goal::Script) {
-                Throw::from(error).exception()?;
-            }
+        let failed = cx.in_realm(self.0.realm.get(), || -> JsResult<bool> {
+            let result = js_engine::evaluate(cx, source, Goal::Script).map_err(Throw::from);
+            let result = match report {
+                Some(report) => result.and_then(|script| {
+                    cx.call(script, Value::undefined(), &[report.binding(cx)?])
+                }),
+                None => result,
+            };
+            // Ordinary page exceptions end their own script or job. An
+            // uncaught error installing trusted callbacks invalidates the run.
+            if let Err(error) = result { error.exception()?; }
+            let mut failed = result.is_err();
             cx.poll()?;
             while let Err(error) = cx.run_jobs() {
                 error.exception()?;
+                failed = true;
                 cx.poll()?;
             }
-            Ok(())
-        }).map_err(|_| failure(cx, "script execution"))
+            Ok(failed)
+        }).map_err(|_| failure(cx, "script execution"))?;
+        if failed && let Some(report) = report {
+            report.check()?;
+            return Err(Error::Failed("host script execution"));
+        }
+        Ok(())
     }
 
     pub(super) fn evaluate(&self, cx: &Context, source: &[u16]) -> Result<Value, EvaluationError> {

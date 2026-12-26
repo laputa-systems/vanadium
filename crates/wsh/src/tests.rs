@@ -489,8 +489,9 @@ fn ordinary_scripts_load_disk_bytes_without_the_report_binding() {
     assert_eq!(String::from_utf8(output).unwrap(), concat!(
         "<html><head></head><body id=\"undefined\"><script src=\"../resources/testharnessreport.js?x#y\">",
         "document.body.id='wrong'</script></body></html>"));
-    let (code, output, _) = page.run("tests", |doc, host| web_page::run_in(&cx, doc, host));
-    assert_eq!((code, output), (3, Vec::new()));
+    // In tests mode the host script runs instead. No harness supplied setup.
+    let output = page.run("tests", |doc, host| web_page::run_in(&cx, doc, host));
+    assert_eq!(output, (1, Vec::new(), "wsh: host script execution\n".into()));
 }
 
 #[test]
@@ -570,4 +571,57 @@ fn fifo_inputs_are_rejected_without_waiting_for_a_writer() {
         .env("WSH_FIFO_CHILD", "1").spawn().unwrap());
     let status = before_deadline("FIFO refusal", || child.0.try_wait().unwrap());
     assert!(status.success(), "{status}");
+}
+
+fn run_report(cx: &js_engine::Context, action: &str) -> (u8, Vec<u8>, String) {
+    let page = Fixture::new();
+    let root = page.0.join("root");
+    fs::write(root.join("resources/harness.js"), r#"
+        let complete, setupCalled = false;
+        function setup(options) {
+            if (options.output !== false || typeof publish !== "undefined") throw 1;
+            setupCalled = true;
+        }
+        function add_completion_callback(callback) {
+            if (!setupCalled || typeof window.publish !== "undefined") throw 2;
+            complete = callback;
+        }
+    "#).unwrap();
+    fs::write(root.join("pages/input.html"), format!(r#"
+        <script src="/resources/harness.js"></script>
+        <script src="/resources/testharnessreport.js"></script>
+        <script>{action}</script>
+    "#)).unwrap();
+    page.run("tests", |document, host| web_page::run_in(cx, document, host))
+}
+
+#[test]
+fn installed_reporter_registers_privately_and_keeps_utf16_and_numeric_statuses() {
+    let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).unwrap();
+    let output = run_report(&cx, r#"
+        if ("publish" in window || typeof publish !== "undefined") throw 3;
+        window.publish = function() { throw 4; };
+        queueMicrotask(() => complete([
+            {name: "A", status: 0}, {name: "\ud800\t😀", status: 4}
+        ], {status: 2}));
+    "#);
+    assert_eq!(output, (0, b"case\t0\t0041\ncase\t4\td8000009d83dde00\ndone\t2\n".to_vec(), String::new()));
+    assert_eq!(run_report(&cx, "complete([], {status:0})"), (0, b"done\t0\n".to_vec(), String::new()));
+}
+
+#[test]
+fn missing_partial_duplicate_or_malformed_completion_discards_every_case() {
+    let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).unwrap();
+    for action in [
+        "window.publish('done', 0, '')",
+        "complete([{name:'A', status:0}, null], {status:0})",
+        "complete([{name:'A', status:0}, {name:'A', status:1}], {status:0})",
+        "complete([], {status:0}); complete([], {status:0})",
+        "complete([{name:'A', status:7}], {status:0})",
+        "try { complete([{name:'A', status:'0'}], {status:0}) } catch (e) {}",
+    ] {
+        let (code, output, error) = run_report(&cx, action);
+        assert_eq!(code, 1, "{action} {error}");
+        assert!(output.is_empty(), "{action}");
+    }
 }
