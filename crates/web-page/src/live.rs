@@ -50,8 +50,9 @@ impl<'a> Loaded<'a> {
             address => address.map(str::to_owned),
         };
         let hooks = host.cookie_hooks();
+        let storage = host.storage_hooks();
         let initialize = |tree: &web_dom::Tree<'_>| {
-            Scripts::with_identity(cx, tree, identity, hooks, address.as_deref())
+            Scripts::with_identity(cx, tree, identity, hooks, storage, address.as_deref())
         };
         let mut loader = Loader::new(cx, host, path, bytes.len())?;
         let mut styles = web_css::Styles::default();
@@ -355,13 +356,21 @@ impl<'a> Page<'a> {
     /// Denied access is an ordinary SecurityError exception and returns `None`.
     pub fn cookie_error(&self) -> Option<crate::CookieError> { self.scripts.cookie_error() }
 
+    /// Identify an uncatchable storage failure in the current script turn.
+    ///
+    /// Inspect this after a failed evaluation or a subsequent getter invoked
+    /// while copying its result. The next script turn clears the failure.
+    /// SecurityError and QuotaExceededError are ordinary exceptions and
+    /// return `None` here.
+    pub fn storage_error(&self) -> Option<crate::StorageError> { self.scripts.storage_error() }
+
     /// Evaluate a UTF-16 classic script and run the agent's job checkpoint.
     /// Declarations persist across calls. Retain returned values according to
     /// the usual engine rooting rules if further allocations can occur.
     ///
     /// # Errors
     /// Returns syntax errors, script or job exceptions and uncatchable stops.
-    /// Check [`Self::cookie_error`] and [`Context::take_stop`] before describing an exception.
+    /// Check [`Self::cookie_error`], [`Self::storage_error`] and [`Context::take_stop`] before describing an exception.
     pub fn evaluate(&self, source: &[u16]) -> Result<Value, EvaluationError> {
         self.scroll.invalidate();
         self.scripts.evaluate(self.cx, source)

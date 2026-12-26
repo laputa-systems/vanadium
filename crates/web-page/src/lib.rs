@@ -31,6 +31,8 @@ pub use web_protocol::Destination;
 pub use window::navigator::NavigatorIdentity;
 #[doc(inline)]
 pub use window::request::{NetworkError, TextRequest, TextResponse};
+#[doc(inline)]
+pub use window::storage::{StorageError, StorageHooks};
 
 /// Host interfaces for [`Page::layout_with_text`], [`Page::render_with_text`] and [`run_in_with_text`].
 pub mod text {
@@ -132,6 +134,8 @@ pub enum Error {
     Interrupted,
     /// The browser could not complete a document cookie exchange.
     CookieHost,
+    /// The browser could not complete a localStorage exchange.
+    StorageHost,
     Limit,
     Unavailable(String),
     Failed(&'static str),
@@ -143,6 +147,7 @@ impl fmt::Display for Error {
         match self {
             Self::Interrupted => f.write_str("page execution interrupted"),
             Self::CookieHost => CookieError::Internal.fmt(f),
+            Self::StorageHost => StorageError::Internal.fmt(f),
             Self::Limit => f.write_str("page resource limit"),
             Self::Unavailable(path) => write!(f, "unavailable resource {path:?}"),
             Self::Failed(reason) => f.write_str(reason),
@@ -153,7 +158,11 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        if let Self::CookieHost = self { Some(&CookieError::Internal) } else { None }
+        match self {
+            Self::CookieHost => Some(&CookieError::Internal),
+            Self::StorageHost => Some(&StorageError::Internal),
+            _ => None,
+        }
     }
 }
 
@@ -168,6 +177,13 @@ pub trait Host {
     /// be nonempty, free of control characters and at most [`web_protocol::MAX_ADDRESS`]
     /// UTF-8 bytes. Without an address, location reads are explicitly unsupported.
     fn document_address(&self) -> Option<&str> { None }
+
+    /// Supply synchronous localStorage operations before initialization scripts run.
+    ///
+    /// The browser selects the storage area from the active document on every
+    /// exchange, bounds operations per turn and enforces atomic writes. Without
+    /// hooks, localStorage access is explicitly unsupported.
+    fn storage_hooks(&self) -> Option<StorageHooks> { None }
 
     /// Supply synchronous document cookie hooks for this window.
     ///

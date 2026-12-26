@@ -58,6 +58,7 @@ web-interrupt
 web-lengths
 web-lines
 web-live-input
+web-local-storage
 web-markup
 web-navigator
 web-node-api

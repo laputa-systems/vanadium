@@ -27,6 +27,8 @@ mod nodes;
 #[doc(inline)]
 pub use cookie::{CookieAccess, CookieError, CookieHooks};
 #[doc(inline)]
+pub use exception::{storage_denied, storage_quota_exceeded};
+#[doc(inline)]
 pub use events::{MouseInput, MouseKind, WheelInput, complete, dispatch_mouse, dispatch_mouse_at,
     dispatch_scroll, dispatch_wheel, listener_count, new_window};
 
