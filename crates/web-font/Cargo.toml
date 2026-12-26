@@ -1,0 +1,18 @@
+[package]
+name = "web-font"
+version.workspace = true
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+description = "Default Roman font for a live page using a supplied OpenType face"
+
+[dependencies]
+web-dom = { path = "../web-dom" }
+web-glyph-masks = { path = "../web-glyph-masks" }
+web-glyph-outlines = { path = "../web-glyph-outlines" }
+web-layout = { path = "../web-layout" }
+web-paint = { path = "../web-paint" }
+web-shaping = { path = "../web-shaping" }
+
+[lints]
+workspace = true
