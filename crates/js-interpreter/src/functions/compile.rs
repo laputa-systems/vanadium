@@ -34,8 +34,8 @@ impl Compiler<'_> {
         for op in instructions {
             cx.poll()?;
             if let Load(i) | LoadOrUndefined(i) | Set(i) = op.get() {
-                let name = self.constants.get(i).expect("binding opcodes reference pooled names");
-                if let Some(slot) = cx.get(slots, cx.to_property_key(name)?)?.as_number() {
+                let name = self.names.get(i).expect("binding opcodes reference pooled names");
+                if let Some(slot) = cx.get(slots, name)?.as_number() {
                     op.set(if matches!(op.get(), Set(_)) { Save(slot as usize) } else { Restore(slot as usize) });
                 }
             }
@@ -53,7 +53,7 @@ impl Compiler<'_> {
         let mut defaults = f.defaults.iter().peekable();
         for (i, name) in f.params.iter().enumerate() {
             self.cx.poll()?;
-            let slot = self.pool(self.cx.string(name)?)?;
+            let slot = self.name(name)?;
             self.emit(Restore(start + i));
             if let Some(&(_, expr)) = defaults.next_if(|(index, _)| *index == i) {
                 let site = self.position();

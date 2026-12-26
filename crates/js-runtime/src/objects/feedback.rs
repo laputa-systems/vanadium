@@ -29,11 +29,13 @@ impl Context {
         let Some(object) = receiver.downcast::<Object>().and_then(Gc::borrow) else { return Ok(()); };
         if object.kind.get().is_some() || receiver.downcast::<PrimitiveWrapper>().is_some() { return Ok(()); }
         let shape = object.layout();
-        if shape.dictionary.get() { return Ok(()); }
         let own = self.slot_index(&shape, key)?;
         let (slot, desc, prototype, validity) = if let Some(index) = own {
             (index, self.read(&object, key)?, None, None)
         } else {
+            // Dictionary keys can be appended in place. An existing own slot
+            // survives appends, but a prototype lookup may be shadowed.
+            if shape.dictionary.get() { return Ok(()); }
             let proto = shape.prototype.get();
             let Some(parent) = proto.downcast::<Object>().and_then(Gc::borrow) else { return Ok(()); };
             if parent.kind.get().is_some() || proto.downcast::<PrimitiveWrapper>().is_some() { return Ok(()); }
@@ -46,6 +48,25 @@ impl Context {
         let Some(f) = function.borrow() else { return Ok(()); };
         let entry = Access::new(key, object.shape.get(), slot * 2, desc.writable == Some(true), prototype, validity);
         self.store_at(f.feedback.get(), site, self.heap.try_alloc(entry)?.into())
+    }
+
+    /// Look up a global binding, distinguishing an absent name from undefined.
+    ///
+    /// # Errors
+    /// Preserves accessor exceptions and abrupt completion of property checks.
+    pub fn global_binding(&self, function: Option<Gc<Function>>, site: usize, key: Key) -> JsResult<Option<Value>> {
+        self.poll()?;
+        let global = self.global();
+        if let Some(f) = function
+            && let Some(hit) = self.feedback(f, site, global, key).and_then(Gc::borrow)
+            && hit.prototype.get().is_none()
+            && let Some(value) = self.require_object(global)?.slots.get().get(hit.slot.get()) {
+            return Ok(Some(value));
+        }
+        if !self.has(global, key)? { return Ok(None); }
+        let result = self.get(global, key)?;
+        if let Some(f) = function { self.record_access(f, site, global, key)?; }
+        Ok(Some(result))
     }
 
     pub fn get_cached(&self, function: Gc<Function>, site: usize, receiver: Value, key: Key) -> JsResult<Value> {

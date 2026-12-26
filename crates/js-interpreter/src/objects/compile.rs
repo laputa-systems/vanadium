@@ -98,7 +98,7 @@ impl Compiler<'_> {
     }
 
     pub(super) fn delete_binding(&mut self, name: &str) -> JsResult<()> {
-        self.emit(DeleteBinding(self.pool(self.cx.string(name)?)?));
+        self.emit(DeleteBinding(self.name(name)?));
         Ok(())
     }
 }

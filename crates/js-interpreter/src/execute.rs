@@ -37,6 +37,22 @@ cell! { struct Frame {
     base: usize, pc: usize, callee: Value, constructing: bool
 } }
 
+fn read_binding(cx: &Context, mut scope: Gc<Environment>, key: Key, frame: &Frame, site: usize) -> JsResult<Option<Value>> {
+    loop {
+        cx.poll()?;
+        let env = scope.borrow().expect("the active frame traces its environment chain");
+        let Some(parent) = env.parent.get() else {
+            return cx.global_binding(frame.callee.get().downcast::<Function>(), site, key);
+        };
+        if let Some(binding) = cx.own_property(env.bindings.get(), key)? {
+            let value = binding.value.expect("declarative bindings are ordinary data properties");
+            if value.same_bits(Value::hole()) { return Err(cx.reference_error("Cannot access before initialization")); }
+            return Ok(Some(value));
+        }
+        scope = parent;
+    }
+}
+
 fn resolve(cx: &Context, mut scope: Gc<Environment>, key: Key) -> JsResult<Option<(Value, bool)>> {
     loop {
         cx.poll()?;
@@ -139,12 +155,13 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
     let base = frame.base.get();
     let list = |i: usize| registers.get(base + i).downcast::<Values>().and_then(Gc::borrow)
         .expect("a collection register holds its initialized list").items.get();
+    let name = |i| body.names.get().get(i).expect("binding opcodes reference pooled names");
     let constant = |i| body.constants.get().get(i).ok_or(Limit);
     if frame.pc.get() == 0 && !code.block_functions.as_slice().is_empty() {
         let variables = frame.environment.get().borrow().ok_or(Limit)?.variables.get();
         for &i in code.block_functions.as_slice() {
             cx.poll()?;
-            let key = cx.to_property_key(constant(i)?)?;
+            let key = name(i);
             if cx.own_property(variables, key)?.is_none() && cx.is_extensible(variables)? {
                 cx.define_property(variables, key, Descriptor::data(Value::undefined(), Attributes::VARIABLE))?;
             }
@@ -159,19 +176,15 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
         match instruction {
             Constant(i) => acc = constant(i)?,
             Load(i) | LoadOrUndefined(i) => {
-                let key = cx.to_property_key(constant(i)?)?;
-                acc = match resolve(cx, env, key)? {
-                    Some((object, _)) => {
-                        let value = cx.get(object, key)?;
-                        if value.same_bits(Value::hole()) { return Err(cx.reference_error("Cannot access before initialization")); }
-                        value
-                    }
+                let key = name(i);
+                acc = match read_binding(cx, env, key, frame, pc)? {
+                    Some(value) => value,
                     None if matches!(instruction, LoadOrUndefined(_)) => Value::undefined(),
                     None => return Err(cx.reference_error("is not defined")),
                 };
             }
             Set(i) => {
-                let key = cx.to_property_key(constant(i)?)?;
+                let key = name(i);
                 let (object, named) = match resolve(cx, env, key)? {
                     Some(object) => object,
                     None if code.strict => return Err(cx.reference_error("is not defined")),
@@ -266,7 +279,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             SaveEnvironment(i) => { registers.set(base + i, env.into()); }
             Catch(_) | EnterScope => {
                 let bindings = cx.object_with_prototype(Value::null())?;
-                if let Catch(Some(i)) = instruction { cx.define(bindings, cx.to_property_key(constant(i)?)?, acc)?; }
+                if let Catch(Some(i)) = instruction { cx.define(bindings, name(i), acc)?; }
                 let receiver = env.borrow().ok_or(Limit)?.receiver.get();
                 frame.environment.set(cx.heap().try_alloc(Environment::new(Some(env), bindings, receiver, env.borrow().ok_or(Limit)?.variables.get(), false))?);
             }
@@ -282,13 +295,13 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             Closure(i) => acc = closure(cx, constant(i)?, env)?,
             CopyBlockFunction(i) => {
                 let env = env.borrow().ok_or(Limit)?;
-                let key = cx.to_property_key(constant(i)?)?;
+                let key = name(i);
                 let variables = env.variables.get();
                 let function = cx.get(env.bindings.get(), key)?;
                 cx.set_with_receiver(variables, key, function, variables)?;
             }
             Variable(i) | Declare(i) => {
-                let key = cx.to_property_key(constant(i)?)?;
+                let key = name(i);
                 let global = Value::from(env).same_bits(cx.realm().borrow().ok_or(Limit)?.state.get());
                 let target = if global { cx.global() } else { env.borrow().ok_or(Limit)?.bindings.get() };
                 let existing = cx.own_property(target, key)?;
@@ -300,17 +313,17 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Lexical(i) => {
                 let bindings = env.borrow().ok_or(Limit)?.bindings.get();
-                let key = cx.to_property_key(constant(i)?)?;
+                let key = name(i);
                 if cx.has(bindings, key)? { return Err(cx.syntax_error("Identifier has already been declared")); }
                 cx.define(bindings, key, Value::hole())?;
             }
             Initialize(i, writable) => {
                 let bindings = env.borrow().ok_or(Limit)?.bindings.get();
-                let key = cx.to_property_key(constant(i)?)?;
+                let key = name(i);
                 cx.define_property(bindings, key, Descriptor::data(acc, Attributes { writable, ..Attributes::CONSTANT }))?;
             }
             InferName(i) => {
-                cx.define_property(acc, cx.key("name")?, Descriptor::data(constant(i)?, Attributes::TAG))?;
+                cx.define_property(acc, cx.key("name")?, Descriptor::data(cx.key_value(name(i))?, Attributes::TAG))?;
             }
             Throw => return Err(cx.throw(acc)),
             Binary(op, i) => acc = operators::binary(cx, op, registers.get(base + i), acc)?,
@@ -339,7 +352,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             FunctionOp(op) => acc = functions::execute(cx, frame, acc, op)?,
             LoopOp(op) => acc = loops::execute(cx, frame, acc, op)?,
             DeleteBinding(i) => {
-                let key = cx.to_property_key(constant(i)?)?;
+                let key = name(i);
                 let binding = resolve(cx, env, key)?.map(|(object, _)| object);
                 acc = objects::delete_binding(cx, binding, key)?;
             }

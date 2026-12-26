@@ -189,6 +189,25 @@ mod tests {
     }
 
     #[test]
+    fn global_reads_follow_descriptors_and_lexical_shadowing() -> JsResult<()> {
+        let cx = Context::new(8 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "function probe() { return typeof item } probe() === 'undefined'",
+            "globalThis.item = 1; function read() { return item } probe() === 'number' && read() === 1",
+            "item = 2; globalThis.more = 3; read() === 2",
+            "Object.defineProperty(globalThis, 'item', {get() { return ++more }, configurable: true}); read() === 4 && read() === 5",
+            "delete globalThis.item; Object.prototype.item = 6; read() === 6",
+            "globalThis.item = 7; read() === 7",
+            "function shadow() { let item = 8; return function() { return item } } shadow()() === 8 && read() === 7",
+            "var raised = false; try { read() } catch (e) { raised = e instanceof ReferenceError } let item = 9; raised && read() === 9",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn regexp_exec_updates_state_and_obeys_overrides() -> JsResult<()> {
         let cx = Context::new(4 << 20, true)?;
         initialize(&cx)?;

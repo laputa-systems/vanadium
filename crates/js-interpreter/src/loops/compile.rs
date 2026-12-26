@@ -56,7 +56,7 @@ impl Compiler<'_> {
         self.emit(NextKey(state, exit));
         match &self.program.node(init).kind {
             Kind::Declaration(binding, names) => {
-                let name = self.pool(self.cx.string(&names.first().ok_or(js_runtime::Limit)?.0)?)?;
+                let name = self.name(&names.first().ok_or(js_runtime::Limit)?.0)?;
                 if *binding == Binding::Var { self.emit(Set(name)); }
                 else {
                     self.emit(EnterScope);
@@ -132,7 +132,7 @@ impl Compiler<'_> {
         let Some((name, catch)) = catch else { return Ok(()); };
         let end = self.forward(None);
         self.code.handlers.push(crate::Handler { start, end, target: self.position(), saved });
-        self.emit(Catch(name.as_ref().map(|s| self.pool(self.cx.string(s)?)).transpose()?));
+        self.emit(Catch(name.as_ref().map(|s| self.name(s)).transpose()?));
         self.visit(*catch)?;
         self.emit(ExitScope);
         self.bind(end)

@@ -103,7 +103,7 @@ struct Code {
     block_functions: Buf<usize>,
 }
 
-cell! { struct Bytecode { code: Shared<Code>, constants: List, parameters: List, source: Value } }
+cell! { struct Bytecode { code: Shared<Code>, constants: List, names: List<js_runtime::Key>, parameters: List<js_runtime::Key>, source: Value } }
 
 pub fn evaluate(cx: &Context, program: &js_parser::Program, source: Value) -> JsResult<Value> {
     let bytecode = compile::compile(cx, program, source)?;

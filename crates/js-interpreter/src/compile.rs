@@ -37,7 +37,7 @@ pub(super) fn generate(cx: &Context, program: &Program, source: Value, function:
         formal_length: 0, rest: false, parameter_defaults: false, parameter_base: None,
         named_expression: false, block_functions: Buf::new(),
     };
-    let parameters = cx.list();
+    let parameters = cx.heap().list_of();
     let body = if let Some((id, f)) = function {
         code.name = f.name.clone().unwrap_or_default();
         code.named_expression = !f.declaration && f.name.is_some();
@@ -48,19 +48,19 @@ pub(super) fn generate(cx: &Context, program: &Program, source: Value, function:
         code.method = f.method.is_some();
         for param in &f.params {
             cx.poll()?;
-            parameters.push(cx.heap(), cx.string(param)?)?;
+            parameters.push(cx.heap(), cx.key(param)?)?;
         }
         &f.body
     } else { &program.body };
     let scope = function.map_or(0, |(_, f)| f.scope);
-    let mut compiler = Compiler { cx, program, code, source, scope, constants: cx.list(), next: 0, exit: None, resume: None, chain: None, return_target: None };
+    let mut compiler = Compiler { cx, program, code, source, scope, constants: cx.list(), names: cx.heap().list_of(), next: 0, exit: None, resume: None, chain: None, return_target: None };
     if let Some((_, f)) = function { compiler.parameters(f)?; }
     compiler.bindings(scope, true)?;
     compiler.body(body)?;
     if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
     compiler.emit(End);
     if let Some((_, f)) = function { compiler.allocate_parameters(f)?; }
-    Ok(cx.heap().try_alloc(Bytecode::new(Shared::new(compiler.code), compiler.constants, parameters, source))?)
+    Ok(cx.heap().try_alloc(Bytecode::new(Shared::new(compiler.code), compiler.constants, compiler.names, parameters, source))?)
 }
 
 struct Compiler<'a> {
@@ -69,6 +69,7 @@ struct Compiler<'a> {
     code: Code,
     source: Value,
     constants: List,
+    names: List<js_runtime::Key>,
     next: usize,
     scope: usize,
     exit: Option<usize>,
@@ -108,6 +109,12 @@ impl Compiler<'_> {
         Ok(start)
     }
 
+    fn name(&self, name: &str) -> JsResult<usize> {
+        let index = self.names.len();
+        self.names.push(self.cx.heap(), self.cx.key(name)?)?;
+        Ok(index)
+    }
+
     fn pool(&self, value: Value) -> JsResult<usize> {
         let index = self.constants.len();
         self.constants.push(self.cx.heap(), value)?;
@@ -124,9 +131,9 @@ impl Compiler<'_> {
         for (name, binding) in &self.program.scopes.get(scope).ok_or(js_runtime::Limit)?.bindings {
             self.cx.poll()?;
             match binding {
-                Binding::Var => self.emit(Variable(self.pool(self.cx.string(name)?)?)),
-                Binding::Function if root => self.emit(Variable(self.pool(self.cx.string(name)?)?)),
-                Binding::Let | Binding::Const => self.emit(Lexical(self.pool(self.cx.string(name)?)?)),
+                Binding::Var => self.emit(Variable(self.name(name)?)),
+                Binding::Function if root => self.emit(Variable(self.name(name)?)),
+                Binding::Let | Binding::Const => self.emit(Lexical(self.name(name)?)),
                 _ => {}
             }
         }
@@ -145,7 +152,7 @@ impl Compiler<'_> {
                 return Ok(());
             }
         }
-        let key = self.pool(self.cx.string(name)?)?;
+        let key = self.name(name)?;
         self.code.block_functions.push(key);
         self.emit(CopyBlockFunction(key));
         Ok(())
@@ -173,7 +180,7 @@ impl Compiler<'_> {
             self.cx.poll()?;
             if let Kind::Function(f) = &self.program.node(id).kind && f.declaration {
                 self.visit(id)?;
-                self.emit(Declare(self.pool(self.cx.string(f.name.as_deref().ok_or(js_runtime::Limit)?)?)?));
+                self.emit(Declare(self.name(f.name.as_deref().ok_or(js_runtime::Limit)?)?));
             }
         }
         for &id in body {
@@ -280,7 +287,7 @@ impl Compiler<'_> {
             Kind::Expression(expr) => self.visit(*expr)?,
             Kind::Identifier(name) => {
                 self.code.arguments |= name == "arguments";
-                self.emit(Load(self.pool(cx.string(name)?)?));
+                self.emit(Load(self.name(name)?));
             }
             Kind::Number(n) => self.emit(Constant(self.pool(Value::number(*n))?)),
             Kind::Bool(b) => self.emit(Constant(self.pool(Value::bool(*b))?)),
@@ -290,7 +297,7 @@ impl Compiler<'_> {
                 for (name, init) in names {
                     cx.poll()?;
                     if *binding == Binding::Var && init.is_none() { continue; }
-                    let key = self.pool(cx.string(name)?)?;
+                    let key = self.name(name)?;
                     if let Some(init) = init {
                         self.visit(*init)?;
                         self.infer(*init, key);
@@ -360,7 +367,7 @@ impl Compiler<'_> {
             Kind::Unary(op, value) => {
                 if *op == Op::TypeOf && let Kind::Identifier(name) = &self.program.node(*value).kind {
                     self.code.arguments |= name == "arguments";
-                    self.emit(LoadOrUndefined(self.pool(cx.string(name)?)?));
+                    self.emit(LoadOrUndefined(self.name(name)?));
                 } else { self.visit(*value)?; }
                 self.emit(Unary(*op));
             }

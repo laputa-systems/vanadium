@@ -118,6 +118,12 @@ mod tests {
             host::initialize(&cx).unwrap();
             let source = r#"
                 const next = $262.createRealm();
+                var value = 1;
+                function read() { return value }
+                next.evalScript("var value = 2; function read() { return value }");
+                if (read() !== 1 || next.global.read() !== 2 || read() !== 1) throw 1;
+                next.global.value = 3;
+                if (next.global.read() !== 3 || read() !== 1) throw 2;
                 next.evalScript("function other(n, f) { if (!n) throw this; return f(n-1, other) }");
                 function first(n, f) { return f(n-1, first) }
                 try { first(2001, next.global.other) }

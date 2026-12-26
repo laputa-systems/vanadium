@@ -69,7 +69,7 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
     let argument = |i| if code.rest && i + 1 == params.len() { rest } else { args.get(i).unwrap_or(Value::undefined()) };
     for i in 0..params.len() {
         cx.poll()?;
-        let key = cx.to_property_key(params.get(i).ok_or(Limit)?)?;
+        let key = params.get(i).expect("parameters are immutable during binding");
         cx.define(bindings, key, if code.parameter_defaults { Value::hole() } else { argument(i) })?;
     }
     if code.arguments && !code.arrow && !cx.has(bindings, cx.key("arguments")?)? {
