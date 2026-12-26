@@ -36,6 +36,7 @@ Options:
   --jobs N           cases to run at once (default: CPU_SLOT_COUNT, else all cores)
   --timeout SECONDS  time limit of one case (default: 10)
   --failures N       failures to print in full (default: 20)
+  --gc-stress        collect at every allocation; raise --timeout too
   --land             with unit: also run every passing case, then record the unit (make land only)
   -h, --help         print this help
 
@@ -56,6 +57,7 @@ pub struct Options {
     pub jobs: usize,
     pub timeout: Duration,
     pub failures: usize,
+    pub gc_stress: bool,
     pub land: bool,
 }
 
@@ -121,6 +123,7 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
         jobs: slots.or_else(|| std::thread::available_parallelism().ok().map(usize::from)).unwrap_or(1),
         timeout: Duration::from_secs(10),
         failures: 20,
+        gc_stress: false,
         land: false,
     };
     let mut positional = Vec::new();
@@ -135,9 +138,16 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
             positional.extend(words);
             break;
         }
-        if option == "land" {
-            options.land = true;
-            continue;
+        match option {
+            "land" => {
+                options.land = true;
+                continue;
+            }
+            "gc-stress" => {
+                options.gc_stress = true;
+                continue;
+            }
+            _ => {}
         }
         let (name, value) = match option.split_once('=') {
             Some((name, value)) => (name.to_owned(), Some(value.to_owned())),
@@ -168,6 +178,9 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
     if options.land && name != "unit" {
         return Err("--land applies to unit only".into());
     }
+    if options.gc_stress && !matches!(name.as_str(), "run" | "show") {
+        return Err("--gc-stress applies to run and show only".into());
+    }
     Ok(Request::Command { name, arguments: positional.collect(), options })
 }
 
@@ -191,6 +204,7 @@ mod tests {
         assert_eq!(refused(&["run", "--jobs", "1", "--jobs=2"]), "--jobs is given twice");
         assert_eq!(refused(&["run", "--jobs"]), "--jobs needs a value");
         assert_eq!(refused(&["run", "--frob"]), "unknown option --frob");
+        assert_eq!(refused(&["unit", "map", "--gc-stress"]), "--gc-stress applies to run and show only");
         let after = parse(["show", "--", "--odd"].iter().map(Into::into));
         assert!(matches!(after, Ok(Request::Command { arguments, .. }) if arguments == ["--odd"]));
     }

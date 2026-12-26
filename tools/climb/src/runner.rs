@@ -77,6 +77,7 @@ pub struct Runner {
     pub scratch: PathBuf,
     pub timeout: Duration,
     pub jobs: usize,
+    pub gc_stress: bool,
 }
 
 /// What the canaries showed about an engine.
@@ -211,6 +212,9 @@ impl Runner {
         load("script", &last);
         if test.cannot_block {
             command.arg("--no-can-block");
+        }
+        if self.gc_stress {
+            command.arg("--gc-stress");
         }
         command.current_dir(&place.directory).env("TZ", "UTC").stdin(Stdio::null());
         command.stdout(File::create(&out).map_err(describe)?).stderr(File::create(&err).map_err(describe)?);

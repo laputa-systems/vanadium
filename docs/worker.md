@@ -10,6 +10,7 @@ You finish one unit. A unit is a set of files you may write and a set of test ca
 
 ## Rules
 
+- If your files are in a `js-builtins-*` crate or in `js-interpreter`, first read Heap, Exceptions and Builtins in [architecture.md](architecture.md).
 - Write only the files in your brief. The check rejects every other change, also to tests, tables and tools.
 - Start each file that ports V8 code with a line for each source file:
   - `//! Port of V8 src/builtins/map.cc`

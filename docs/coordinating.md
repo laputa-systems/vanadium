@@ -2,6 +2,8 @@
 
 You hand out units, land them and keep the tables true. You do not write unit code.
 
+Before the first worker unit, commit the skeleton that [architecture.md](architecture.md#bytecode-and-execution) describes: no unit may write those files before it lands.
+
 ## Loop
 
 1. `make next` lists units that can start, best first. Units marked as owing cases come first.

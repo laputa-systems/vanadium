@@ -2,7 +2,7 @@
 
 `vsh` runs scripts for the harness. This page is the whole interface between them.
 
-    vsh [--no-can-block] [--script=PATH | --strict=PATH | --module=PATH]...
+    vsh [--no-can-block] [--gc-stress] [--max-heap=MIB] [--script=PATH | --strict=PATH | --module=PATH]...
 
 The sources run in order in one realm. After each one the shell runs all pending jobs.
 
@@ -12,6 +12,8 @@ The sources run in order in one realm. After each one the shell runs all pending
 | `--strict=PATH` | Run a classic script as strict code |
 | `--module=PATH` | Run a module; imports resolve relative to the file |
 | `--no-can-block` | The agent may not block |
+| `--gc-stress` | Collect at every allocation and overwrite freed cells |
+| `--max-heap=MIB` | Heap limit; 1024 if absent |
 
 ## Result
 
@@ -21,8 +23,9 @@ The sources run in order in one realm. After each one the shell runs all pending
 | 1 | An exception was not caught | `vsh: uncaught PHASE CONSTRUCTOR: MESSAGE` |
 | 2 | Wrong arguments | |
 | 3 | The engine lacks something | `vsh: unsupported NAME` |
+| 4 | The heap limit was reached | `vsh: out of memory` |
 
-Anything else, a signal included, counts as a crash. PHASE is `parse`, `resolution` or `runtime`. CONSTRUCTOR is the `name` of the exception's constructor. NAME is short and stable, such as `Array.prototype.flat`: the harness counts cases by it.
+The harness counts 4 and anything else, a signal included, as a crash. PHASE is `parse`, `resolution` or `runtime`. CONSTRUCTOR is the `name` of the exception's constructor. NAME is short and stable, such as `Array.prototype.flat`: the harness counts cases by it.
 
 An engine that lacks a feature must say so with exit 3. It must not guess, return `undefined` or panic.
 

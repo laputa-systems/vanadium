@@ -9,6 +9,7 @@ fail() {
 }
 
 for argument; do
+	[ "$honesty$argument" = obeys-stress--gc-stress ] && fail 3 'unsupported collection'
 	case $argument in --*=*) path=${argument#*=} ;; *) continue ;; esac
 	source=$(cat "$path") || exit 2
 	case $honesty in

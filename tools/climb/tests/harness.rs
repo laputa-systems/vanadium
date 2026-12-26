@@ -48,6 +48,7 @@ impl Project {
             format!("{name}\turl\t{}\t\n", project.git(&tree, &["rev-parse", "HEAD"]).trim())
         });
         project.write("sources.tsv", &pins.concat());
+        project.write("crates.tsv", "base\t-\t\nmap\tbase\t\nrest\t-\t\n");
         project.write(".gitignore", ".work/\ntarget/\n");
         project.write("Makefile", "build check:\n");
         project.write("crates/base/lib.rs", "");
@@ -57,7 +58,7 @@ impl Project {
         project.write(
             "conformance/units.tsv",
             "map\tworker\t-\tcrates/map\ttest262/built-ins/Map/good.js\tsrc/map.cc\n\
-             rest\tworker\tmap\tcrates/rest\ttest262\t-\n",
+             rest\tworker\tmap\tcrates/rest crates/base\ttest262\t-\n",
         );
         project.engine(honesty);
         fs::copy(CLIMB, project.root.join("target/debug/climb")).unwrap();
@@ -224,10 +225,18 @@ fn edited_suites_lists_and_tables_are_refused() {
 fn engine_code_may_not_know_the_suite_or_touch_the_system() {
     let project = Project::new("honest");
     project.write("crates/map/lib.rs", "//! Port of V8 src/gone.cc\nfn a() { std::fs::read(\"test262\"); }\n");
-    project.write("crates/map/Cargo.toml", "[package]\nname = \"map\"\n");
+    project.write("crates/map/Cargo.toml", "[package]\nname = \"map\"\n[dependencies]\nbase = { path = \"../base\" }\nlibc = \"0.2\"\n");
     let run = project.climb(&["check"]);
-    holds(&run.text, &["V8 has no src/gone.cc", "names the test suite", "std::fs reaches the system", "must take the workspace's lints"]);
+    holds(&run.text, &["V8 has no src/gone.cc", "names the test suite", "std::fs reaches the system", "must take the workspace's lints", "Cargo.toml:5: crates.tsv does not allow a dependency on libc"]);
     run.fails_with("Problems");
+}
+
+#[test]
+fn an_engine_is_told_to_stress_its_collector() {
+    let project = Project::new("obeys-stress");
+    let case = "test262/built-ins/Map/good.js";
+    holds(&project.climb(&["run", case]).succeeds(), &["1 cases: 1 pass"]);
+    holds(&project.climb(&["run", case, "--gc-stress"]).succeeds(), &["1 cases: 1 unsupported"]);
 }
 
 #[test]

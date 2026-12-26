@@ -1,0 +1,287 @@
+# Architecture contract
+
+This page is binding. It fixes what every unit builds on: values, the heap, exceptions, builtin calls, crate borders, the embedder and the page protocol. Change it only on purpose, together with all code that relies on the changed part, and never inside a worker's unit.
+
+## In one page
+
+- One thread runs one agent: the windows of a page, or a worker. It has one `Context` and one heap, and shares neither with another thread.
+- Objects never move. The collector finds references on the native stack by itself, so code holds plain copies of values and needs no roots, handles or scopes.
+- Everything takes `cx: &Context`. State inside the engine is in cells with interior mutability, and no borrow outlives one accessor call.
+- Every function that can run script returns `JsResult<T>`. A missing feature is an error too, and scripts cannot catch it.
+- The DOM lives in the same heap as JavaScript.
+- Only the crate `js-heap` contains `unsafe` code.
+- Engine crates get bytes and give messages. Only the embedder touches the system.
+
+## Crates
+
+[`crates.tsv`](../crates.tsv) lists every crate, what it holds and what it may depend on. `make check` enforces it, also for crates from outside, so a new dependency starts with a change to that table.
+
+In layers, from the bottom:
+
+1. **Without a heap:** `js-numbers`, `js-regexp`, `js-parser`. Plain Rust over slices.
+2. **`js-heap`:** values, references, the collector, and the containers that it can search. All unsafe code is here.
+3. **`js-runtime`:** everything that two families share. Each change rebuilds all that follows, so it must settle early.
+   - `src/types/` holds every cell type that a second crate must recognize or create: functions, promises, array buffers, typed arrays, data views, regular expressions, proxies, errors, dates, maps, sets, generators, module namespaces and primitive wrappers.
+   - `src/operations/` holds the abstract operations of ECMA-262, one file for each chapter.
+4. **`js-interpreter` and `js-builtins-*`:** side by side. They never depend on each other. A builtin crate holds functions and tables, and only those cell types that nothing else needs.
+5. **`js-engine`:** the one interface for embedders. `vsh` and the web crates use nothing below it.
+6. **`web-*`:** the page. Their rows are a first draft, to be settled when that work starts.
+
+The browser is another repository, Manganese. It depends on this one, never the reverse. The leaf crates it already has, such as shaping, rasterizing and image decoding, move here when the web crates start.
+
+## Values
+
+`Value` is `Copy` and 8 bytes. Doubles are stored as themselves. Everything else is a quiet NaN with a tag in the upper 16 bits: a 32-bit integer, a cell address of 48 bits, or one of undefined, null, true, false and hole.
+
+- A number that fits a 32-bit integer is stored as one, except -0. `Value::number(f64)` does this. Never test how a number is stored outside the runtime: use `as_number`.
+- Every NaN is stored as one bit pattern. `Value::number` and the reads of float arrays do this: otherwise a script could forge a reference.
+- `hole` marks an absent array element or an uninitialized binding. It never reaches a script. Accessors turn it into undefined or an error.
+- `Value` has no `==`. Say which comparison you mean: `strict_equals`, `same_value`, `same_value_zero` or `same_bits`.
+- `Gc<T>` is a typed reference to a cell: `Copy`, 8 bytes, dereferences to `&T`. `value.downcast::<Map>()` gives `Option<Gc<Map>>`.
+- A property key is `Key`: an array index below 2^32 - 1, or an interned string or symbol. Two keys are equal when their bits are.
+
+## Heap
+
+- **Collector.** Mark and sweep, stopping the thread, without moving anything. Cells of one size share a 64 KiB block; large cells have blocks of their own. A generational mode may come later, so every write to a cell goes through a cell type that could hold a barrier.
+- **When it runs.** Only inside an allocation, or when the embedder asks between tasks.
+- **Stack scan.** It covers the native stack from the current position to the thread's real start, which is read from the system before the sandbox closes. First, every callee-saved register is written to the stack, on arm64 also d8 to d15. A word counts, with or without a value's tag, if it lies anywhere from the start of a cell to one past its end.
+- **Exact roots.** The interpreter's register stack up to its top, the job queue, and one cell that belongs to the embedder. New frames are filled with undefined first.
+- **One per thread.** Creating a second `Context` on a thread panics. References cannot be sent to another thread.
+- **Weak references.** The heap offers `Weak<T>` and `WeakTable<K, V>` as field types. A table entry lives as long as its key, also when the value refers to the key. `WeakRef` targets stay alive until the current job ends.
+
+### Storage
+
+The memory behind `Slots`, `List`, strings and tables is itself a cell. A pointer into it therefore keeps it alive, also while it is only in a local variable. Growing allocates first and borrows afterwards, so a collection never meets a borrowed cell.
+
+`ArrayBuffer` bytes, `Buf` and `Shared` lie outside the heap, and nothing outside the heap is ever borrowed through a cell:
+
+- `ArrayBuffer` bytes are copied in and out, never lent as a slice.
+- `cell!` rejects a `Buf` field. Use `Shared<Buf<T>>`, whose only read, `get()`, returns a counted copy. The caller holds that copy while using it.
+
+### Cell types
+
+`cell! { struct Map: Object { entries: Slots, ... } }` defines a cell and traces every field. The type after the colon is its base and comes first in memory. `js-heap` knows only that a cell type may have a base, not what an object is. `map.upcast()` and `value.downcast::<Object>()` work over several levels. An object's cell type names its `ObjectKind` in the same place.
+
+`Trace` is an unsafe trait that only `cell!` implements. Cells cannot have `Drop`.
+
+### Limits
+
+- Each heap has a limit in bytes, which includes `ArrayBuffer` contents. Past it, after one collection, the heap sets a pending stop (see [Stops](#stops)).
+- Ordinary allocations do not fail. An allocation whose size a script controls returns `JsResult`.
+- Single strings and arrays have V8's length limits, which throw a `RangeError` before anything is allocated.
+- A hard ceiling above the limit ends the process.
+
+### Rules for code that uses the heap
+
+| Do | Do not |
+|---|---|
+| Keep `Value` and `Gc<T>` in locals, parameters, arrays on the stack, and cells | Use `Vec`, `Box`, `Rc` or the standard maps in a crate above `js-heap` |
+| Collect values in `List`: `let list = cx.list();` | Store a Rust closure that captured a value |
+| Use `Buf<T>` and `Shared<T>` for other data. The compiler rejects a `T` that contains a value | Work around that error |
+| Define cells with `cell!` | Implement `Trace` or `Drop` for a cell |
+| Read and write fields with `get` and `set`; `Slots` has `get`, `set`, `push`, `len` | Hold a borrow of a cell's contents across anything that can allocate or run script |
+| Read a length again after every call that can run script | Trust an index from before the call |
+
+`vsh --gc-stress` collects at every allocation and fills freed cells with a pattern. `climb run --gc-stress` runs cases that way. Use an optimized build as well: some mistakes show only there.
+
+## Strings
+
+A string cell is flat (Latin-1 or UTF-16), a rope, or a slice of a flat string. `cx.flatten(s)` makes it flat, and `flat.with(|chars| ...)` gives its characters. Characters never change after creation. Property names are interned. Lone surrogates are kept.
+
+## Objects
+
+- An object has a shape and slots. The shape is a hidden class: it holds the prototype, the keys and attributes, and transitions to other shapes. Objects with many or deleted keys switch to a table of their own.
+- Array elements live apart: packed, with holes, or sparse.
+- Exotic objects implement the internal methods of the standard through an `ObjectKind`: a constant table of functions that any crate can define for its own cell type. Named properties of the DOM and `window` work this way. Everything else calls `object.get(cx, key)?` and the like, and never looks at the kind.
+- Shapes, slots and elements change through one write path inside `js-runtime`. No other crate can change them directly.
+- Property loads and stores have inline caches keyed by shape, with their state in the function's feedback cell. A load that found its property on a prototype also depends on that prototype's validity cell. The write path clears that cell on every change to an object that is used as a prototype.
+- The order of keys, of steps and of conversions is observable. Follow the standard's order, and V8 where the standard leaves it open.
+
+## Exceptions
+
+`JsResult<T>` is `Result<T, Throw>`. A `Throw` is either an exception, which is a value that scripts can catch, or a stop, which they cannot. Its content is private:
+
+```rust
+match iterator.step(cx) {
+    Ok(item) => ...,
+    Err(throw) => {
+        let error = throw.exception()?;
+        reject(cx, error)
+    }
+}
+```
+
+- `throw.exception()?` gives the thrown value, or passes a stop on. There is no other way to look inside. Never drop an error unseen, as `.ok()` and `Err(_)` do.
+- Throw with `return Err(cx.type_error("..."))` and its siblings. Messages are V8's.
+- Close an iterator with `iterator.close_on(cx, result)`, which follows the standard for each outcome.
+- **Missing features:** `return Err(cx.unsupported("Array.prototype.flat"))`.
+- A Rust panic is a bug and ends the process: the embedder installs a hook that aborts. Script input must never cause one. No unchecked index, no unchecked arithmetic on script numbers.
+
+### Stops
+
+There are three: a missing feature, the memory limit, and termination by the embedder.
+
+- Each is noted in the context when it occurs. `cx.poll()?` returns it every time until the embedder has received it. The outermost call reports a noted stop even if the code in between returned a value.
+- The interpreter polls at calls and backward jumps. Every native loop whose count a script controls calls `cx.poll()?`, and so do `js-regexp` and `js-numbers` through a callback that they are given.
+- After a stop, running generators are completed, waiting jobs stay queued, and the context can be used again.
+
+### Stack depth
+
+`cx.call` and `cx.construct` check the native stack and throw a `RangeError` when little is left. Other recursion over script data calls `cx.check_stack()?`. Crates without a heap take the depth limit as a parameter.
+
+## Builtins
+
+```rust
+fn has(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let map = args.this().downcast::<Map>().ok_or_else(|| cx.incompatible("Map.prototype.has", args.this()))?;
+    Ok(Value::bool(map.entries().contains(cx, args.get(0))))
+}
+
+pub const MAP_PROTOTYPE: &[Entry] = &[
+    method("has", 1, has),
+    method("entries", 0, entries),
+    alias(Symbol::Iterator, "entries"),
+    getter("size", size),
+    constant(Symbol::ToStringTag, "Map"),
+];
+
+pub const MAP: Constructor = constructor("Map", 0, construct, MAP_STATICS, MAP_PROTOTYPE);
+```
+
+- `Args` borrows the register stack, which never moves. `get(i)` gives undefined past the end. `count()`, `this()`, `new_target()` and `callee()` give the rest.
+- Tables like these are the only way a builtin becomes visible. The entries are `method`, `getter`, `accessor`, `constant` and `alias`. An alias is the same function object under another key, and may name a function of another table by its intrinsic.
+- Attributes are the standard's usual ones. `.attributes(...)` changes them. `.parent(...)` gives a constructor another parent than `Function.prototype`. `.when(...)` limits an entry to realms with a certain feature.
+- The order in a table is the order of the keys. `js-engine` reads the tables of every crate and creates realms from them.
+- **Names that are planned exist from the start,** with length and attributes, and report themselves as unsupported until their unit lands. **Names that the product cuts are absent,** so that a page can test for them. `SharedArrayBuffer` is one.
+- A builtin reaches another object of the standard by its intrinsic: `cx.intrinsic(Intrinsic::ArrayPrototype)`. All intrinsics are listed in `js-runtime`.
+- A function that must remember values is `cx.native_function(builtin, &[a, b])`. It reads them with `args.captured(0)`.
+- A job is a builtin with values and a realm, never a Rust closure.
+
+## How the runtime reaches the interpreter
+
+`js-runtime` does not know the interpreter or the parser. `js-engine` gives the context a table with these functions, and there are no others:
+
+| Hook | Used by |
+|---|---|
+| `call`, `construct` | Everything that calls script |
+| `compile_function`, `eval` | `Function` and its relatives, `eval` |
+| `resume` | Generators, async functions |
+| `capture_stack` | Error objects |
+| `import`, `evaluate_module` | Dynamic import, module loading |
+
+The function type in `js-runtime` holds its source text and range, for `Function.prototype.toString`.
+
+## Bytecode and execution
+
+- V8's Ignition design: a register machine with an accumulator, a constant pool and a handler table. JavaScript frames live on a register stack of fixed, reserved size, so calls between scripts do not use the native stack.
+- Generators and async functions copy their frame into a cell when they stop.
+- The opcode list is complete from the start and belongs to `core`. So is the function that maps each syntax node to the module that compiles it.
+- Each language unit owns one directory, `js-interpreter/src/<unit>/`, with `compile.rs` and `execute.rs`. Both exist from the start and report their nodes and opcodes as unsupported.
+
+Before the first worker starts, the coordinator commits the skeleton to `main`: every crate with all dependencies that its row allows, `Cargo.lock`, every `compile.rs` and `execute.rs`, and every table with its planned names.
+
+## Realms and worlds
+
+- A realm is a cell. Its functions, running code or the embedder keep it alive, so a document that is gone can be collected.
+- A realm has a global object and, separately, a global `this`. For a window they differ, because the window proxy survives navigation.
+- A world is the page itself or one extension's isolated scripts. It has one realm for each window.
+- Same-origin windows share the context, so they use each other's objects directly. Any other window is a remote proxy that offers only what the standard allows.
+
+## The embedder
+
+An embedder uses `js-engine` and implements one trait:
+
+| Host function | For |
+|---|---|
+| `now`, `time_zone` | `Date`, `Temporal`; zones by name, with their transitions |
+| `random_seed` | `Math.random`, hash seeds |
+| `load_module`, `import_meta` | Imports; a module may arrive later |
+| `may_compile_strings` | `eval` and `Function` under a content security policy |
+| `job_queued`, `rejection_changed`, `cleanup_ready` | The event loop, `FinalizationRegistry` |
+| `console` | `print`, `console` |
+
+- The engine never runs jobs by itself. The embedder calls `cx.run_jobs()` when no script is on the stack. Its own microtasks, such as mutation records, go into the same queue.
+- The embedder has one cell in the context, which is a root. Timers, listeners and documents hang from it.
+- Another thread may touch exactly one thing: the flag that asks a script to stop.
+- Embedders define cells, kinds and builtin tables just as builtin crates do. The DOM is one such embedder.
+
+## The DOM and scripts
+
+- Nodes are cells in the page's heap, so one collector sees every cycle between scripts and the document.
+- A node gets its script object when a script first asks for it. The page's own is in the node. Each other world has a `WeakTable` from node to script object, shared by all its realms.
+- Style, layout and paint data are not cells. They live in arenas of `web-layout`, keyed by the node's number, and are rebuilt from the document. Script never runs while they are computed.
+- What scripts can observe of layout goes through one function that brings it up to date first.
+
+## Processes
+
+| Process | Trust | Holds |
+|---|---|---|
+| Browser | Trusted | Window, profile, storage, permissions, cookies, origins, WebAuthn, extensions' privileges, automation |
+| Network | Partly trusted | Sockets, TLS, HTTP, the cache |
+| Page | Hostile | Same-origin documents that can reach each other, and their dedicated workers. Shared and service workers have a process of their own |
+
+- A page process is locked to one origin for its whole life. A navigation to another origin gets another process. The browser computes each document's origin:
+  - `about:blank` and `srcdoc` inherit their creator's origin. A `blob:` document has the origin that created the blob. These stay in that process, also when the origin is opaque.
+  - A sandboxed frame without `allow-same-origin` and a `data:` document get a new opaque origin, and so a new process, whatever their URL.
+  - `document.domain` never widens access.
+- The page creates the first empty document of a same-origin frame itself and reports it, because a script may use it at once. The browser checks the report against the parent it knows.
+- A frame of another origin is a page process whose pixels its parent places.
+- A page process starts from the same program, gets one socket, and enters its sandbox before it reads a byte that the web controls. After that it cannot open files, connect, start programs, or map executable memory.
+- If a page process ends, its tab shows that, and nothing else is affected.
+
+## The page protocol
+
+`web-protocol` is the complete list of what a page can ask for. It holds plain types and their encoding, and depends on nothing. Two enums, `ToPage` and `FromPage`, are grouped like this:
+
+| Group | Page asks or reports | Browser answers or tells |
+|---|---|---|
+| Life | loaded, title, failed script, wants to close | start, show, hide, resize, freeze, stop |
+| Navigation | go to, history change, open window, frame created with its sandbox flags, frame removed | committed document, traverse |
+| Resources | fetch, cancel, body credit | response head, body part, failure |
+| Input | cursor, focus moved, drag, unhandled key | mouse, keys, text, wheel, files |
+| Pixels | frame ready with damage | frame used, child frame's surface |
+| Storage | transaction, cookie read and write, quota | records, change by another page |
+| Messages | post to window, worker, port, channel, extension | delivery with sender's origin |
+| Permissions | clipboard, notification, download, dialog, file choice | decision |
+| Credentials | WebAuthn create and get | result or refusal |
+| Media | audio samples, playing state | device clock, underrun |
+| Automation | evaluation result, console, DOM answer | evaluate, inspect, dispatch |
+
+Rules for the browser side:
+
+1. Treat each message as written by an attacker. A malformed or impossible one ends the page process.
+2. Never take an origin, URL, user gesture or frame identity from the page when the browser knows it.
+3. Bound everything: bytes, count, outstanding requests, handles. Large data goes through sealed shared memory.
+4. Every request has a number, and gets exactly one final answer, also when it is cancelled.
+5. Apply CORS, `HttpOnly` and response blocking before data enters a page process. What the page may not read, it never receives.
+6. A message from a content script proves only that the extension may run in that document. Never give it the extension's own privileges.
+
+A page waits for the answer in only these cases: dialogs, synchronous `XMLHttpRequest`, `document.cookie`, and the first use of local storage.
+
+## Credentials
+
+WebAuthn runs in the browser process. The page sends the options, and the browser adds the origin, asks the person and talks to the phone or security key. The page never sees a device. Manganese's roadmap names the transports and libraries.
+
+## Enforced
+
+| Rule | By |
+|---|---|
+| Unsafe code only in `js-heap` | Lint |
+| Dependencies as in `crates.tsv` | Lint |
+| No files, network, processes, threads, clocks or environment in engine crates | Lint |
+| No `Vec`, `Box`, `Rc`, `Arc`, standard maps or `thread_local!` in crates above `js-heap` | Lint |
+| No values inside `Buf` and `Shared` | Compiler: `auto trait Plain`. `Value`, `Gc`, `Key`, `Weak` and every other type that holds a cell's address in any form opt out |
+| No hand-written `Trace` or `Drop` for cells | Compiler: `Trace` is unsafe, and `cell!` conflicts with `Drop` |
+| Every file below `crates/` belongs to a unit | `climb check` |
+
+The rest is for reviewers.
+
+## Why
+
+- **Conservative scanning.** Rooting mistakes are the most common and worst memory bugs of engines, and weak agents would make many. A prototype in Rust ran 5,544 forced collections with plain copied references, in debug and optimized builds on arm64 macOS and x86-64 musl. The same code failed on arm64 once the stack scan was turned off. WebKit and v8-blood work this way. The price is that objects cannot move, and that a dead object sometimes survives a little longer.
+- **Storage as cells.** In the prototype, buffers owned by cells lost their contents when only a local variable held them, and one such failure showed in optimized builds alone.
+- **`&Context` instead of `&mut`.** Exclusive borrows would fight every callback from native code into script.
+- **Unsupported as an error.** The harness can only sort missing work if the engine names it.
+- **One heap for DOM and script.** Two collectors need a protocol for cycles between them. Blink's is among its hardest parts.
+- **One crate for unsafe code** keeps the part that can corrupt memory small enough for a strong reviewer to read whole.
+- **One origin per process,** not one site: it is the simpler rule, and access checks between origins need not exist inside the engine. It costs memory on pages with many frames.

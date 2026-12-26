@@ -56,6 +56,7 @@ impl Project {
             scratch: self.layout.scratch(),
             timeout: options.timeout,
             jobs: options.jobs,
+            gc_stress: options.gc_stress,
         }
     }
 
@@ -297,6 +298,9 @@ pub fn check() -> Done {
     }
     problems.extend(ledger.problems);
     problems.extend(lint::problems(&project.layout)?);
+    let tracked = git(&project.layout.root, &["ls-files", "--", "crates"])?;
+    let owned = |path: &&str| project.units.all.values().any(|unit| unit.owns.iter().any(|owned| covers(owned, path)));
+    problems.extend(tracked.lines().filter(|path| !owned(path)).map(|path| format!("{path} belongs to no unit")));
     let admitted = project.suite.ids();
     problems.extend(project.score.passing.difference(&admitted).map(|id| format!("{id} is recorded as passing but not admitted")));
     let shown = 40;

@@ -1,0 +1,18 @@
+# crate	may depend on	holds
+js-numbers	-	Number and BigInt algorithms, number text, functions of Math
+js-regexp	-	Regular expression parser, bytecode and matcher, over slices of bytes and 16-bit units
+js-parser	js-numbers js-regexp	Scanner, syntax tree, scopes, early errors. No heap values
+js-heap	-	Values, references, the collector, containers it can search. All unsafe code
+js-runtime	js-heap js-numbers js-regexp	Strings, shapes, objects, realms, calls, jobs, shared cell types, abstract operations of ECMA-262
+js-interpreter	js-heap js-numbers js-parser js-runtime	Bytecode, its compiler, the interpreter loop
+js-builtins-*	js-heap js-numbers js-regexp js-runtime	One builtin family each
+js-engine	js-*	Puts the crates above together and offers them to embedders
+vsh	js-engine	The test shell
+web-protocol	-	Every message between a page and the browser process
+web-dom	js-engine	Nodes, ranges, events, mutation records
+web-html	web-dom js-engine	HTML and XML parsers and serializers
+web-css	web-dom js-engine	Style sheets, selectors, the cascade
+web-layout	web-css web-dom	Boxes, lines and their geometry
+web-paint	web-css web-dom web-layout	Display lists and pixels
+web-api-*	js-engine web-css web-dom web-html web-layout web-protocol	What scripts see of the page, one family each
+web-page	js-engine web-*	One page: event loop, loading, rendering
