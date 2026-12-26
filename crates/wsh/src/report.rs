@@ -25,28 +25,44 @@ pub enum Report {
 
 const INVALID: Error = Error::Failed("invalid test report");
 
+enum Event<'a> {
+    Begin(usize),
+    Case { status: u8, name: &'a [u16] },
+    Done(u8),
+}
+
+impl<'a> Event<'a> {
+    fn decode(label: &str, number: u32, text: &'a [u16]) -> Result<Self, Error> {
+        match (label, number, text) {
+            ("begin", 0..=100_000, []) => Ok(Self::Begin(number as usize)),
+            ("case", 0..=4, name) => Ok(Self::Case { status: number as u8, name }),
+            ("done", 0..=3, []) => Ok(Self::Done(number as u8)),
+            _ => Err(INVALID),
+        }
+    }
+}
+
 impl Report {
     pub fn inject(&mut self) {
         if matches!(self, Self::Missing) { *self = Self::Ready; }
     }
 
     pub fn receive(&mut self, label: &str, number: u32, text: &[u16]) -> Result<(), Error> {
-        match (label, &mut *self) {
-            ("begin", Self::Ready) if text.is_empty() && number <= 100_000 => {
-                *self = Self::Collecting { count: number as usize, names: HashSet::new(), bytes: Vec::new() };
+        match (Event::decode(label, number, text)?, &mut *self) {
+            (Event::Begin(count), Self::Ready) => {
+                *self = Self::Collecting { count, names: HashSet::new(), bytes: Vec::new() };
             }
-            ("case", Self::Collecting { count, names, bytes }) if number <= 4 && names.len() < *count => {
-                let length = text.len().saturating_mul(4).saturating_add(8);
-                if length > MAX_OUTPUT.saturating_sub(bytes.len()) || !names.insert(text.to_vec()) {
+            (Event::Case { status, name }, Self::Collecting { count, names, bytes }) if names.len() < *count => {
+                let length = name.len().saturating_mul(4).saturating_add(8);
+                if length > MAX_OUTPUT.saturating_sub(bytes.len()) || !names.insert(name.to_vec()) {
                     return Err(INVALID);
                 }
-                write!(bytes, "case\t{number}\t").map_err(|_| INVALID)?;
-                for unit in text { write!(bytes, "{unit:04x}").map_err(|_| INVALID)?; }
+                write!(bytes, "case\t{status}\t").map_err(|_| INVALID)?;
+                for unit in name { write!(bytes, "{unit:04x}").map_err(|_| INVALID)?; }
                 bytes.push(b'\n');
             }
-            ("done", Self::Collecting { count, names, bytes })
-                if number <= 3 && text.is_empty() && names.len() == *count => {
-                writeln!(bytes, "done\t{number}").map_err(|_| INVALID)?;
+            (Event::Done(status), Self::Collecting { count, names, bytes }) if names.len() == *count => {
+                writeln!(bytes, "done\t{status}").map_err(|_| INVALID)?;
                 if bytes.len() > MAX_OUTPUT { return Err(INVALID); }
                 *self = Self::Done(std::mem::take(bytes));
             }

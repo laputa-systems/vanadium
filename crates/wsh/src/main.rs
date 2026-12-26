@@ -1,51 +1,21 @@
 //! Local single-document embedder. See docs/page-shell.md for the wire format.
 
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+compile_error!("wsh requires x86-64 Linux with O_PATH, O_NOFOLLOW and /proc/self/fd");
+
+mod cli;
 mod report;
 mod resources;
 
-use std::ffi::{OsStr, OsString};
+use cli::{Action, Options};
+use std::ffi::OsString;
 use std::io::{self, Write};
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use web_page::{Answer, Document, Error, Host, Request, Resource, Source, Viewport};
 
 const VIEWPORT: Viewport = Viewport { width: 800, height: 600, scale: 1 };
 const PIXEL_BYTES: usize = VIEWPORT.width as usize * VIEWPORT.height as usize * 4;
 const MAX_OUTPUT: usize = 8 << 20;
-
-struct Options {
-    root: PathBuf,
-    document: String,
-    request: Request,
-}
-
-impl Options {
-    fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Self> {
-        let (mut root, mut document, mut request) = (None, None, None);
-        for arg in args {
-            if let Some(dir) = arg.as_bytes().strip_prefix(b"--root=") {
-                if dir.is_empty() || root.is_some() { return None; }
-                root = Some(PathBuf::from(OsStr::from_bytes(dir)));
-                continue;
-            }
-            let (flag, value) = arg.to_str()?.split_once('=')?;
-            if value.is_empty() { return None; }
-            match flag {
-                "--document" if document.is_none() => document = Some(resources::document(value)?),
-                "--dump" if request.is_none() => request = Some(match value {
-                    "dom" => Request::Dom,
-                    "layout" => Request::Layout,
-                    "pixels" => Request::Pixels,
-                    "tests" => Request::Run,
-                    _ => return None,
-                }),
-                _ => return None,
-            }
-        }
-        Some(Self { root: root?, document: document?, request: request? })
-    }
-}
 
 struct Shell {
     files: resources::Files,
@@ -131,11 +101,16 @@ impl Host for Shell {
 
 fn command(args: impl IntoIterator<Item = OsString>, run: impl FnOnce(Document<'_>, &mut Shell) -> Result<(), Error>,
            mut stdout: impl Write, mut stderr: impl Write) -> u8 {
-    let Some(options) = Options::parse(args) else {
-        let _ = writeln!(stderr, "wsh: usage: wsh --root=DIR --document=PATH --dump=dom|layout|pixels|tests");
-        return 2;
+    let result = match cli::parse(args) {
+        Ok(Action::Page(options)) => Shell::evaluate(options, run),
+        Ok(Action::Help) => Ok(cli::help().into_bytes()),
+        Ok(Action::Version) => Ok(cli::version().into_bytes()),
+        Err(message) => {
+            let _ = writeln!(stderr, "wsh: {message}. Try wsh -h");
+            return 2;
+        }
     };
-    match Shell::evaluate(options, run) {
+    match result {
         Ok(output) => {
             if let Err(error) = stdout.write_all(&output).and_then(|()| stdout.flush()) {
                 let _ = writeln!(stderr, "wsh: output failed: {error}");
