@@ -22,6 +22,28 @@ use values::{LengthKind, length};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, Index, Result, Tree};
 
+/// Container edges at which adjoining descendant margins are discarded.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MarginTrim {
+    pub block_start: bool,
+    pub block_end: bool,
+}
+
+impl MarginTrim {
+    fn parse(value: &str) -> Result<Self> {
+        let mut parts = value.split_ascii_whitespace();
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some("none"), None, None) => Ok(Self::default()),
+            (Some("block-start"), None, None) => Ok(Self { block_start: true, block_end: false }),
+            (Some("block-end"), None, None) => Ok(Self { block_start: false, block_end: true }),
+            (Some("block"), None, None)
+            | (Some("block-end"), Some("block-start"), None)
+            | (Some("block-start"), Some("block-end"), None) => Ok(Self { block_start: true, block_end: true }),
+            _ => Err(Unsupported("CSS margin-trim")),
+        }
+    }
+}
+
 /// Edges are ordered clockwise starting at the top.
 #[derive(Clone, Copy, Debug)]
 pub struct Style {
@@ -35,6 +57,7 @@ pub struct Style {
     /// No maximum when the value is `none`.
     pub max_height: Option<Length>,
     pub margin: [Length; 4],
+    pub margin_trim: MarginTrim,
     pub padding: [Length; 4],
     pub border: [Border; 4],
     pub color: Color,
@@ -55,6 +78,7 @@ enum Property {
     MaxHeight(Option<Length>),
     HorizontalLtr,
     Margin(usize, Length),
+    MarginTrim(MarginTrim),
     Padding(usize, Length),
     Display(bool),
     BorderBox(bool),
@@ -103,6 +127,47 @@ fn maximum(value: &str) -> Result<Option<Length>> {
     length(value, LengthKind::Maximum).map(Some)
 }
 
+fn expand_spacing(name: &str, value: &str, important: bool, out: &mut Buf<Declaration>) -> Result<()> {
+    let (group, edge) = name.split_once('-').map_or((name, None), |(group, edge)| (group, Some(edge)));
+    let kind = match group {
+        "margin" => LengthKind::Margin,
+        "padding" => LengthKind::Padding,
+        _ => return Err(Unsupported("CSS property")),
+    };
+    let parse = |part: &str| length(part, kind);
+    let mut push = |i, n| {
+        if out.as_slice().len() >= 256 { return Err(Limit); }
+        let property = if matches!(kind, LengthKind::Margin) { Property::Margin(i, n) } else { Property::Padding(i, n) };
+        out.push(Declaration { property, important });
+        Ok(())
+    };
+    match edge {
+        None => {
+            for (i, n) in four_sides(value, parse)?.into_iter().enumerate() { push(i, n)?; }
+        }
+        Some(axis @ ("inline" | "block")) => {
+            let [start, end] = if axis == "inline" { [3, 1] } else { [0, 2] };
+            let mut parts = edge_values(value);
+            let first = parse(parts.next().ok_or(Unsupported("empty CSS shorthand"))?)?;
+            let second = parts.next().map(parse).transpose()?.unwrap_or(first);
+            if parts.next().is_some() { return Err(Unsupported("CSS edge shorthand")); }
+            push(start, first)?;
+            push(end, second)?;
+        }
+        Some(edge) => {
+            let i = match edge {
+                "block-start" => 0,
+                "inline-end" => 1,
+                "block-end" => 2,
+                "inline-start" => 3,
+                _ => side(edge).ok_or(Unsupported("CSS property"))?,
+            };
+            push(i, parse(value)?)?;
+        }
+    }
+    Ok(())
+}
+
 fn declarations(input: &str) -> Result<Buf<Declaration>> {
     if input.contains(['\'', '"']) { return Err(Unsupported("CSS declaration string")); }
     let mut out = Buf::new();
@@ -132,28 +197,10 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
             "max-height" | "max-block-size" => Property::MaxHeight(maximum(value)?),
             "display" if matches!(value, "block" | "none") => Property::Display(value == "block"),
             "box-sizing" if matches!(value, "border-box" | "content-box") => Property::BorderBox(value == "border-box"),
-            "margin" | "padding" => {
-                let kind = if name == "margin" { LengthKind::Margin } else { LengthKind::Padding };
-                let sides = four_sides(value, |part| length(part, kind))?;
-                if out.as_slice().len() + sides.len() > 256 { return Err(Limit); }
-                for (i, n) in sides.into_iter().enumerate() {
-                    let property = if matches!(kind, LengthKind::Margin) {
-                        Property::Margin(i, n)
-                    } else {
-                        Property::Padding(i, n)
-                    };
-                    out.push(Declaration { property, important });
-                }
-                continue;
-            }
+            "margin-trim" => Property::MarginTrim(MarginTrim::parse(value)?),
             _ => {
-                let (group, edge) = name.split_once('-').ok_or(Unsupported("CSS property"))?;
-                let i = side(edge).ok_or(Unsupported("CSS property"))?;
-                match group {
-                    "margin" => Property::Margin(i, length(value, LengthKind::Margin)?),
-                    "padding" => Property::Padding(i, length(value, LengthKind::Padding)?),
-                    _ => return Err(Unsupported("CSS property")),
-                }
+                expand_spacing(name, value, important, &mut out)?;
+                continue;
             }
         };
         out.push(Declaration { property, important });
@@ -174,7 +221,7 @@ struct Cascade {
     foreground: Ink,
     background: Ink,
     borders: [Specified; 4],
-    ranks: [Rank; 30],
+    ranks: [Rank; 31],
 }
 
 impl Cascade {
@@ -194,6 +241,7 @@ impl Cascade {
             max_width: None,
             max_height: None,
             margin,
+            margin_trim: MarginTrim::default(),
             padding: [Length::Px(0.); 4],
             border: [Border::default(); 4],
             color: Color([0, 0, 0, 255]),
@@ -205,7 +253,7 @@ impl Cascade {
             foreground: Ink::Current,
             background: Ink::Literal(Color::default()),
             borders: [Specified::default(); 4],
-            ranks: [(false, Source::Sheet([0; 3])); 30],
+            ranks: [(false, Source::Sheet([0; 3])); 31],
         }
     }
 
@@ -243,6 +291,7 @@ impl Cascade {
                 Property::MinHeight(value) if wins(27) => self.style.min_height = value,
                 Property::MaxWidth(value) if wins(28) => self.style.max_width = value,
                 Property::MaxHeight(value) if wins(29) => self.style.max_height = value,
+                Property::MarginTrim(value) if wins(30) => self.style.margin_trim = value,
                 _ => {}
             }
         }
@@ -382,6 +431,42 @@ impl Styles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_edges_compete_with_physical_declarations_per_side() -> Result<()> {
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element);
+        cascade.apply(declarations("margin:1px;margin-block:-4px 7px!important;
+            margin-inline-start:3px;padding-inline:8px 5px!important;padding-block:4px;
+            margin-trim:block-end!important")?.as_slice(), Source::Sheet([0, 1, 0]));
+        cascade.apply(declarations("margin-inline:auto 10%;margin-right:2px;margin-top:1px;
+            margin-block-end:3px!important;padding:1px;padding-block-start:calc(10px - 3px);
+            padding-left:2px!important;margin-trim:none")?.as_slice(), Source::Inline);
+        let style = cascade.compute(None);
+        assert_eq!(style.margin, [Length::Px(-4.), Length::Px(2.), Length::Px(3.), Length::Auto]);
+        assert_eq!(style.padding, [Length::Px(7.), Length::Px(5.), Length::Px(1.), Length::Px(2.)]);
+        assert_eq!(style.margin_trim, MarginTrim { block_start: false, block_end: true });
+        Ok(())
+    }
+
+    #[test]
+    fn logical_edges_reject_unknown_sides_and_malformed_shorthands() -> Result<()> {
+        for value in ["block", "block-start block-end", "block-end  block-start"] {
+            assert_eq!(MarginTrim::parse(value)?, MarginTrim { block_start: true, block_end: true });
+        }
+        for value in ["block-start block-start", "block none", "block block-end", "inline", ""] {
+            assert!(matches!(MarginTrim::parse(value), Err(Unsupported(_))), "{value}");
+        }
+        for invalid in [
+            "margin-block:1px 2px 3px", "padding-inline:", "padding-inline:auto", "padding-block-end:-1px",
+            "margin-inline-before:5px", "padding-start:5px", "margin-block-start:1px 2px",
+            "direction:rtl;margin-inline:10px", "writing-mode:vertical-lr;padding-block:1px",
+        ] {
+            assert!(matches!(declarations(invalid), Err(Unsupported(_))), "{invalid}");
+        }
+        assert!(matches!(declarations(&format!("{}padding-inline:0", "margin-left:0;".repeat(255))), Err(Limit)));
+        Ok(())
+    }
 
     #[test]
     fn horizontal_logical_sizes_share_the_physical_cascade_slots() -> Result<()> {

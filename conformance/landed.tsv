@@ -5,6 +5,7 @@ parser
 regexp-engine
 runtime
 web-attributes
+web-block-edges
 web-borders
 web-colors
 web-depth
