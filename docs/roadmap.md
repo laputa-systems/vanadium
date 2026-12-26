@@ -69,6 +69,7 @@ The CSS box references reach seven length errors and nine HTML element errors af
 
 - `web-lengths` parses absolute units, resolves sums of lengths and percentages at the containing block and handles the range rules of CSS math expressions. Check definite and indefinite heights, negative margins, clamping, invalid syntax and bounded work.
 - `web-selectors` adds attribute and structural selectors for HTML elements. Test specificity, attribute quoting and comparison flags, element sibling positions, nested chains and work limits. Unsupported selector syntax must stay visible.
+- `web-flow` parses and serializes headings, lists, phrasing elements and line breaks. Check implied closures, whitespace, escaping, void tags and nested markup. Preserve the block path. Report unsupported layout for visible elements that still need inline formatting, different default styles or list markers.
 
 ### Live documents
 
