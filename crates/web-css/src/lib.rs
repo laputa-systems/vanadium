@@ -20,7 +20,7 @@ use selector::{Selector, charge};
 pub use values::{Color, Length};
 use values::{LengthKind, length};
 use web_dom::Error::{Limit, Unsupported};
-use web_dom::{Buf, Data, Element, Result, Tree};
+use web_dom::{Buf, Data, Element, Index, Result, Tree};
 
 /// Edges are ordered clockwise starting at the top.
 #[derive(Clone, Copy, Debug)]
@@ -222,6 +222,53 @@ impl Cascade {
 const STYLE_BYTES: usize = 512 << 10;
 const MATCH_WORK: usize = 32 << 20;
 
+fn add_selector(selectors: &mut Buf<Selector>, part: &str) -> Result<()> {
+    if selectors.as_slice().len() >= 64 { return Err(Limit); }
+    selectors.push(Selector::parse(part)?);
+    Ok(())
+}
+
+/// One DOM selector call. All candidates and list members share its work budget.
+#[derive(Debug)]
+pub struct SelectorQuery<'a> {
+    tree: &'a Index,
+    scope: usize,
+    selectors: Buf<Selector>,
+    work: usize,
+}
+
+impl<'a> SelectorQuery<'a> {
+    /// Maximum total UTF-8 bytes of selector source before comment removal.
+    pub const MAX_BYTES: usize = 64 << 10;
+
+    /// Parse the entire selector list before testing any element. Scope zero
+    /// refers to the document, whose scoping element is the root element.
+    ///
+    /// # Errors
+    /// Rejects unsupported syntax, invalid scope numbers and oversized lists.
+    pub fn parse(tree: &'a Index, scope: usize, source: &str) -> Result<Self> {
+        if scope >= tree.count() || source.len() > Self::MAX_BYTES { return Err(Limit); }
+        let source = syntax::uncomment(source)?;
+        let mut selectors = Buf::new();
+        if syntax::selector_list(&source, |part| add_selector(&mut selectors, part))?.is_some() {
+            return Err(Unsupported("CSS selector list"));
+        }
+        Ok(Self { tree, scope, selectors, work: MATCH_WORK })
+    }
+
+    /// Test a candidate against the fixed scope, including ancestors above it.
+    ///
+    /// # Errors
+    /// Returns a limit for invalid nodes or exhausted matching work.
+    pub fn matches(&mut self, number: usize) -> Result<bool> {
+        charge(&mut self.work, 1)?;
+        for selector in self.selectors.as_slice() {
+            if selector.matches(self.tree, number, self.scope, &mut self.work)? { return Ok(true); }
+        }
+        Ok(false)
+    }
+}
+
 /// A bounded set of rules in document order. Each layout shares one matching budget.
 #[derive(Debug)]
 pub struct Styles {
@@ -250,11 +297,7 @@ impl Styles {
         while !input.is_empty() {
             if self.rules.as_slice().len() >= 1024 { return Err(Limit); }
             let mut selectors = Buf::new();
-            let (body, tail) = syntax::rule(input, |selector| {
-                if selectors.as_slice().len() >= 64 { return Err(Limit); }
-                selectors.push(Selector::parse(selector)?);
-                Ok(())
-            })?;
+            let (body, tail) = syntax::rule(input, |part| add_selector(&mut selectors, part))?;
             self.rules.push(Rule { selectors, declarations: declarations(body)? });
             input = tail;
         }
@@ -290,7 +333,7 @@ impl Styles {
         for rule in self.rules.as_slice() {
             let mut best = None;
             for selector in rule.selectors.as_slice() {
-                if selector.matches(tree, i, &mut self.work)? {
+                if selector.matches(tree.nodes(), i, 0, &mut self.work)? {
                     best = best.max(Some(selector.specificity));
                 }
             }

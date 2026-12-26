@@ -35,28 +35,31 @@ pub(super) fn uncomment(mut input: &str) -> Result<String> {
             && !right.is_empty() {
             return Err(Unsupported("comment within CSS token sequence"));
         }
-        out.push(' ');
         input = right;
     }
     out.push_str(input);
     Ok(out)
 }
 
-pub(super) fn rule(mut input: &str, mut selector: impl FnMut(&str) -> Result<()>) -> Result<(&str, &str)> {
+pub(super) fn selector_list(mut input: &str, mut selector: impl FnMut(&str) -> Result<()>) -> Result<Option<&str>> {
     loop {
-        let end = find_unquoted(input, |c, _| matches!(c, ',' | '{' | '}'))?.ok_or(Unsupported("CSS rule"))?;
+        let end = find_unquoted(input, |c, _| matches!(c, ',' | '{' | '}'))?.unwrap_or(input.len());
         let part = input[..end].trim_ascii();
-        if part.is_empty() || input.as_bytes()[end] == b'}' {
+        if part.is_empty() || input.as_bytes().get(end) == Some(&b'}') {
             return Err(Unsupported("CSS selector list"));
         }
         selector(part)?;
+        if end == input.len() { return Ok(None); }
         let rest = &input[end + 1..];
-        if input.as_bytes()[end] == b'{' {
-            let close = find_unquoted(rest, |c, _| c == '}')?.ok_or(Unsupported("unterminated CSS rule"))?;
-            return Ok((&rest[..close], rest[close + 1..].trim_ascii_start()));
-        }
+        if input.as_bytes()[end] == b'{' { return Ok(Some(rest)); }
         input = rest;
     }
+}
+
+pub(super) fn rule(input: &str, selector: impl FnMut(&str) -> Result<()>) -> Result<(&str, &str)> {
+    let rest = selector_list(input, selector)?.ok_or(Unsupported("CSS rule"))?;
+    let close = find_unquoted(rest, |c, _| c == '}')?.ok_or(Unsupported("unterminated CSS rule"))?;
+    Ok((&rest[..close], rest[close + 1..].trim_ascii_start()))
 }
 
 #[cfg(test)]

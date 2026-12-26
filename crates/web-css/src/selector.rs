@@ -1,5 +1,5 @@
 use web_dom::Error::{Limit, Unsupported};
-use web_dom::{Buf, Data, Element, Result, Tree};
+use web_dom::{Buf, Data, Element, Index, Result};
 
 #[derive(Debug)]
 enum Test {
@@ -157,6 +157,7 @@ impl Formula {
 #[derive(Debug)]
 enum Structural {
     Root,
+    Scope,
     Empty,
     Only { of_type: bool },
     Nth { of_type: bool, reverse: bool, formula: Formula },
@@ -168,6 +169,7 @@ impl Structural {
         let of_type = name.ends_with("-of-type");
         match name.as_str() {
             "root" => Ok(Self::Root),
+            "scope" => Ok(Self::Scope),
             "empty" => Ok(Self::Empty),
             "only-child" | "only-of-type" => Ok(Self::Only { of_type }),
             "first-child" | "last-child" | "first-of-type" | "last-of-type" => {
@@ -183,9 +185,10 @@ impl Structural {
         }
     }
 
-    fn matches(&self, tree: &Tree<'_>, number: usize, tag: &str, budget: &mut usize) -> Result<bool> {
+    fn matches(&self, tree: &Index, number: usize, tag: &str, scope: usize, budget: &mut usize) -> Result<bool> {
         let parent = tree.node(number)?.parent().filter(|&p| p < number).ok_or(Limit)?;
         if matches!(self, Self::Root) { return Ok(parent == 0); }
+        if matches!(self, Self::Scope) { return Ok(if scope == 0 { parent == 0 } else { number == scope }); }
         let container = if matches!(self, Self::Empty) { number } else { parent };
         let end = tree.node(container)?.end();
         if end <= number || end > tree.count() { return Err(Limit); }
@@ -315,7 +318,7 @@ impl Selector {
         Ok(Self { chain, specificity })
     }
 
-    pub fn matches(&self, tree: &Tree<'_>, mut number: usize, budget: &mut usize) -> Result<bool> {
+    pub fn matches(&self, tree: &Index, mut number: usize, scope: usize, budget: &mut usize) -> Result<bool> {
         let chain = self.chain.as_slice();
         let mut active = 1u16 << (chain.len() - 1);
         while number != 0 && active != 0 {
@@ -327,7 +330,7 @@ impl Selector {
                 let i = active.trailing_zeros() as usize;
                 active &= active - 1;
                 if i + 1 < chain.len() && !chain[i + 1].child { next |= 1 << i; }
-                if chain[i].matches(tree, number, element, budget)? {
+                if chain[i].matches(tree, number, element, scope, budget)? {
                     if i == 0 { return Ok(true); }
                     next |= 1 << (i - 1);
                 }
@@ -340,7 +343,7 @@ impl Selector {
 }
 
 impl Compound {
-    fn matches(&self, tree: &Tree<'_>, number: usize, element: &Element, budget: &mut usize) -> Result<bool> {
+    fn matches(&self, tree: &Index, number: usize, element: &Element, scope: usize, budget: &mut usize) -> Result<bool> {
         charge(budget, 16)?;
         for test in self.tests.as_slice() {
             charge(budget, element.attributes.as_slice().len() + element.tag.len())?;
@@ -349,7 +352,7 @@ impl Compound {
                     charge(budget, name.len() * element.attributes.as_slice().len())?;
                     comparison.matches(element.attr(name), budget)?
                 }
-                Test::Structural(pseudo) => pseudo.matches(tree, number, &element.tag, budget)?,
+                Test::Structural(pseudo) => pseudo.matches(tree, number, &element.tag, scope, budget)?,
                 Test::Tag(tag) => element.tag == *tag,
                 Test::Id(id) => element.attr("id") == Some(id),
                 Test::Class(class) => {
