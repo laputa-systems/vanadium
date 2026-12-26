@@ -1,5 +1,8 @@
 //! The engine's shell. Its command line and reports are specified in docs/shell.md.
 
+#[cfg(not(unix))]
+compile_error!("vsh requires Unix signal handling and byte-oriented paths");
+
 mod cli;
 mod host;
 
@@ -21,14 +24,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match std::thread::Builder::new().stack_size(32 << 20).spawn(move || run(options)) {
-        Ok(agent) => agent.join().unwrap_or(ExitCode::FAILURE),
-        Err(error) => failure(format_args!("cannot start the engine thread: {error}")),
-    }
+    shell_interrupt::run(|| {
+        if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
+        match std::thread::Builder::new().stack_size(32 << 20).spawn(move || run(options)) {
+            Ok(agent) => agent.join().unwrap_or(ExitCode::FAILURE),
+            Err(error) => failure(format_args!("cannot start the engine thread: {error}")),
+        }
+    })
 }
 
 fn failure(message: std::fmt::Arguments<'_>) -> ExitCode {
-    eprintln!("vsh: {message}");
+    if !shell_interrupt::interrupted() { eprintln!("vsh: {message}"); }
     ExitCode::FAILURE
 }
 
@@ -40,6 +46,7 @@ fn display(text: &str) -> ExitCode {
 }
 
 fn run(options: cli::Options) -> ExitCode {
+    if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
     let limit = (options.limit_mib as usize) << 20;
     let cx = match Context::with_host(limit, options.stress, &host::Shell) {
         Ok(cx) => cx,
@@ -48,19 +55,26 @@ fn run(options: cli::Options) -> ExitCode {
             return stopped(Stop::Memory);
         }
     };
+    if let Err(error) = shell_interrupt::forward(cx.termination_flag().into_atomic()) {
+        return failure(format_args!("cannot forward signals to the engine: {error}"));
+    }
+    if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
     if let Err(error) = host::initialize(&cx) { return report(&cx, "runtime", error); }
     for (goal, path) in options.sources {
+        if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) => return failure(format_args!("{}: {error}", path.display())),
         };
+        if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
         let source: Vec<_> = text.encode_utf16().collect();
+        if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
         match js_engine::evaluate(&cx, &source, goal) {
             Err(EvaluationError::Parse(error)) => return report(&cx, "parse", error),
             Err(EvaluationError::Runtime(error)) => return report(&cx, "runtime", error),
             Ok(_) => {}
         }
-        if let Err(error) = cx.run_jobs().and_then(|_| cx.poll()) {
+        if let Err(error) = cx.poll().and_then(|_| cx.run_jobs()).and_then(|_| cx.poll()) {
             return report(&cx, "runtime", error);
         }
     }
@@ -68,11 +82,11 @@ fn run(options: cli::Options) -> ExitCode {
 }
 
 fn stopped(reason: Stop) -> ExitCode {
+    if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
     match reason {
         Stop::Memory => { eprintln!("vsh: out of memory"); ExitCode::from(4) }
         Stop::Unsupported(name) => { eprintln!("vsh: unsupported {name}"); ExitCode::from(3) }
-        // This stop requires an embedder request. OS signals retain their default action.
-        Stop::Terminated => { eprintln!("vsh: terminated"); ExitCode::FAILURE }
+        Stop::Terminated => failure(format_args!("terminated")),
     }
 }
 
@@ -89,6 +103,7 @@ fn describe(cx: &Context, value: Value) -> JsResult<(String, String)> {
 }
 
 fn report(cx: &Context, phase: &str, error: Throw) -> ExitCode {
+    if shell_interrupt::interrupted() { return ExitCode::FAILURE; }
     if let Some(stop) = cx.take_stop() { return stopped(stop); }
     let Ok(value) = error.exception() else { return stopped(Stop::Memory); };
     let (name, message) = match describe(cx, value) {
@@ -99,8 +114,7 @@ fn report(cx: &Context, phase: &str, error: Throw) -> ExitCode {
             ("Object".to_owned(), "<unprintable>".to_owned())
         }
     };
-    eprintln!("vsh: uncaught {phase} {name}: {}", message.escape_debug());
-    ExitCode::FAILURE
+    failure(format_args!("uncaught {phase} {name}: {}", message.escape_debug()))
 }
 
 #[cfg(test)]
