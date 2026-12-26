@@ -1,11 +1,13 @@
 //! Exercise the installed shell entry point, including its choice of engine stack.
 
+#![cfg(all(target_os = "linux", target_arch = "x86_64"))]
+
 use rustix::fs::inotify;
 use std::fs;
 use std::mem::MaybeUninit;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 struct Page(PathBuf);
@@ -63,6 +65,18 @@ impl Drop for Running {
     }
 }
 
+fn before_deadline<T>(deadline: Instant, phase: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let mut backoff = Duration::from_micros(100);
+    loop {
+        if let Some(value) = check() { return value; }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for {phase}");
+        std::thread::park_timeout(backoff.min(remaining));
+        // Keep startup failures observable promptly even on a slow host.
+        backoff = backoff.saturating_mul(2).min(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn interrupt_during_page_execution_is_reraised_without_output() {
     let page = Page::new("interrupt", "<script src=loop.js></script>");
@@ -75,28 +89,31 @@ fn interrupt_during_page_execution_is_reraised_without_output() {
     inotify::add_watch(&watch, &script, inotify::WatchFlags::CLOSE_NOWRITE).unwrap();
     let mut buffer = [MaybeUninit::uninit(); 512];
     let mut events = inotify::Reader::new(watch, &mut buffer);
+    // Regular files keep the child independent of pipe capacity and avoid
+    // waiting for EOF on an inherited descriptor after the child exits.
+    let stdout = page.0.join("stdout");
+    let stderr = page.0.join("stderr");
     let mut shell = Running(page.dump()
-        .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        .stdout(fs::File::create(&stdout).unwrap()).stderr(fs::File::create(&stderr).unwrap()).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
+    before_deadline(deadline, "script load", || {
+        if let Some(status) = shell.0.try_wait().unwrap() {
+            panic!("shell exited before script load: {status}");
+        }
         match events.next() {
-            Ok(_) => break,
-            Err(rustix::io::Errno::WOULDBLOCK) => {}
+            Ok(_) => Some(()),
+            Err(rustix::io::Errno::WOULDBLOCK) => None,
             Err(error) => panic!("cannot observe script load: {error}"),
         }
-        assert!(shell.0.try_wait().unwrap().is_none(), "shell exited before script load");
-        assert!(Instant::now() < deadline, "script load timed out");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    });
     let sent = Command::new("kill").args(["-s", "INT"]).arg(shell.0.id().to_string()).status().unwrap();
     assert!(sent.success());
-    while shell.0.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "script cancellation timed out");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(shell.0.wait().unwrap().signal(), Some(2));
-    assert!(std::io::read_to_string(shell.0.stdout.take().unwrap()).unwrap().is_empty());
-    let diagnostic = std::io::read_to_string(shell.0.stderr.take().unwrap()).unwrap();
+    let status = before_deadline(deadline, "script cancellation", || shell.0.try_wait().unwrap());
+    assert_eq!(status.signal(), Some(2));
+    assert_eq!(fs::metadata(stdout).unwrap().len(), 0);
+    use std::io::Read;
+    let diagnostic = std::io::read_to_string(fs::File::open(stderr).unwrap().take(4097)).unwrap();
+    assert!(diagnostic.len() <= 4096, "unexpectedly large signal diagnostic");
     assert!(diagnostic.starts_with("Interrupted."), "{diagnostic}");
     assert!(!diagnostic.contains("wsh:"), "{diagnostic}");
 }
