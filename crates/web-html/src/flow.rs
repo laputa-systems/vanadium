@@ -1,5 +1,5 @@
 //! The open body elements follow the tree's parent links. Cache the active
-//! paragraph in button scope and track the parser's separate form pointer.
+//! paragraph in button scope, the select scope and the separate form pointer.
 
 use super::implied;
 use web_dom::{Data, Result, Tree};
@@ -8,6 +8,17 @@ use web_dom::Error::{Limit, Unsupported};
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Block, Heading, Paragraph, Item, Description, Pre, Rule, Leaf, Formatting, Inline, Form, Button,
+    Select, OptionElement, OptGroup, Datalist,
+}
+
+impl Kind {
+    fn special(self) -> bool {
+        !matches!(self, Self::Inline | Self::Formatting | Self::OptionElement | Self::OptGroup | Self::Datalist)
+    }
+
+    fn implied_end(self) -> bool {
+        matches!(self, Self::Paragraph | Self::Item | Self::Description | Self::OptionElement | Self::OptGroup)
+    }
 }
 
 fn kind(tag: &str) -> Result<Kind> {
@@ -22,6 +33,10 @@ fn kind(tag: &str) -> Result<Kind> {
         "br" | "wbr" | "input" | "textarea" | "img" | "source" | "iframe" => Leaf,
         "form" => Form,
         "button" => Button,
+        "select" => Select,
+        "option" => OptionElement,
+        "optgroup" => OptGroup,
+        "datalist" => Datalist,
         "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "search"
             | "nav" | "address" | "blockquote" | "figure" | "figcaption" | "hgroup"
             | "ol" | "ul" | "menu" | "dl" | "center" | "dir" => Block,
@@ -34,8 +49,8 @@ fn kind(tag: &str) -> Result<Kind> {
         "html" | "head" | "body" | "base" | "link" | "meta" | "title" | "script" | "style"
             | "noscript" | "template" | "slot" | "svg" | "math" | "table" | "caption" | "col"
             | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th"
-            | "fieldset" | "legend" | "select" | "selectedcontent"
-            | "option" | "optgroup" | "datalist" | "output" | "meter" | "progress" | "details"
+            | "fieldset" | "legend" | "selectedcontent"
+            | "output" | "meter" | "progress" | "details"
             | "summary" | "dialog" | "track" | "audio"
             | "video" | "map" | "area" | "object" | "embed" | "param"
             | "ruby" | "rb" | "rt" | "rp" | "rtc" | "nobr" | "xmp" | "plaintext" | "noembed"
@@ -63,11 +78,19 @@ struct ButtonScope {
     outer_paragraph: Option<usize>,
 }
 
+struct SelectScope {
+    number: usize,
+    outer_paragraph: Option<usize>,
+    outer_button: Option<ButtonScope>,
+}
+
 pub(super) enum Start { Insert, Ignore }
 
 pub(super) struct Flow {
     paragraph: Option<usize>,
     button: Option<ButtonScope>,
+    select: Option<SelectScope>,
+    text: String,
     form: FormPointer,
     anchor: bool,
     work: usize,
@@ -75,7 +98,29 @@ pub(super) struct Flow {
 
 impl Flow {
     pub(super) fn new() -> Self {
-        Self { paragraph: None, button: None, form: FormPointer::Empty, anchor: false, work: 1 << 20 }
+        Self {
+            paragraph: None, button: None, select: None, text: String::new(),
+            form: FormPointer::Empty, anchor: false, work: 1 << 20,
+        }
+    }
+
+    pub(super) fn in_select(&self) -> bool { self.select.is_some() }
+
+    // Ignored tokens do not interrupt a text node. Publish it before any
+    // change to the insertion point or a parser-blocking script.
+    pub(super) fn text(&mut self, text: String) -> Result<()> {
+        if self.text.is_empty() {
+            self.text = text;
+            return Ok(());
+        }
+        self.text.try_reserve(text.len()).map_err(|_| Limit)?;
+        self.text.push_str(&text);
+        Ok(())
+    }
+
+    pub(super) fn flush(&mut self, tree: &mut Tree<'_>) -> Result<()> {
+        if !self.text.is_empty() { tree.append(Data::Text(std::mem::take(&mut self.text)))?; }
+        Ok(())
     }
 
     fn find(&mut self, tree: &Tree<'_>, tag: &str, start: bool) -> Result<Option<usize>> {
@@ -94,14 +139,18 @@ impl Flow {
                 || (start && target == Description && current == Description) {
                 return Ok(Some(i));
             }
+            if current == Select {
+                if start && target == Formatting { return Err(Unsupported("active formatting reconstruction")); }
+                break;
+            }
             // New list items look through div, address and p, but stop at
             // other special elements. An explicit li end uses list scope.
-            let special = !matches!(current, Inline | Formatting);
-            if start && matches!(target, Item | Description) && special
+            if start && matches!(target, Item | Description) && current.special()
                 && !matches!(name, "div" | "address" | "p") { break; }
             if target == Item && matches!(name, "ol" | "ul") { break; }
-            if matches!(target, Inline | Formatting) && special {
-                if tag == "label" { break; }
+            if !target.special() && current.special() {
+                if tag == "label" || matches!(target, Datalist | OptionElement | OptGroup)
+                    || (self.in_select() && target == Inline) { break; }
                 return Err(Unsupported("misnested phrasing content"));
             }
             i = node.parent().filter(|&parent| parent < i).ok_or(Limit)?;
@@ -110,6 +159,7 @@ impl Flow {
     }
 
     fn close(&mut self, tree: &mut Tree<'_>, target: usize) -> Result<()> {
+        self.flush(tree)?;
         while tree.current() > target {
             let node = tree.node(tree.current())?;
             let data = node.data();
@@ -124,14 +174,46 @@ impl Flow {
         if let Some(button) = self.button.take_if(|button| button.number >= target) {
             self.paragraph = button.outer_paragraph;
         }
+        if let Some(select) = self.select.take_if(|select| select.number >= target) {
+            self.paragraph = select.outer_paragraph;
+            self.button = select.outer_button;
+        }
         if self.paragraph.is_some_and(|p| p >= target) { self.paragraph = None; }
         tree.close()
+    }
+
+    fn implied_options(&mut self, tree: &mut Tree<'_>, incoming: Kind) -> Result<()> {
+        if !self.in_select() {
+            if super::current_is(tree, "option")? { self.close(tree, tree.current())?; }
+            return Ok(());
+        }
+        loop {
+            let data = tree.node(tree.current())?.data();
+            let Data::Element(element) = &*data else { return Err(Limit) };
+            let current = kind(&element.tag)?;
+            if !current.implied_end() || (current == Kind::OptGroup && incoming == Kind::OptionElement) {
+                return Ok(());
+            }
+            self.close(tree, tree.current())?;
+        }
     }
 
     pub(super) fn start(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<Start> {
         use Kind::*;
         let incoming = kind(tag)?;
         if incoming == Form && !matches!(self.form, FormPointer::Empty) { return Ok(Start::Ignore); }
+        self.flush(tree)?;
+        if matches!(tag, "select" | "input") && let Some(select) = &self.select {
+            self.close(tree, select.number)?;
+            if incoming == Select { return Ok(Start::Ignore); }
+        }
+        if incoming == Select {
+            self.select = Some(SelectScope {
+                number: tree.count(), outer_paragraph: self.paragraph.take(), outer_button: self.button.take(),
+            });
+            return Ok(Start::Insert);
+        }
+        if matches!(incoming, OptionElement | OptGroup) { self.implied_options(tree, incoming)?; }
         if incoming == Button {
             if let Some(button) = &self.button { self.close(tree, button.number)?; }
             self.button = Some(ButtonScope { number: tree.count(), outer_paragraph: self.paragraph.take() });
@@ -140,8 +222,9 @@ impl Flow {
             if let Some(target) = self.find(tree, tag, true)? { self.close(tree, target)?; }
         }
         if tag == "a" { self.anchor = true; }
-        if !matches!(incoming, Formatting | Inline | Leaf | Button) {
+        if incoming.special() && !matches!(incoming, Leaf | Button) {
             if let Some(p) = self.paragraph { self.close(tree, p)?; }
+            if incoming == Rule && self.in_select() { self.implied_options(tree, incoming)?; }
             if incoming == Heading {
                 let data = tree.node(tree.current())?.data();
                 if let Data::Element(element) = &*data
@@ -156,12 +239,17 @@ impl Flow {
     }
 
     pub(super) fn end(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<()> {
+        if tag == "select" {
+            if let Some(select) = &self.select { self.close(tree, select.number)?; }
+            return Ok(());
+        }
         if tag == "form" {
             let FormPointer::Open(form) = std::mem::take(&mut self.form) else { return Ok(()) };
+            if self.select.as_ref().is_some_and(|select| form < select.number) { return Ok(()); }
             while tree.current() != form {
                 let data = tree.node(tree.current())?.data();
                 let Data::Element(element) = &*data else { return Err(Limit) };
-                if !matches!(kind(&element.tag)?, Kind::Paragraph | Kind::Item | Kind::Description) {
+                if !kind(&element.tag)?.implied_end() {
                     return Err(Unsupported("form removal below open descendants"));
                 }
                 self.close(tree, tree.current())?;
@@ -174,11 +262,12 @@ impl Flow {
         }
         if tag == "p" {
             if let Some(p) = self.paragraph { return self.close(tree, p); }
+            self.flush(tree)?;
             implied(tree, "p")?;
             return tree.close();
         }
         let Some(target) = self.find(tree, tag, false)? else {
-            if tag == "label" { return Ok(()); }
+            if self.in_select() || matches!(tag, "label" | "option" | "optgroup" | "datalist") { return Ok(()); }
             return Err(Unsupported("mismatched closing tag"));
         };
         if tag == "a" { self.anchor = false; }
@@ -301,10 +390,111 @@ mod tests {
     }
 
     #[test]
+    fn select_groups_keep_options_text_and_boolean_attributes() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source, body| check_in(&cx, source, body);
+        check(concat!("<form><SELECT id=s multiple disabled><optgroup label='X'>",
+            "<option selected>A&amp;B<option value=2>B<optgroup disabled><option>C</select><input></form>"),
+            concat!(r#"<form><select id="s" multiple="" disabled=""><optgroup label="X">"#,
+                r#"<option selected="">A&amp;B</option><option value="2">B</option></optgroup>"#,
+                r#"<optgroup disabled=""><option>C</option></optgroup></select><input></form>"#));
+        check("<select> start<option>one<!--note--><hr>two<optgroup><option>three<hr>",
+            "<select> start<option>one<!--note--></option><hr>two<optgroup><option>three</option></optgroup><hr></select>");
+        check("<select><optgroup><option>a</optgroup><option>b",
+            "<select><optgroup><option>a</option></optgroup><option>b</option></select>");
+        check("<select><option>A<p>B<option>C<li>D<hr>E</select>",
+            "<select><option>A<p>B</p></option><option>C<li>D</li></option><hr>E</select>");
+    }
+
+    #[test]
+    fn datalist_and_outside_groups_use_ordinary_body_parsing() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source, body| check_in(&cx, source, body);
+        check("<datalist><option>a<option>b<optgroup><option>c</datalist>",
+            "<datalist><option>a</option><option>b</option><optgroup><option>c</option></optgroup></datalist>");
+        check("<option>a<optgroup><option>b<optgroup><option>c",
+            "<option>a</option><optgroup><option>b</option><optgroup><option>c</option></optgroup></optgroup>");
+        check("<select><option>A<datalist><option>B<option>C</datalist>D</select>",
+            "<select><option>A<datalist><option>B</option><option>C</option></datalist>D</option></select>");
+    }
+
+    #[test]
+    fn unexpected_children_and_nested_controls_observe_select_scope() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source, body| check_in(&cx, source, body);
+        check("<select>lead<div>box<option>a<span>b<option>c</div>tail</select>",
+            "<select>lead<div>box<option>a<span>b<option>c</option></span></option></div>tail</select>");
+        check("<select><option>A<select><option>B</select>C</select>D",
+            "<select><option>A</option></select><option>BCD</option>");
+        check("<select><option>a<input id=i>b<option>c</select>",
+            r#"<select><option>a</option></select><input id="i">b<option>c</option>"#);
+        check("<select><option>A<textarea>x</textarea><option>B</select>",
+            "<select><option>A<textarea>x</textarea></option><option>B</option></select>");
+        check("<select><button>X</button><option>Y<button>Z</button></select>",
+            "<select><button>X</button><option>Y<button>Z</button></option></select>");
+    }
+
+    #[test]
+    fn select_hides_then_restores_outer_scopes() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source, body| check_in(&cx, source, body);
+        check("<form><select><option>x</form>y", "<form><select><option>xy</option></select></form>");
+        check("<button><select><button>B</button></select>Y</button>",
+            "<button><select><button>B</button></select>Y</button>");
+        check("<p>A<select><div>x</div><option>B</select>Y<div>C",
+            "<p>A<select><div>x</div><option>B</option></select>Y</p><div>C</div>");
+        check("<select><option>a</body>b</html>c</select>", "<select><option>abc</option></select>");
+    }
+
+    #[test]
+    fn an_out_of_scope_form_end_clears_the_pointer_without_popping_the_ancestor() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let html = b"<form><select><option>x</form>y</select><form id=new><option>Z</form>tail";
+        let tree = parse(&cx, html).unwrap();
+        assert_eq!(serialize(&tree).unwrap(), concat!("<html><head></head><body><form>",
+            r#"<select><option>xy</option></select><form id="new"><option>Z</option></form>"#,
+            "tail</form></body></html>"));
+    }
+
+    #[test]
+    fn ignored_closures_coalesce_text_before_script_and_respect_cancellation() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let html = b"<select><option>a</optgroup>b<script>first</script><option>later<script>last</script>";
+        let mut calls = 0;
+        let result = crate::parse_with_scripts(&cx, html, |tree, script| -> Result<()> {
+            calls += 1;
+            assert_eq!(script, "first");
+            cx.heap().collect();
+            assert!(crate::current_is(tree, "option")?);
+            let mut children = tree.nodes().children(tree.current())?;
+            assert_eq!(children.len(), 2);
+            assert!(matches!(&*children.next().unwrap()?.1.data(), Data::Text(t) if t == "ab"));
+            assert!(matches!(&*children.next().unwrap()?.1.data(), Data::Element(e) if e.tag == "script"));
+            Err(Unsupported("cancelled"))
+        });
+        assert!(matches!(result, Err(Unsupported("cancelled"))));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn option_closures_fit_the_node_budget_and_deep_scope_search_is_bounded() {
+        let cx = Context::new(32 << 20, false).unwrap();
+        let mut html = format!("<select>{}", "<option>".repeat(crate::MAX_NODES - 5));
+        let tree = parse(&cx, html.as_bytes()).unwrap();
+        assert_eq!(tree.count(), crate::MAX_NODES);
+        assert_eq!(tree.node(crate::MAX_NODES - 1).unwrap().parent(), Some(4));
+        html.push_str("<option>");
+        assert!(matches!(parse(&cx, html.as_bytes()), Err(Limit)));
+        let html = format!("<select>{}{}", "<span>".repeat(2048), "</option>".repeat(512));
+        assert!(matches!(parse(&cx, html.as_bytes()), Err(Limit)));
+    }
+
+    #[test]
     fn generic_elements_cannot_bypass_active_content_or_other_insertion_modes() {
         let cx = Context::new(8 << 20, false).unwrap();
         for source in ["<span onclick=x>", "<script>x</script>", "<img src=x>", "<iframe src=x>",
-            "<svg></svg>", "<select>", "<table>", "<template>", "<fieldset>", "<b><i>x</b></i>",
+            "<select><table>", "<select><template>", "<select oninput=x>", "<select><option><b>x</select>",
+            "<svg></svg>", "<select><selectedcontent>", "<table>", "<template>", "<fieldset>", "<b><i>x</b></i>",
             "<p><strong>x<p>y", "<div></aside>", "<form onsubmit=x>", "<input type=ImAgE src=x>",
             "<input onchange=x>", "<form><div></form>", "<button><b>x<button>y"] {
             assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported(_))), "{source}");
