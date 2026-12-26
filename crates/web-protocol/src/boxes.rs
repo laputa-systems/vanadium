@@ -2,7 +2,8 @@
 //! Content, padding, border and margin each store x, y, width and height as
 //! IEEE 754 binary64 values. All numbers are little-endian.
 
-use crate::{Error, MAX_NODES, validate_node, wire::Reader};
+use crate::wire::Reader;
+use crate::{Error, MAX_NODES, validate_node};
 
 const MAGIC: [u8; 3] = *b"VB\x01";
 const HEADER: usize = MAGIC.len() + 4;
