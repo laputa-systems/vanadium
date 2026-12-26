@@ -10,6 +10,9 @@
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
 //! the serial. FetchFailed carries one failure code after the serial.
 //! Query carries a u32 scope and byte count. OuterHtml carries a u32 node.
+//! HitTest and ClientRects carry two u32 dimensions, followed by u32 x and y
+//! or a u32 element number. Replies carry a u32 hit number (zero for no hit)
+//! or a u32 attachment length respectively.
 //! Boxes requests carry two u32 dimensions and replies a u32 byte count.
 //! Mouse carries two u32 dimensions, little-endian binary64 x and y, an
 //! action byte and a click count byte. MouseProcessed has no payload.
@@ -48,6 +51,8 @@ const TAKE_REQUEST: u8 = 16;
 const RESPONSE: u8 = 17;
 const NETWORK_ERROR: u8 = 18;
 const GET_COUNTERS: u8 = 19;
+const HIT_TEST: u8 = 20;
+const GET_RECTS: u8 = 21;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -68,6 +73,8 @@ const REQUEST: u8 = 16;
 const IDLE: u8 = 17;
 const COMPLETED: u8 = 18;
 const COUNTERS: u8 = 19;
+const HIT: u8 = 20;
+const RECTS: u8 = 21;
 
 impl MouseAction {
     const MOVE: u8 = 1;
@@ -291,6 +298,16 @@ impl ToPage {
             Self::Preload { id, bytes } => word(Direction::To, PRELOAD, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
+            Self::HitTest { id, width, height, x, y } => {
+                let mut out = header(Direction::To, HIT_TEST, *id, 16);
+                for value in [width, height, x, y] { out.extend_from_slice(&value.to_le_bytes()); }
+                out
+            }
+            Self::ClientRects { id, width, height, node } => {
+                let mut out = header(Direction::To, GET_RECTS, *id, 12);
+                for value in [width, height, node] { out.extend_from_slice(&value.to_le_bytes()); }
+                out
+            }
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::TakeRequest { id } => header(Direction::To, TAKE_REQUEST, *id, 0),
             Self::Response { id, serial, status, bytes } => {
@@ -352,6 +369,12 @@ impl ToPage {
             PRELOAD => Self::Preload { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },
+            HIT_TEST => Self::HitTest {
+                id, width: reader.number()?, height: reader.number()?, x: reader.number()?, y: reader.number()?,
+            },
+            GET_RECTS => Self::ClientRects {
+                id, width: reader.number()?, height: reader.number()?, node: reader.number()?,
+            },
             GET_COUNTERS => Self::Counters { id },
             TAKE_REQUEST => Self::TakeRequest { id },
             RESPONSE => Self::Response {
@@ -397,6 +420,8 @@ impl FromPage {
             Self::Thrown { id, value } => value.reply(THROWN, id),
             Self::Serialized { id, bytes } => word(Direction::From, SERIALIZED, id, bytes),
             Self::Idle { id } => header(Direction::From, IDLE, id, 0),
+            Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
+            Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
             Self::Request { id, serial, ref reference } => {
@@ -443,6 +468,8 @@ impl FromPage {
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
             REQUEST => Self::Request { id, serial: reader.request_serial()?, reference: reader.text()? },
             IDLE => Self::Idle { id },
+            HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
+            RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             COMPLETED => Self::Completed { id },
             FETCH => Self::Fetch {

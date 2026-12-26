@@ -34,6 +34,10 @@ fn version_one_browser_packets() {
     for (request, packet, size) in [
         (ToPage::TakeRequest { id }, &b"VP\x01\x01\x10\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::HitTest { id, width: 800, height: 600, x: 799, y: 599 },
+            &b"VP\x01\x01\x14\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x1f\x03\0\0\x57\x02\0\0"[..], None),
+        (ToPage::ClientRects { id, width: 800, height: 600, node: 258 },
+            &b"VP\x01\x01\x15\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0"[..], None),
         (ToPage::Response { id, serial, status: 404, bytes: 258 },
             &b"VP\x01\x01\x11\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18\x94\x01\x02\x01\0\0"[..],
             Some(258)),
@@ -79,6 +83,9 @@ fn version_one_page_packets() {
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::Completed { id }, &[18][..], None),
         (FromPage::Counters { id, nodes: 258, listeners: 0x0403_0201 }, &[19, 2, 1, 0, 0, 1, 2, 3, 4][..], None),
+        (FromPage::HitTest { id, node: NonZeroU32::new(258) }, &[20, 2, 1, 0, 0][..], None),
+        (FromPage::HitTest { id, node: None }, &[20, 0, 0, 0, 0][..], None),
+        (FromPage::ClientRects { id, bytes: 39 }, &[21, 39, 0, 0, 0][..], Some(39)),
         (FromPage::Loaded { id, bytes: 0x10_20 }, &[1u8, 0x20, 0x10, 0, 0][..], Some(0x10_20)),
         (FromPage::Frame { id, width: 512, height: 3 }, &[2, 0, 2, 0, 0, 3, 0, 0, 0][..], Some(6144)),
         (FromPage::Failed { id, reason: Failure::Unsupported }, &[3, 1][..], None),
@@ -130,11 +137,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=19).contains(&tag) {
+        if !(1..=21).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=19).contains(&tag) {
+        if !(1..=21).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -352,6 +359,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
         ToPage::NetworkError { id, serial: ID },
         ToPage::Counters { id },
+        ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
+        ToPage::ClientRects { id, width: 1, height: 1, node: 1 },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -370,6 +379,9 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Idle { id }, 13),
         (FromPage::Completed { id }, 14),
         (FromPage::Counters { id, nodes: 1, listeners: 0 }, 16),
+        (FromPage::HitTest { id, node: None }, 17),
+        (FromPage::HitTest { id, node: Some(NonZeroU32::MIN) }, 17),
+        (FromPage::ClientRects { id, bytes: 7 }, 18),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -403,6 +415,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Request { id, serial: ID, reference: "x".into() },
                   FromPage::Idle { id }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
+                  FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -605,6 +618,8 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
         ToPage::NetworkError { id, serial: ID },
         ToPage::Counters { id },
+        ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
+        ToPage::ClientRects { id, width: 1, height: 1, node: 1 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -982,6 +997,112 @@ fn counters_require_a_document_and_representable_counts() {
             assert_eq!(reply.validate_reply(&request), expected);
             assert_eq!(reply.encode(), expected.map(|_| packet.clone()));
             assert_eq!(FromPage::decode(&packet), expected.map(|_| reply));
+        }
+    }
+}
+
+#[test]
+fn fragment_queries_require_valid_dimensions_pixels_and_element_numbers() {
+    let id = ID;
+    let hit = |x, y| ToPage::HitTest { id, width: 800, height: 600, x, y };
+    let rects = |node| ToPage::ClientRects { id, width: 800, height: 600, node };
+    let last = MAX_NODES as u32 - 1;
+    let found = |number| FromPage::HitTest { id, node: NonZeroU32::new(number) };
+    assert_eq!(found(last).validate_reply(&hit(799, 599)), Ok(()));
+    assert_eq!(FromPage::ClientRects { id, bytes: 7 }.validate_reply(&rects(last)), Ok(()));
+    for (x, y) in [(800, 0), (0, 600), (u32::MAX, u32::MAX)] {
+        let mut packet = hit(0, 0).encode().unwrap();
+        packet[21..25].copy_from_slice(&x.to_le_bytes());
+        packet[25..].copy_from_slice(&y.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidPixel));
+        assert_eq!(hit(x, y).encode(), Err(Error::InvalidPixel));
+        assert_eq!(found(1).validate_reply(&hit(x, y)), Err(Error::InvalidPixel));
+    }
+    for number in [0, last + 1, u32::MAX] {
+        let mut packet = rects(1).encode().unwrap();
+        packet[21..].copy_from_slice(&number.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidNode));
+        assert_eq!(rects(number).encode(), Err(Error::InvalidNode));
+        if number != 0 {
+            let mut reply = found(1).encode().unwrap();
+            reply[13..].copy_from_slice(&number.to_le_bytes());
+            assert_eq!(FromPage::decode(&reply), Err(Error::InvalidNode));
+            assert_eq!(found(number).validate_reply(&hit(0, 0)), Err(Error::InvalidNode));
+        }
+    }
+    for request in [hit(0, 0), rects(1)] {
+        let mut packet = request.encode().unwrap();
+        for width in [0, u32::MAX] {
+            packet[13..17].copy_from_slice(&width.to_le_bytes());
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
+        }
+    }
+}
+
+#[test]
+fn client_rects_preserve_layout_order_empty_fragments_and_signed_coordinates() {
+    let empty = b"VR\x01\0\0\0\0";
+    assert_eq!(decode_rects(empty).unwrap(), []);
+    assert_eq!(encode_rects(&[]).unwrap(), empty);
+    assert_eq!(decode_boxes(empty), Err(Error::InvalidHeader));
+    assert_eq!(decode_rects(&encode_boxes(&[]).unwrap()), Err(Error::InvalidHeader));
+    let rects = [
+        Rect { x: 9.25, y: -0.0, width: 0.0, height: 0.0 },
+        Rect { x: -2.0, y: 1.25, width: 3.5, height: 4.0 },
+    ];
+    let mut bytes = b"VR\x01\x02\0\0\0".to_vec();
+    for value in [9.25_f64, -0.0, 0.0, 0.0, -2.0, 1.25, 3.5, 4.0] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    assert_eq!(encode_rects(&rects).unwrap(), bytes);
+    let decoded = decode_rects(&bytes).unwrap();
+    assert_eq!(decoded, rects);
+    assert!(decoded[0].y.is_sign_negative());
+    for end in 0..bytes.len() {
+        assert!(decode_rects(&bytes[..end]).is_err());
+    }
+    for count in [0_u32, 1, 3, u32::MAX] {
+        bytes[3..7].copy_from_slice(&count.to_le_bytes());
+        assert_eq!(decode_rects(&bytes), Err(Error::InvalidBoxes));
+    }
+    bytes[3..7].copy_from_slice(&2_u32.to_le_bytes());
+    bytes.push(0);
+    assert_eq!(decode_rects(&bytes), Err(Error::InvalidBoxes));
+}
+
+#[test]
+fn client_rects_check_geometry_and_bound_allocations() {
+    let id = ID;
+    let limit = MAX_BOX_COORDINATE;
+    let rect = Rect { x: -limit, y: limit, width: limit, height: limit };
+    let mut all = vec![rect; MAX_RECTS];
+    let mut bytes = encode_rects(&all).unwrap();
+    assert_eq!(bytes.len(), MAX_RECT_BYTES);
+    assert_eq!(decode_rects(&bytes).unwrap(), all);
+    bytes.push(0);
+    assert_eq!(decode_rects(&bytes), Err(Error::AttachmentTooLarge));
+    all.push(rect);
+    assert_eq!(encode_rects(&all), Err(Error::AttachmentTooLarge));
+    let max = MAX_RECT_BYTES as u32;
+    let reply = |bytes| FromPage::ClientRects { id, bytes };
+    assert_eq!(reply(max).attachment_len(), Ok(Some(MAX_RECT_BYTES)));
+    for (len, error) in [(6, Error::Truncated), (8, Error::InvalidBoxes), (max - 1, Error::InvalidBoxes),
+                         (max + 1, Error::AttachmentTooLarge), (u32::MAX, Error::AttachmentTooLarge)] {
+        let mut packet = reply(7).encode().unwrap();
+        packet[13..].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(error));
+        assert_eq!(reply(len).encode(), Err(error));
+    }
+    for index in 0..4 {
+        let lower = if index < 2 { -limit } else { 0.0 };
+        for value in [lower - 0.5, limit + 0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut bad = rect;
+            *[&mut bad.x, &mut bad.y, &mut bad.width, &mut bad.height][index] = value;
+            assert_eq!(encode_rects(&[rect, bad]), Err(Error::InvalidBoxes));
+            let mut packet = encode_rects(&[rect, rect]).unwrap();
+            let start = 39 + index * 8;
+            packet[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(decode_rects(&packet), Err(Error::InvalidBoxes));
         }
     }
 }

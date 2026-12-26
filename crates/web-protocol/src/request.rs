@@ -1,8 +1,8 @@
 use crate::{Error, FromPage, ToPage};
 
 impl ToPage {
-    /// Match a completion to a queued [`FromPage::Request`] by page-local
-    /// serial. The poll and completion use independent message IDs. The
+    /// Match a completion to a queued [`FromPage::Request`] by page-local serial.
+    /// The poll and completion use independent message IDs. The
     /// embedder retains outstanding serials per page and consumes each once.
     ///
     /// ```

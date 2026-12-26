@@ -72,7 +72,10 @@ mod utf16;
 mod wire;
 
 #[doc(inline)]
-pub use boxes::{BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, Rect, decode_boxes, encode_boxes};
+pub use boxes::{
+    BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, MAX_RECT_BYTES, MAX_RECTS, Rect,
+    decode_boxes, decode_rects, encode_boxes, encode_rects,
+};
 #[doc(inline)]
 pub use input::{MouseAction, MouseInput};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
@@ -133,6 +136,7 @@ pub enum Error {
     OddUtf16Length,
     UnknownPrimitive(u8),
     InvalidDimensions,
+    InvalidPixel,
     UnknownFailure(u8),
     UnexpectedReply,
 }
@@ -162,6 +166,7 @@ impl fmt::Display for Error {
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
             Self::UnknownPrimitive(tag) => return write!(f, "unknown primitive tag {tag}"),
             Self::InvalidDimensions => "empty or oversized frame",
+            Self::InvalidPixel => "pixel outside viewport",
             Self::UnknownFailure(code) => return write!(f, "unknown page failure code {code}"),
             Self::UnexpectedReply => "page reply does not match its request",
         })
@@ -254,6 +259,10 @@ pub enum ToPage {
     Render { id: NonZeroU64, width: u32, height: u32 },
     /// Inspect layout at this CSS viewport, subject to the same area limit as rendering.
     Boxes { id: NonZeroU64, width: u32, height: u32 },
+    /// Find the element at a CSS pixel inside the specified viewport.
+    HitTest { id: NonZeroU64, width: u32, height: u32, x: u32, y: u32 },
+    /// Inspect the fragments of one nonzero element at this CSS viewport.
+    ClientRects { id: NonZeroU64, width: u32, height: u32, node: u32 },
     /// Process mouse input against current layout at this CSS viewport.
     Mouse { id: NonZeroU64, width: u32, height: u32, input: MouseInput },
     /// Stop the page and acknowledge with [FromPage::Stopped].
@@ -319,6 +328,10 @@ pub enum FromPage {
     Snapshot { id: NonZeroU64, bytes: u32 },
     /// Sealed attachment of box models in document order. Validate with [`decode_boxes`].
     Boxes { id: NonZeroU64, bytes: u32 },
+    /// An element number or no hit. The browser verifies tree membership.
+    HitTest { id: NonZeroU64, node: Option<NonZeroU32> },
+    /// One sealed attachment for [`decode_rects`], even for an empty result.
+    ClientRects { id: NonZeroU64, bytes: u32 },
     /// Processing finished. This grants no gesture authority and reports no target.
     MouseProcessed { id: NonZeroU64 },
     /// A matching element number or no match. No attachment in either case.
@@ -370,6 +383,7 @@ impl ToPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
+            | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
             | Self::Response { id, .. } | Self::NetworkError { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
@@ -381,12 +395,23 @@ impl ToPage {
     /// Validate the browser message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid paths, node numbers, attachment lengths, response statuses and frame dimensions.
+    /// Rejects invalid paths, node numbers, attachment lengths, response statuses, frame dimensions and pixels.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Commit { path, bytes, .. } => {
                 validate_path(path)?;
                 attachment(*bytes, MAX_HTML)
+            }
+            Self::HitTest { width, height, x, y, .. } => {
+                frame_bytes(*width, *height)?;
+                if x >= width || y >= height { return Err(Error::InvalidPixel); }
+                Ok(None)
+            }
+            Self::ClientRects { width, height, node, .. } => {
+                frame_bytes(*width, *height)?;
+                if *node == 0 { return Err(Error::InvalidNode); }
+                validate_node(*node)?;
+                Ok(None)
             }
             Self::Render { width, height, .. } | Self::Boxes { width, height, .. }
             | Self::Mouse { width, height, .. } => {
@@ -443,6 +468,7 @@ impl FromPage {
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
+            | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
         }
@@ -455,6 +481,11 @@ impl FromPage {
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
+            Self::ClientRects { bytes, .. } => {
+                let len = usize::try_from(*bytes).map_err(|_| Error::AttachmentTooLarge)?;
+                boxes::rect_count(len)?;
+                Ok(Some(len))
+            }
             Self::Boxes { bytes, .. } => {
                 let len = usize::try_from(*bytes).map_err(|_| Error::AttachmentTooLarge)?;
                 boxes::record_count(len)?;
@@ -464,7 +495,7 @@ impl FromPage {
                 if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
                 attachment(*bytes, MAX_DOM)
             }
-            Self::Selected { node, .. } => {
+            Self::Selected { node, .. } | Self::HitTest { node, .. } => {
                 if let Some(index) = node { validate_node(index.get())?; }
                 Ok(None)
             }
@@ -527,6 +558,8 @@ impl FromPage {
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })
             | (ToPage::Boxes { .. }, Self::Boxes { .. } | Self::Failed { .. })
+            | (ToPage::HitTest { .. }, Self::HitTest { .. } | Self::Failed { .. })
+            | (ToPage::ClientRects { .. }, Self::ClientRects { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
