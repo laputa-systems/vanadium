@@ -20,5 +20,9 @@ css/css-cascade	web-css	reftest	15	14	1	0
 css/css-color	web-css	reftest	241	228	1	12
 css/css-display	web-css	reftest	52	46	4	2
 css/css-flexbox	web-layout	reftest	603	588	2	13
+css/css-grid	web-layout	reftest	1497	638	559	300
+css/css-multicol	web-layout	reftest	115	111	0	4
 css/css-position	web-layout	reftest	98	95	2	1
 css/css-sizing	web-layout	reftest	182	178	0	4
+css/css-tables	web-layout	reftest	103	94	2	7
+css/css-transforms	web-paint	reftest	553	548	4	1
