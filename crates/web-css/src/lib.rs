@@ -7,12 +7,13 @@
 //! # Ok::<(), web_dom::Error>(())
 //! ```
 
+mod color;
 mod selector;
 mod values;
 
 use selector::{Selector, charge};
 pub use values::{Color, Length};
-use values::{color, length};
+use values::{LengthKind, length};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, Result, Tree};
 
@@ -56,8 +57,8 @@ fn uncomment(mut input: &str) -> Result<String> {
     while let Some((left, after)) = input.split_once("/*") {
         out.push_str(left);
         let (_, right) = after.split_once("*/").ok_or(Unsupported("CSS comment"))?;
-        if !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>'])
-            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>'])
+        if !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '('])
+            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', ')'])
             && !right.is_empty() {
             return Err(Unsupported("comment within CSS token sequence"));
         }
@@ -80,18 +81,18 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
             _ => (value.trim_ascii(), false),
         };
         let property = match name {
-            "background-color" | "background" => Property::Background(color(value)?),
-            "width" => Property::Width(length(value, true, false)?),
-            "height" => Property::Height(length(value, true, false)?),
+            "background-color" | "background" => Property::Background(color::parse(value)?),
+            "width" => Property::Width(length(value, LengthKind::Size)?),
+            "height" => Property::Height(length(value, LengthKind::Size)?),
             "display" if matches!(value, "block" | "none") => Property::Display(value == "block"),
             "box-sizing" if matches!(value, "border-box" | "content-box") => Property::BorderBox(value == "border-box"),
             "margin" | "padding" => {
-                let margin = name == "margin";
+                let kind = if name == "margin" { LengthKind::Margin } else { LengthKind::Padding };
                 let mut sides = [Length::Auto; 4];
                 let mut count = 0;
                 for part in value.split_ascii_whitespace() {
                     if count == 4 { return Err(Unsupported("CSS edge shorthand")); }
-                    sides[count] = length(part, margin, margin)?;
+                    sides[count] = length(part, kind)?;
                     count += 1;
                 }
                 if count == 0 { return Err(Unsupported("empty CSS shorthand")); }
@@ -99,7 +100,11 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
                 if count < 3 { sides[2] = sides[0]; }
                 if count < 4 { sides[3] = sides[1]; }
                 for (i, n) in sides.into_iter().enumerate() {
-                    let property = if margin { Property::Margin(i, n) } else { Property::Padding(i, n) };
+                    let property = if matches!(kind, LengthKind::Margin) {
+                        Property::Margin(i, n)
+                    } else {
+                        Property::Padding(i, n)
+                    };
                     out.push(Declaration { property, important });
                 }
                 continue;
@@ -109,8 +114,8 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
                 let i = ["top", "right", "bottom", "left"].iter().position(|s| *s == side)
                     .ok_or(Unsupported("CSS property"))?;
                 match group {
-                    "margin" => Property::Margin(i, length(value, true, true)?),
-                    "padding" => Property::Padding(i, length(value, false, false)?),
+                    "margin" => Property::Margin(i, length(value, LengthKind::Margin)?),
+                    "padding" => Property::Padding(i, length(value, LengthKind::Padding)?),
                     _ => return Err(Unsupported("CSS property")),
                 }
             }
@@ -120,7 +125,13 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
     Ok(out)
 }
 
-type Rank = (bool, bool, [u8; 3]);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Source {
+    Sheet([u8; 3]),
+    Inline,
+}
+
+type Rank = (bool, Source);
 
 struct Cascade {
     style: Style,
@@ -144,12 +155,12 @@ impl Cascade {
             background: Color::default(),
             border_box: false,
         };
-        Self { style, ranks: [Rank::default(); 13] }
+        Self { style, ranks: [(false, Source::Sheet([0; 3])); 13] }
     }
 
-    fn apply(&mut self, declarations: &[Declaration], inline: bool, specificity: [u8; 3]) {
+    fn apply(&mut self, declarations: &[Declaration], source: Source) {
         for declaration in declarations {
-            let rank = (declaration.important, inline, specificity);
+            let rank = (declaration.important, source);
             let mut wins = |slot: usize| {
                 if rank < self.ranks[slot] { return false; }
                 self.ranks[slot] = rank;
@@ -227,13 +238,52 @@ impl Styles {
             }
             if let Some(specificity) = best {
                 charge(&mut self.work, rule.declarations.as_slice().len())?;
-                cascade.apply(rule.declarations.as_slice(), false, specificity);
+                cascade.apply(rule.declarations.as_slice(), Source::Sheet(specificity));
             }
         }
         if let Some(text) = element.attr("style") {
             charge(&mut self.bytes, text.len())?;
-            cascade.apply(declarations(&uncomment(text)?)?.as_slice(), true, [0; 3]);
+            cascade.apply(declarations(&uncomment(text)?)?.as_slice(), Source::Inline);
         }
         Ok(Some(cascade.style))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dimensions_and_edges_enforce_their_own_length_rules() -> Result<()> {
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element);
+        let valid = declarations("width:auto;height:25%;margin:-2px auto;margin-left:-5%;padding:1px 2%;padding-top:0")?;
+        cascade.apply(valid.as_slice(), Source::Inline);
+        assert_eq!(cascade.style.width, Length::Auto);
+        assert_eq!(cascade.style.height, Length::Percent(25.0));
+        assert_eq!(cascade.style.margin, [Length::Px(-2.0), Length::Auto, Length::Px(-2.0), Length::Percent(-5.0)]);
+        assert_eq!(cascade.style.padding, [Length::Px(0.0), Length::Percent(2.0), Length::Px(1.0), Length::Percent(2.0)]);
+        for invalid in ["width:-1px", "height:-10%", "padding:auto", "padding:1px -1%", "padding-left:auto", "padding-top:-1px"] {
+            assert!(matches!(declarations(invalid), Err(Unsupported("CSS length"))), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cascade_ranks_importance_before_source_and_specificity() -> Result<()> {
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element);
+        let high = Source::Sheet([1, 0, 0]);
+        let low = Source::Sheet([0, 2, 0]);
+        cascade.apply(declarations("width:1px")?.as_slice(), high);
+        cascade.apply(declarations("width:2px")?.as_slice(), low);
+        assert_eq!(cascade.style.width, Length::Px(1.0));
+        cascade.apply(declarations("width:3px")?.as_slice(), Source::Inline);
+        assert_eq!(cascade.style.width, Length::Px(3.0));
+        cascade.apply(declarations("width:4px!important")?.as_slice(), low);
+        assert_eq!(cascade.style.width, Length::Px(4.0));
+        cascade.apply(declarations("width:5px!important;width:6px!important")?.as_slice(), low);
+        assert_eq!(cascade.style.width, Length::Px(6.0));
+        Ok(())
     }
 }
