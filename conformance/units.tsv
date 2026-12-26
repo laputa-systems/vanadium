@@ -89,6 +89,10 @@ web-shell-font	expert	web-font-leaves web-cancel	crates/web-page/src/lib.rs crat
 web-inspection-bounds	expert	web-document-view web-image-markup	crates/web-protocol/src/snapshot.rs crates/web-page/src/live/inspection.rs crates/web-html/src/lib.rs crates/web-page/tests/inspection.rs	-	-
 web-box-messages	expert	web-cancel	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/boxes.rs	-	-
 web-box-geometry	expert	web-viewport-lengths	crates/web-layout	-	-
+web-test-report	expert	web-shell-font web-inspection-bounds	crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/scripts.rs crates/web-page/src/tests.rs crates/web-page/src/report.rs crates/web-page/tests/report.rs crates/wsh/src/tests.rs crates/wsh/tests/command.rs	-	-
+web-inline-flow	expert	web-shell-font web-box-geometry web-flow	crates/web-layout crates/web-css/src/lib.rs crates/web-page/tests/lines.rs	-	-
+web-font-interface	expert	web-shell-font	crates/web-font crates/web-glyph-outlines crates/web-glyph-masks crates/web-shaping crates/wsh/src/main.rs	-	-
+web-raster-input	expert	web-font-leaves	crates/web-raster-2d	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

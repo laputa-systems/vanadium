@@ -145,6 +145,11 @@ At 800 by 600, use a standards document with a body containing `<div id=t style=
 | Border | 11.5 | 11 | 124.5 | 48 |
 | Margin | 8 | 0 | 112.5 | 49 |
 
+- `web-test-report` Handle Request::Run in the page engine. Run trusted host scripts only at the requested classic script destination in test mode, with a private publish binding and bounded, cancellable event delivery to the host. Test the existing shell reporter, incomplete and duplicate reports, and isolation from ordinary page code. Keep the real testharness.js unmodified and expose remaining engine gaps.
+- `web-inline-flow` Flow plain nested inline text with the surrounding line, keeping collapsed spaces and wrapping across element boundaries. Support explicit breaks and hidden descendants. Preserve inherited ink, block geometry, cancellation and size bounds. Reject unsupported inline decorations or formatting without inventing block boxes.
+- `web-font-interface` Preserve structured font parse errors until the host boundary. Keep the page error contract and distinguish missing glyphs, scale and draw failures where available. Document public contracts and add useful Debug views and invalid input tests for the font leaves.
+- `web-raster-input` Bound operation allocation during serialized paint replay before growing the command list. Keep the frame and display list formats distinct. Test valid bytes, exact limits, malformed and truncated operations, and unchanged output. Document public error contracts.
+
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
