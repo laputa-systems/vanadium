@@ -33,6 +33,8 @@ fn version_one_browser_packets() {
     for (request, packet, size) in [
         (ToPage::Commit { id, path: "/é".into(), bytes: 0x0001_0203 },
             &b"VP\x01\x01\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\x00\x03\x00/\xc3\xa9"[..], Some(0x0001_0203)),
+        (ToPage::Evaluate { id, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x04\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Render { id, width: 800, height: 600 },
             &b"VP\x01\x01\x02\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\x00\x00\x58\x02\x00\x00"[..], None),
         (ToPage::Stop { id }, &b"VP\x01\x01\x03\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
@@ -56,7 +58,16 @@ fn version_one_page_packets() {
         (FromPage::Failed { id, reason: Failure::Resource }, &[3, 2][..], None),
         (FromPage::Failed { id, reason: Failure::Limit }, &[3, 3][..], None),
         (FromPage::Failed { id, reason: Failure::Internal }, &[3, 4][..], None),
+        (FromPage::Failed { id, reason: Failure::Exception }, &[3, 5][..], None),
         (FromPage::Stopped { id }, &[4][..], None),
+        (FromPage::Evaluated { id, value: Primitive::Undefined }, &[5, 1][..], None),
+        (FromPage::Evaluated { id, value: Primitive::Null }, &[5, 2][..], None),
+        (FromPage::Evaluated { id, value: Primitive::Boolean(false) }, &[5, 3][..], None),
+        (FromPage::Evaluated { id, value: Primitive::Boolean(true) }, &[5, 4][..], None),
+        (FromPage::Evaluated { id, value: Primitive::Number(0x0102_0304_0506_0708) },
+            &[5, 5, 8, 7, 6, 5, 4, 3, 2, 1][..], None),
+        (FromPage::Evaluated { id, value: Primitive::String { bytes: 0x1002 } },
+            &[5, 6, 2, 16, 0, 0][..], Some(0x1002)),
     ] {
         let mut packet = b"VP\x01\x02".to_vec();
         packet.push(payload[0]);
@@ -69,10 +80,29 @@ fn version_one_page_packets() {
         assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
         corruptions(&packet, FromPage::decode);
     }
-    let mut packet = FromPage::Failed { id, reason: Failure::Internal }.encode().unwrap();
-    for bad in [0, 5, 255] {
-        packet[13] = bad;
-        assert_eq!(FromPage::decode(&packet), Err(Error::UnknownFailure(bad)));
+}
+
+#[test]
+fn no_aliases_for_message_primitive_or_failure_tags() {
+    let mut request = ToPage::Stop { id: ID }.encode().unwrap();
+    let mut reply = FromPage::Stopped { id: ID }.encode().unwrap();
+    let mut primitive = FromPage::Evaluated { id: ID, value: Primitive::Undefined }.encode().unwrap();
+    let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
+    for tag in u8::MIN..=u8::MAX {
+        if !(1..=4).contains(&tag) {
+            request[4] = tag;
+            assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
+        }
+        if !(1..=5).contains(&tag) {
+            reply[4] = tag;
+            failure[13] = tag;
+            assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
+            assert_eq!(FromPage::decode(&failure), Err(Error::UnknownFailure(tag)));
+        }
+        if !(1..=6).contains(&tag) {
+            primitive[13] = tag;
+            assert_eq!(FromPage::decode(&primitive), Err(Error::UnknownPrimitive(tag)));
+        }
     }
 }
 
@@ -173,5 +203,86 @@ fn valid_packets_can_be_impossible_replies() {
             let expected = if valid { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected);
         }
+    }
+}
+
+#[test]
+fn script_and_string_attachments_preserve_raw_utf16() {
+    let units = [0xfeff, 0xd801, 0x0000, 0xdc00, 0xd83d, 0xde00];
+    let bytes = [0xff, 0xfe, 1, 0xd8, 0, 0, 0, 0xdc, 0x3d, 0xd8, 0, 0xde];
+    for role in [Utf16::Script, Utf16::String] {
+        assert_eq!(role.encode(&units).unwrap(), bytes);
+        assert_eq!(role.decode(&bytes).unwrap(), units);
+        assert!(role.encode(&[]).unwrap().is_empty());
+        assert!(role.decode(&[]).unwrap().is_empty());
+        assert_eq!(role.decode(&bytes[..11]), Err(Error::OddUtf16Length));
+    }
+    let medium = vec![0; MAX_SCRIPT + 2];
+    assert_eq!(Utf16::Script.decode(&medium), Err(Error::AttachmentTooLarge));
+    assert_eq!(Utf16::String.decode(&medium).unwrap().len(), medium.len() / 2);
+    for (role, max) in [(Utf16::Script, MAX_SCRIPT), (Utf16::String, MAX_STRING)] {
+        assert_eq!(role.encode(&vec![0; max / 2 + 1]), Err(Error::AttachmentTooLarge));
+        assert_eq!(role.decode(&vec![0; max + 2]), Err(Error::AttachmentTooLarge));
+    }
+}
+
+#[test]
+fn attachment_metadata_is_even_and_bounded_on_both_wire_paths() {
+    let source = |bytes| ToPage::Evaluate { id: ID, bytes };
+    let string = |bytes| FromPage::Evaluated { id: ID, value: Primitive::String { bytes } };
+    for len in [0, MAX_SCRIPT] {
+        let request = source(len as u32);
+        assert_eq!(request.attachment_len(), Ok(Some(len)));
+        assert_eq!(ToPage::decode(&request.encode().unwrap()), Ok(request));
+    }
+    for len in [0, MAX_STRING] {
+        let reply = string(len as u32);
+        assert_eq!(reply.attachment_len(), Ok(Some(len)));
+        assert_eq!(FromPage::decode(&reply.encode().unwrap()), Ok(reply));
+    }
+    for (len, error) in [(1, Error::OddUtf16Length), (MAX_SCRIPT as u32 - 1, Error::OddUtf16Length),
+                         (MAX_SCRIPT as u32 + 2, Error::AttachmentTooLarge), (u32::MAX, Error::AttachmentTooLarge)] {
+        let mut packet = source(0).encode().unwrap();
+        packet[13..].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(source(len).encode(), Err(error));
+        assert_eq!(ToPage::decode(&packet), Err(error));
+    }
+    for (len, error) in [(1, Error::OddUtf16Length), (MAX_STRING as u32 - 1, Error::OddUtf16Length),
+                         (MAX_STRING as u32 + 2, Error::AttachmentTooLarge), (u32::MAX, Error::AttachmentTooLarge)] {
+        let mut packet = string(0).encode().unwrap();
+        packet[14..].copy_from_slice(&len.to_le_bytes());
+        assert_eq!(string(len).encode(), Err(error));
+        assert_eq!(FromPage::decode(&packet), Err(error));
+    }
+}
+
+#[test]
+fn numbers_preserve_signed_zero_infinities_and_nan_payloads() {
+    for bits in [0, (-0.0_f64).to_bits(), 1, f64::INFINITY.to_bits(), f64::NEG_INFINITY.to_bits(),
+                 0x7ff0_0000_0000_0001, 0xfff8_1234_5678_9abc] {
+        let reply = FromPage::Evaluated { id: ID, value: Primitive::Number(bits) };
+        assert_eq!(reply.attachment_len(), Ok(None));
+        assert_eq!(FromPage::decode(&reply.encode().unwrap()), Ok(reply));
+    }
+}
+
+#[test]
+fn only_evaluations_accept_primitive_results_or_script_exceptions() {
+    let id = ID;
+    let request = ToPage::Evaluate { id, bytes: 0 };
+    let value = Primitive::Undefined;
+    for reply in [FromPage::Evaluated { id, value }, FromPage::Failed { id, reason: Failure::Exception }] {
+        assert_eq!(reply.validate_reply(&request), Ok(()));
+        for other in [commit("/", 0), ToPage::Render { id, width: 1, height: 1 }, ToPage::Stop { id },
+                      ToPage::Evaluate { id: NonZeroU64::MAX, bytes: 0 }] {
+            assert_eq!(reply.validate_reply(&other), Err(Error::UnexpectedReply));
+        }
+    }
+    for reason in [Failure::Unsupported, Failure::Limit, Failure::Internal, Failure::Resource] {
+        assert_eq!(FromPage::Failed { id, reason }.validate_reply(&request), Ok(()));
+    }
+    for reply in [FromPage::Loaded { id, bytes: 0 }, FromPage::Frame { id, width: 1, height: 1 },
+                  FromPage::Stopped { id }, FromPage::Evaluated { id: NonZeroU64::MAX, value }] {
+        assert_eq!(reply.validate_reply(&request), Err(Error::UnexpectedReply));
     }
 }

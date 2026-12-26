@@ -2,8 +2,10 @@
 //! Integers are little-endian. Commit carries a u32 byte count, u16 path
 //! byte count and UTF-8 path. Loaded carries a u32 byte count. Render and
 //! Frame carry two u32 dimensions. Failed carries a single reason byte.
+//! Evaluate carries a u32 byte count. Evaluated carries one primitive tag,
+//! followed by u64 bits for numbers or a u32 byte count for strings.
 
-use crate::{Error, Failure, FromPage, MAX_PACKET, ToPage};
+use crate::{Error, Failure, FromPage, MAX_PACKET, Primitive, ToPage};
 use std::num::NonZeroU64;
 
 const MAGIC: [u8; 3] = *b"VP\x01";
@@ -16,11 +18,68 @@ enum Direction { To = 1, From = 2 }
 const COMMIT: u8 = 1;
 const RENDER: u8 = 2;
 const STOP: u8 = 3;
+const EVALUATE: u8 = 4;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
 const FAILED: u8 = 3;
 const STOPPED: u8 = 4;
+const EVALUATED: u8 = 5;
+
+impl Primitive {
+    const UNDEFINED: u8 = 1;
+    const NULL: u8 = 2;
+    const FALSE: u8 = 3;
+    const TRUE: u8 = 4;
+    const NUMBER: u8 = 5;
+    const STRING: u8 = 6;
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        match reader.byte()? {
+            Self::UNDEFINED => Ok(Self::Undefined),
+            Self::NULL => Ok(Self::Null),
+            Self::FALSE => Ok(Self::Boolean(false)),
+            Self::TRUE => Ok(Self::Boolean(true)),
+            Self::NUMBER => Ok(Self::Number(u64::from_le_bytes(reader.read()?))),
+            Self::STRING => Ok(Self::String { bytes: reader.number()? }),
+            tag => Err(Error::UnknownPrimitive(tag)),
+        }
+    }
+
+    fn write(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Undefined => out.push(Self::UNDEFINED),
+            Self::Null => out.push(Self::NULL),
+            Self::Boolean(false) => out.push(Self::FALSE),
+            Self::Boolean(true) => out.push(Self::TRUE),
+            Self::Number(bits) => {
+                out.push(Self::NUMBER);
+                out.extend_from_slice(&bits.to_le_bytes());
+            }
+            Self::String { bytes } => {
+                out.push(Self::STRING);
+                out.extend_from_slice(&bytes.to_le_bytes());
+            }
+        }
+    }
+}
+
+impl Failure {
+    fn code(self) -> u8 {
+        match self {
+            Self::Unsupported => 1,
+            Self::Resource => 2,
+            Self::Limit => 3,
+            Self::Internal => 4,
+            Self::Exception => 5,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self, Error> {
+        [Self::Unsupported, Self::Resource, Self::Limit, Self::Internal, Self::Exception]
+            .into_iter().find(|reason| reason.code() == code).ok_or(Error::UnknownFailure(code))
+    }
+}
 
 fn header(direction: Direction, tag: u8, id: NonZeroU64, payload: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + payload);
@@ -83,6 +142,11 @@ impl ToPage {
             }
             Self::Render { id, width, height } => dimensions(Direction::To, RENDER, *id, *width, *height),
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
+            Self::Evaluate { id, bytes } => {
+                let mut out = header(Direction::To, EVALUATE, *id, 4);
+                out.extend_from_slice(&bytes.to_le_bytes());
+                out
+            }
         })
     }
 
@@ -104,6 +168,7 @@ impl ToPage {
             }
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
             STOP => Self::Stop { id },
+            EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             _ => return Err(Error::UnknownTag(tag)),
         };
         reader.finish()?;
@@ -128,15 +193,15 @@ impl FromPage {
             Self::Frame { id, width, height } => dimensions(Direction::From, FRAME, id, width, height),
             Self::Failed { id, reason } => {
                 let mut out = header(Direction::From, FAILED, id, 1);
-                out.push(match reason {
-                    Failure::Unsupported => 1,
-                    Failure::Resource => 2,
-                    Failure::Limit => 3,
-                    Failure::Internal => 4,
-                });
+                out.push(reason.code());
                 out
             }
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
+            Self::Evaluated { id, value } => {
+                let mut out = header(Direction::From, EVALUATED, id, 9);
+                value.write(&mut out);
+                out
+            }
         })
     }
 
@@ -152,16 +217,11 @@ impl FromPage {
             LOADED => Self::Loaded { id, bytes: reader.number()? },
             FRAME => Self::Frame { id, width: reader.number()?, height: reader.number()? },
             FAILED => {
-                let reason = match reader.byte()? {
-                    1 => Failure::Unsupported,
-                    2 => Failure::Resource,
-                    3 => Failure::Limit,
-                    4 => Failure::Internal,
-                    code => return Err(Error::UnknownFailure(code)),
-                };
+                let reason = Failure::from_code(reader.byte()?)?;
                 Self::Failed { id, reason }
             }
             STOPPED => Self::Stopped { id },
+            EVALUATED => Self::Evaluated { id, value: Primitive::read(&mut reader)? },
             _ => return Err(Error::UnknownTag(tag)),
         };
         reader.finish()?;

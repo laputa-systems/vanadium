@@ -19,7 +19,10 @@
 //! # Ok::<(), web_protocol::Error>(())
 //! ```
 
+mod utf16;
 mod wire;
+
+pub use utf16::Utf16;
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -30,6 +33,10 @@ pub const MAX_PATH: usize = 4096;
 pub const MAX_HTML: usize = 1 << 20;
 /// Maximum serialized DOM attachment size in bytes.
 pub const MAX_DOM: usize = 8 << 20;
+/// Maximum classic script source attachment size in bytes.
+pub const MAX_SCRIPT: usize = 1 << 20;
+/// Maximum string result attachment size in bytes.
+pub const MAX_STRING: usize = 8 << 20;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
 /// Largest packet, including its header and excluding sealed attachments.
@@ -48,6 +55,8 @@ pub enum Error {
     InvalidUtf8,
     InvalidPath,
     AttachmentTooLarge,
+    OddUtf16Length,
+    UnknownPrimitive(u8),
     InvalidDimensions,
     UnknownFailure(u8),
     UnexpectedReply,
@@ -66,6 +75,8 @@ impl fmt::Display for Error {
             Self::InvalidUtf8 => "invalid UTF-8 in document path",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
+            Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
+            Self::UnknownPrimitive(tag) => return write!(f, "unknown primitive tag {tag}"),
             Self::InvalidDimensions => "empty or oversized frame",
             Self::UnknownFailure(code) => return write!(f, "unknown page failure code {code}"),
             Self::UnexpectedReply => "page reply does not match its request",
@@ -75,13 +86,39 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// A valid terminal answer reporting an unsuccessful commit or render.
+/// A valid terminal answer reporting an unsuccessful operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Failure {
     Unsupported,
     Resource,
     Limit,
     Internal,
+    /// A script threw during evaluation.
+    Exception,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unsupported => "unsupported page feature",
+            Self::Resource => "page resource unavailable",
+            Self::Limit => "page resource limit exceeded",
+            Self::Internal => "internal page error",
+            Self::Exception => "uncaught script exception",
+        })
+    }
+}
+
+/// A classic script result. Strings travel separately, even when empty.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Primitive {
+    Undefined,
+    Null,
+    Boolean(bool),
+    /// Raw IEEE 754 binary64 bits, preserving negative zero and NaN payloads.
+    Number(u64),
+    /// Byte count of one sealed UTF-16LE attachment.
+    String { bytes: u32 },
 }
 
 /// Browser requests. Each identifier names one outstanding operation.
@@ -96,6 +133,8 @@ pub enum ToPage {
     Render { id: NonZeroU64, width: u32, height: u32 },
     /// Stop the page and acknowledge with [FromPage::Stopped].
     Stop { id: NonZeroU64 },
+    /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
+    Evaluate { id: NonZeroU64, bytes: u32 },
 }
 
 /// Terminal replies. Failure and stop carry no attachments.
@@ -109,6 +148,8 @@ pub enum FromPage {
     Failed { id: NonZeroU64, reason: Failure },
     /// The page has stopped.
     Stopped { id: NonZeroU64 },
+    /// The script completed with a primitive value.
+    Evaluated { id: NonZeroU64, value: Primitive },
 }
 
 fn attachment(bytes: u32, max: usize) -> Result<Option<usize>, Error> {
@@ -136,14 +177,15 @@ impl ToPage {
     /// Return the request identifier.
     pub fn id(&self) -> NonZeroU64 {
         match self {
-            Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id } => *id,
+            Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id }
+            | Self::Evaluate { id, .. } => *id,
         }
     }
 
     /// Validate the request and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid paths, oversized HTML and invalid frame dimensions.
+    /// Rejects invalid paths, attachment lengths and frame dimensions.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Commit { path, bytes, .. } => {
@@ -155,6 +197,7 @@ impl ToPage {
                 Ok(None)
             }
             Self::Stop { .. } => Ok(None),
+            Self::Evaluate { bytes, .. } => Utf16::Script.attachment(*bytes),
         }
     }
 }
@@ -163,19 +206,21 @@ impl FromPage {
     /// Return the identifier of the request this answers.
     pub fn id(&self) -> NonZeroU64 {
         match self {
-            Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. } | Self::Stopped { id } => *id,
+            Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
+            | Self::Stopped { id } | Self::Evaluated { id, .. } => *id,
         }
     }
 
     /// Validate the reply and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects oversized DOM attachments and invalid frame dimensions.
+    /// Rejects invalid attachment lengths and frame dimensions.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } => attachment(*bytes, MAX_DOM),
             Self::Frame { width, height, .. } => frame_bytes(*width, *height).map(Some),
-            Self::Failed { .. } | Self::Stopped { .. } => Ok(None),
+            Self::Evaluated { value: Primitive::String { bytes }, .. } => Utf16::String.attachment(*bytes),
+            Self::Failed { .. } | Self::Stopped { .. } | Self::Evaluated { .. } => Ok(None),
         }
     }
 
@@ -188,6 +233,8 @@ impl FromPage {
         self.attachment_len()?;
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
+            (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Failed { .. }) => Ok(()),
+            (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
             | (ToPage::Render { .. }, Self::Failed { .. })
             | (ToPage::Stop { .. }, Self::Stopped { .. }) => Ok(()),
