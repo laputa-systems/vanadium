@@ -290,7 +290,7 @@ impl<'a> Page<'a> {
     pub fn render(&mut self, viewport: Viewport) -> Result<Buf<u8>, Error> {
         if viewport.scale != 1 {
             let pixels = self.loaded.render(viewport)?;
-            self.scroll = scroll::Scroll::default();
+            self.scroll.reset();
             return Ok(pixels);
         }
         let cx = self.cx;
@@ -329,7 +329,7 @@ impl<'a> Page<'a> {
         let cx = self.cx;
         if viewport.scale != 1 {
             let pixels = self.loaded.render_with_text(cx, viewport, font)?;
-            self.scroll = scroll::Scroll::default();
+            self.scroll.reset();
             return Ok(pixels);
         }
         self.frame(viewport, Some(font))?.paint(cx, Some(font))
