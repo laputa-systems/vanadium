@@ -6,6 +6,7 @@ impl Compiler<'_> {
     pub(super) fn reference(&mut self, target: Id, load: bool) -> JsResult<super::super::Instruction> {
         Ok(match &self.program.node(target).kind {
             Kind::Identifier(name) => {
+                self.code.arguments |= name == "arguments";
                 let slot = self.name(name)?;
                 if load { self.emit(Load(slot)); }
                 Set(slot)

@@ -285,6 +285,77 @@ mod tests {
     }
 
     #[test]
+    fn mapped_arguments_follow_only_supplied_last_parameters() -> JsResult<()> {
+        let cx = Context::new(8 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "function expose(x) { return [arguments, () => x, y => x = y] } \
+             var parts = expose(1, 2), args = parts[0]; parts[2](7); \
+             var v = Object.getOwnPropertyDescriptor(args, '0').value; args[0] = 9; \
+             parts[1]() === 9 && v === 7 && args[1] === 2",
+            "function dup(x, x) { x = 4; arguments[0] = 3; return x === 4 && arguments[1] === 4 } dup(1, 2)",
+            "function absent(x, x) { x = 4; return arguments[0] === 1 && !(1 in arguments) } absent(1)",
+            "function child(x) { var o = Object.create(arguments); o[0] = 2; x = 3; \
+             return o[0] === 2 && arguments[0] === 3 } child(1)",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_successful_redefinitions_sever_argument_aliases() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        for source in [
+            "function f(a) { delete arguments[0]; arguments[0] = 2; return a === 1 } f(1)",
+            "function f(a) { a = 4; Object.defineProperty(arguments, '0', { writable: false }); \
+             a = 5; return arguments[0] === 4 } f(1)",
+            "function f(a) { Object.defineProperty(arguments, '0', { value: 2, writable: false }); \
+             var seen = a; a = 3; return seen === 2 && arguments[0] === 2 } f(1)",
+            "function f(a) { Object.defineProperty(arguments, '0', { get() { return 8 } }); \
+             a = 3; return arguments[0] === 8 } f(1)",
+            "function f(a) { Object.defineProperty(arguments, '0', { configurable: false }); \
+             if (delete arguments[0]) return false; \
+             try { Object.defineProperty(arguments, '0', { value: 99, configurable: true, writable: false }); } \
+             catch (e) { if (!(e instanceof TypeError) || a !== 1) return false; \
+             a = 2; return arguments[0] === 2 } } f(1)",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn arguments_brand_descriptors_and_binding_visibility() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        for source in [
+            "function f(x) { var a = arguments; var d = Object.getOwnPropertyDescriptor(a, 'callee'); \
+             return d.value === f && !d.enumerable && d.configurable && d.writable && \
+             a[Symbol.iterator] === Array.prototype.values && Object.prototype.toString.call(a) === '[object Arguments]' } f(1)",
+            "function f(x) { 'use strict'; x = 9; var d = Object.getOwnPropertyDescriptor(arguments, 'callee'); \
+             return d.get === d.set && !d.configurable && !d.enumerable && arguments[0] === 1 } f(1)",
+            "function f(x = 2, ...tail) { x = 3; try { arguments.callee } catch (e) { \
+             return e instanceof TypeError && arguments[0] === 1 && arguments.length === 2 } } f(1, 2)",
+            "function f(x = () => arguments) { var arguments; var original = arguments; arguments = 3; \
+             return x() === original && original.length === 0 } f()",
+            "function f(x = arguments) { let arguments; return x.length === 0 && arguments === undefined } f()",
+            "function f(x, ...rest) { x = 42; return arguments[0] === 1 && rest[0] === arguments[1] } f(1, 2)",
+            "function f(a) { var d = Object.getOwnPropertyDescriptor(arguments, 'length'); \
+             var it = Object.getOwnPropertyDescriptor(arguments, Symbol.iterator); \
+             return d.value === 1 && d.writable && !d.enumerable && d.configurable && \
+             it.writable && !it.enumerable && it.configurable } f(1)",
+            "function f() { let arguments = 3; return arguments === 3 } f()",
+            "function f() { return !(delete arguments) } f()",
+            "function f() { arguments = 42 } f(); typeof arguments === 'undefined'",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn parameter_slots_preserve_shadowing_and_captures() -> JsResult<()> {
         let cx = Context::new(4 << 20, true)?;
         initialize(&cx)?;

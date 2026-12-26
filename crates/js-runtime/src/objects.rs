@@ -1,6 +1,7 @@
 //! Partial port of V8 src/objects/js-objects.cc: ordinary descriptors, prototype traversal and primitive conversion.
 //! Partial port of V8 src/objects/objects.cc: primitive conversions, addition, equality and array definitions.
 
+mod arguments;
 mod storage;
 mod feedback;
 use crate::{Attributes, Array, Context, Gc, Intrinsic, JsResult, JsString, Key, Lease, List, Object, PrimitiveWrapper, Shape, Shared, Value};
@@ -222,7 +223,7 @@ impl Context {
         Ok(())
     }
 
-    pub fn define_property(&self, value: Value, key: Key, mut desc: Descriptor) -> JsResult<bool> {
+    pub fn define_property(&self, value: Value, key: Key, desc: Descriptor) -> JsResult<bool> {
         self.materialize(value)?;
         desc.validate(self)?;
         let object = self.require_object(value)?;
@@ -230,6 +231,10 @@ impl Context {
             self.check_stack()?;
             return method(self, value, key, desc);
         }
+        self.ordinary_define(value, &object, key, desc)
+    }
+
+    fn ordinary_define(&self, value: Value, object: &Object, key: Key, mut desc: Descriptor) -> JsResult<bool> {
         if let Some(wrapper) = value.downcast::<PrimitiveWrapper>().and_then(Gc::borrow)
             && let Some(current) = self.string_property(wrapper.value.get(), key)? {
             return Ok(desc.apply(self, Some(current), false).is_some());
@@ -244,7 +249,7 @@ impl Context {
                 desc.value = Some(Value::number(new as f64));
                 shrink = Some(new);
             } else if let Some(index) = key.as_index() {
-                let mut old = self.read(&object, length)?.ok_or_else(|| self.type_error("Invalid array receiver"))?;
+                let mut old = self.read(object, length)?.ok_or_else(|| self.type_error("Invalid array receiver"))?;
                 if old.value.and_then(Value::as_number).is_some_and(|n| index as f64 >= n) {
                     if old.writable != Some(true) { return Ok(false); }
                     old.value = Some(Value::number(index as f64 + 1.));
@@ -252,24 +257,28 @@ impl Context {
                 }
             }
         }
-        let current = self.read(&object, key)?;
+        let current = self.read(object, key)?;
         let Some(mut next) = desc.apply(self, current, object.extensible.get()) else { return Ok(false); };
         let mut success = true;
-        if let Some(length) = shrink && let Some(blocked) = self.shrink(&object, length)? {
+        if let Some(length) = shrink && let Some(blocked) = self.shrink(object, length)? {
             next.value = Some(Value::number(blocked as f64 + 1.));
             success = false;
         }
-        self.write(&object, key, next)?;
-        if let Some((length, desc)) = grow { self.write(&object, length, desc)?; }
+        self.write(object, key, next)?;
+        if let Some((length, desc)) = grow { self.write(object, length, desc)?; }
         Ok(success)
     }
 
     pub fn delete(&self, value: Value, key: Key) -> JsResult<bool> {
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().delete { self.check_stack()?; return method(self, value, key); }
+        self.ordinary_delete(value, &object, key)
+    }
+
+    fn ordinary_delete(&self, value: Value, object: &Object, key: Key) -> JsResult<bool> {
         let Some(desc) = self.own_property(value, key)? else { return Ok(true); };
         if desc.configurable != Some(true) { return Ok(false); }
-        self.remove(&object, key)?;
+        self.remove(object, key)?;
         Ok(true)
     }
 

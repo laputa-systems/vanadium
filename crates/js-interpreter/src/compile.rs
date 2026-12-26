@@ -59,7 +59,15 @@ pub(super) fn generate(cx: &Context, program: &Program, source: Value, function:
     compiler.body(body)?;
     if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
     compiler.emit(End);
-    if let Some((_, f)) = function { compiler.allocate_parameters(f)?; }
+    if let Some((_, f)) = function {
+        if !compiler.code.parameter_defaults && matches!(
+            program.scopes.get(scope).and_then(|scope| scope.bindings.get("arguments")),
+            Some(Binding::Let | Binding::Const | Binding::Function)
+        ) {
+            compiler.code.arguments = false;
+        }
+        compiler.allocate_parameters(f)?;
+    }
     Ok(cx.heap().try_alloc(Bytecode::new(Shared::new(compiler.code), compiler.constants, compiler.names, parameters, source))?)
 }
 

@@ -282,6 +282,12 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 frame.environment.set(cx.heap().try_alloc(Environment::new(old.parent.get(), bindings, old.receiver.get(), old.variables.get(), false))?);
             }
             SaveEnvironment(i) => { registers.set(base + i, env.into()); }
+            EnterBody => {
+                let params = env.borrow().expect("the frame keeps its parameter environment live");
+                let bindings = params.variables.get();
+                let body = Environment::new(Some(env), bindings, params.receiver.get(), bindings, false);
+                frame.environment.set(cx.heap().try_alloc(body)?);
+            }
             Catch(_) | EnterScope => {
                 let bindings = cx.object_with_prototype(Value::null())?;
                 if let Catch(Some(i)) = instruction { cx.define(bindings, name(i), acc)?; }
@@ -316,7 +322,12 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 } else {
                     let target = env.borrow().expect("the frame traces its environment").bindings.get();
                     if cx.own_property(target, key)?.is_none() {
-                        let value = if matches!(instruction, Variable(_)) { Value::undefined() } else { acc };
+                        let value = if matches!(instruction, Declare(_)) { acc }
+                        else if code.parameter_defaults {
+                            let params = env.borrow().and_then(|body| body.parent.get()).and_then(Gc::borrow)
+                                .expect("body declarations immediately follow parameter initialization");
+                            cx.get(params.bindings.get(), key)?
+                        } else { Value::undefined() };
                         cx.define(target, key, value)?;
                     } else if matches!(instruction, Declare(_)) { cx.set(target, key, acc)?; }
                 }

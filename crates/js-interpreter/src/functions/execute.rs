@@ -108,25 +108,13 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
         cx.define(bindings, key, if code.parameter_defaults { Value::hole() } else { argument(i) })?;
     }
     if code.arguments && !code.arrow && !cx.has(bindings, cx.key("arguments")?)? {
-        let arguments = cx.object()?;
-        cx.define_property(arguments, cx.key("length")?, Descriptor::data(Value::number(args.len() as f64), Attributes::METHOD))?;
-        for i in 0..args.len() {
-            cx.poll()?;
-            cx.define(arguments, Key::index(i as u32).ok_or(Limit)?, args.get(i).ok_or(Limit)?)?;
-        }
-        let callee_descriptor = if !code.strict && !code.rest && !code.parameter_defaults {
-            Descriptor::data(callee, Attributes::METHOD)
-        } else {
-            let throw = cx.intrinsic(Intrinsic::ThrowTypeError);
-            Descriptor { get: Some(throw), set: Some(throw), enumerable: Some(false), configurable: Some(false),
-                ..Descriptor::default() }
-        };
-        cx.define_property(arguments, cx.key("callee")?, callee_descriptor)?;
-        cx.define_property(arguments, cx.well_known(js_runtime::Symbol::Iterator)?,
-            Descriptor::data(cx.intrinsic(Intrinsic::ArrayPrototypeValues), Attributes::METHOD))?;
+        let arguments = if !code.strict && !code.rest && !code.parameter_defaults {
+            cx.mapped_arguments(args, callee, params, bindings)?
+        } else { cx.unmapped_arguments(args)? };
         cx.define(bindings, cx.key("arguments")?, arguments)?;
     }
-    let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver, bindings, false))?;
+    let variables = if code.parameter_defaults { cx.object_with_prototype(Value::null())? } else { bindings };
+    let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver, variables, false))?;
     let stack = cx.heap().registers();
     let frame = cx.heap().try_alloc(Frame::new(captures.code.get(), environment, parent, stack.top(), 0, callee, constructing))?;
     let base = stack.push_frame(code.registers.max(1))

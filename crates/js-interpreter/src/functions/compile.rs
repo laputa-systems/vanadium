@@ -15,7 +15,7 @@ impl Compiler<'_> {
         for op in instructions {
             cx.poll()?;
             if matches!(op.get(),
-                Closure(_) | This | EvalCall(..) | EnterScope | Catch(_) | Variable(_) | Declare(_)
+                Closure(_) | This | EvalCall(..) | EnterScope | EnterBody | Catch(_) | Variable(_) | Declare(_)
                 | Initialize(..) | Lexical(_) | DeleteBinding(_) | CopyBlockFunction(_) | NextIteration
                 | EvalOp(_) | ClassOp(_) | PatternOp(_) | GeneratorOp(_) | AsyncOp(_) | FunctionOp(_)
                 | LoopOp(_) | ModuleOp(_) | DisposalOp(_)) {
@@ -64,6 +64,8 @@ impl Compiler<'_> {
             }
             self.emit(Initialize(slot, true));
         }
+        // Initializer closures keep the parameter environment across body declarations.
+        self.emit(EnterBody);
         self.next = start;
         Ok(())
     }
