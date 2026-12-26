@@ -1,9 +1,9 @@
-use js_engine::{Buf, Context, EvaluationError, Stop};
+use js_engine::{Buf, Context, EvaluationError, Object, Stop, Value};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use web_page::{Answer, Error, FormResponse, Host, Page, Resource, StorageError, StorageHooks, TextResponse, Viewport};
 use web_page::text::{self, Font, Glyph, Metrics};
-use web_protocol::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, MouseAction, MouseInput};
+use web_protocol::{InspectorValue, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, MouseAction, MouseInput, ValueFailure};
 
 struct Browser(Option<StorageHooks>);
 
@@ -236,6 +236,83 @@ fn host_and_transport_failures_abort_evaluation_jobs_and_result_getters() {
     assert_eq!(cause.downcast_ref::<StorageError>(), Some(&StorageError::Internal));
     cx.termination_flag().request();
     assert_eq!(Page::load(&cx, "/", html, &mut host).unwrap_err(), Error::Interrupted);
+}
+
+fn result(page: &Page<'_>, script: &str) -> Value {
+    page.evaluate(units(script.encode_utf16()).as_slice()).unwrap_or_else(|error| panic!("{script}: {error}"))
+}
+
+#[test]
+fn inspection_does_not_enter_getters_after_a_storage_stop() {
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"", &mut Browser(Some(StorageHooks {
+        get: |_| Err(StorageError::Internal),
+        key: |_| { CALLS.fetch_add(1, Ordering::Relaxed); Err(StorageError::Limit) },
+        ..EMPTY
+    }))).unwrap();
+    let value = result(&page, "({get x(){return localStorage.key(0)}})");
+    let _pin = value.downcast::<Object>().unwrap().borrow().unwrap();
+    stopped(&page, "localStorage.getItem('x')", StorageError::Internal);
+    assert_eq!(page.inspect_value(value), Err(ValueFailure::Internal));
+    assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+    assert_eq!(page.storage_error(), Some(StorageError::Internal));
+    cx.termination_flag().request();
+    assert_eq!(page.inspect_value(value), Err(ValueFailure::Internal));
+    assert_eq!(cx.take_stop(), Some(Stop::Terminated));
+    assert_eq!(page.storage_error(), Some(StorageError::Internal));
+}
+
+fn check_inspection_stop(script: &str) {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"", &mut Browser(Some(StorageHooks {
+        get: |_| Err(StorageError::Internal),
+        key: |_| Err(StorageError::Limit),
+        ..EMPTY
+    }))).unwrap();
+    let value = result(&page, script);
+    assert_eq!(page.inspect_value(value), Err(ValueFailure::Internal));
+    assert_eq!(page.storage_error(), Some(StorageError::Internal));
+    assert_eq!(page.cookie_error(), None);
+    assert_eq!(cx.take_stop(), None);
+}
+
+#[test]
+fn inspection_storage_failure_in_a_getter_prevents_later_getters_and_jobs() {
+    check_inspection_stop("({get x(){
+        queueMicrotask(() => localStorage.key(0));
+        try {return localStorage.getItem('x')} catch(e){return 2}
+    },get y(){return localStorage.key(0)}})");
+}
+
+#[test]
+fn inspection_storage_failure_in_a_job_stops_the_checkpoint() {
+    check_inspection_stop("({get x(){
+        queueMicrotask(() => localStorage.getItem('x'));
+        queueMicrotask(() => localStorage.key(0));
+        return 1
+    }})");
+}
+
+#[test]
+fn inspection_allows_catchable_storage_exceptions_and_success_under_collection() {
+    let cx = Context::new(32 << 20, true).unwrap();
+    let page = Page::load(&cx, "/", b"", &mut Browser(Some(StorageHooks {
+        get: |key| if key.is_empty() { Err(StorageError::Denied) } else { Ok(Some(units([0xd800]))) },
+        set: |_, _| Err(StorageError::Quota),
+        ..EMPTY
+    }))).unwrap();
+    let value = result(&page, "({
+        get a(){try {localStorage.getItem('')} catch(e){return e.name === 'SecurityError'}},
+        get b(){try {localStorage.setItem('x','y')} catch(e){return e.name === 'QuotaExceededError'}},
+        get c(){return localStorage.getItem('x')}
+    })");
+    use InspectorValue::{Boolean, String};
+    assert_eq!(page.inspect_value(value), Ok(InspectorValue::Object([
+        ([97].into(), Boolean(true)), ([98].into(), Boolean(true)), ([99].into(), String([0xd800].into())),
+    ].into())));
+    assert_eq!(page.storage_error(), None);
+    assert_eq!(cx.take_stop(), None);
 }
 
 struct Face;
