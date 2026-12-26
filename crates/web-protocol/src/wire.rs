@@ -5,9 +5,12 @@
 //! Title and Serialize requests have no payload. Their replies and Evaluate
 //! carry a u32 byte count. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings.
+//! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
+//! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
+//! the serial. FetchFailed carries one failure code after the serial.
 
-use crate::{Error, Failure, FromPage, MAX_PACKET, Primitive, ToPage};
-use std::num::NonZeroU64;
+use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, Primitive, ToPage};
+use std::num::{NonZeroU32, NonZeroU64};
 
 const MAGIC: [u8; 3] = *b"VP\x01";
 pub(super) const HEADER: usize = MAGIC.len() + 1 + 1 + 8;
@@ -22,6 +25,8 @@ const STOP: u8 = 3;
 const EVALUATE: u8 = 4;
 const GET_TITLE: u8 = 5;
 const SERIALIZE: u8 = 6;
+const FETCHED: u8 = 7;
+const FETCH_FAILED: u8 = 8;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -31,6 +36,39 @@ const EVALUATED: u8 = 5;
 const TITLE: u8 = 6;
 const THROWN: u8 = 7;
 const SERIALIZED: u8 = 8;
+const FETCH: u8 = 9;
+
+impl Destination {
+    const STYLE: u8 = 1;
+    const CLASSIC_SCRIPT: u8 = 2;
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Style => Self::STYLE,
+            Self::ClassicScript => Self::CLASSIC_SCRIPT,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self, Error> {
+        match code {
+            Self::STYLE => Ok(Self::Style),
+            Self::CLASSIC_SCRIPT => Ok(Self::ClassicScript),
+            _ => Err(Error::UnknownDestination(code)),
+        }
+    }
+}
+
+impl FetchFailure {
+    fn from_code(code: u8) -> Result<Self, Error> {
+        match Failure::from_code(code)? {
+            Failure::Unsupported => Ok(Self::Unsupported),
+            Failure::Resource => Ok(Self::Resource),
+            Failure::Limit => Ok(Self::Limit),
+            Failure::Internal => Ok(Self::Internal),
+            Failure::Exception => Err(Error::UnknownFailure(code)),
+        }
+    }
+}
 
 impl Primitive {
     const UNDEFINED: u8 = 1;
@@ -98,6 +136,13 @@ fn header(direction: Direction, tag: u8, id: NonZeroU64, payload: usize) -> Vec<
     out
 }
 
+fn append_text(out: &mut Vec<u8>, text: &str) -> Result<(), Error> {
+    let len = u16::try_from(text.len()).map_err(|_| Error::PacketTooLarge)?;
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+    Ok(())
+}
+
 fn byte_count(direction: Direction, tag: u8, id: NonZeroU64, bytes: u32) -> Vec<u8> {
     let mut out = header(direction, tag, id, 4);
     out.extend_from_slice(&bytes.to_le_bytes());
@@ -124,6 +169,17 @@ impl<'a> Reader<'a> {
 
     fn number(&mut self) -> Result<u32, Error> { self.read().map(u32::from_le_bytes) }
 
+    fn serial(&mut self) -> Result<NonZeroU32, Error> {
+        NonZeroU32::new(self.number()?).ok_or(Error::ZeroSerial)
+    }
+
+    fn text(&mut self) -> Result<String, Error> {
+        let len = usize::from(u16::from_le_bytes(self.read()?));
+        let (bytes, rest) = self.0.split_at_checked(len).ok_or(Error::Truncated)?;
+        self.0 = rest;
+        Ok(std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?.into())
+    }
+
     fn header(&mut self, direction: Direction) -> Result<(u8, NonZeroU64), Error> {
         if self.0.len() > MAX_PACKET { return Err(Error::PacketTooLarge); }
         if self.read()? != MAGIC { return Err(Error::InvalidHeader); }
@@ -139,7 +195,7 @@ impl<'a> Reader<'a> {
 }
 
 impl ToPage {
-    /// Encode one complete request without its attachment.
+    /// Encode one complete browser message without its attachment.
     ///
     /// # Errors
     /// Returns the validation errors of [Self::attachment_len].
@@ -147,11 +203,9 @@ impl ToPage {
         self.attachment_len()?;
         Ok(match self {
             Self::Commit { id, path, bytes } => {
-                let len = u16::try_from(path.len()).map_err(|_| Error::InvalidPath)?;
                 let mut out = header(Direction::To, COMMIT, *id, 6 + path.len());
                 out.extend_from_slice(&bytes.to_le_bytes());
-                out.extend_from_slice(&len.to_le_bytes());
-                out.extend_from_slice(path.as_bytes());
+                append_text(&mut out, path)?;
                 out
             }
             Self::Render { id, width, height } => dimensions(Direction::To, RENDER, *id, *width, *height),
@@ -159,10 +213,24 @@ impl ToPage {
             Self::Evaluate { id, bytes } => byte_count(Direction::To, EVALUATE, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
+            Self::Fetched { id, serial, path, bytes } => {
+                let mut out = header(Direction::To, FETCHED, *id, 10 + path.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.extend_from_slice(&bytes.to_le_bytes());
+                append_text(&mut out, path)?;
+                out
+            }
+            Self::FetchFailed { id, serial, reason } => {
+                let mut out = header(Direction::To, FETCH_FAILED, *id, 5);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.push(Failure::from(*reason).code());
+                out
+            }
         })
     }
 
-    /// Decode and validate exactly one browser request.
+    /// Decode and validate exactly one browser message. Check resource
+    /// responses with [Self::validate_fetch_reply] before accepting them.
     ///
     /// # Errors
     /// Rejects malformed packets, other directions, unknown tags and invalid fields.
@@ -170,19 +238,16 @@ impl ToPage {
         let mut reader = Reader(packet);
         let (tag, id) = reader.header(Direction::To)?;
         let request = match tag {
-            COMMIT => {
-                let bytes = reader.number()?;
-                let len = usize::from(u16::from_le_bytes(reader.read()?));
-                let (path, rest) = reader.0.split_at_checked(len).ok_or(Error::Truncated)?;
-                reader.0 = rest;
-                let path = std::str::from_utf8(path).map_err(|_| Error::InvalidUtf8)?;
-                Self::Commit { id, path: path.into(), bytes }
-            }
+            COMMIT => Self::Commit { id, bytes: reader.number()?, path: reader.text()? },
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
             STOP => Self::Stop { id },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },
+            FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
+            FETCH_FAILED => Self::FetchFailed {
+                id, serial: reader.serial()?, reason: FetchFailure::from_code(reader.byte()?)?,
+            },
             _ => return Err(Error::UnknownTag(tag)),
         };
         reader.finish()?;
@@ -192,7 +257,7 @@ impl ToPage {
 }
 
 impl FromPage {
-    /// Encode one complete reply without its attachment.
+    /// Encode one complete page message without its attachment.
     ///
     /// # Errors
     /// Returns the validation errors of [Self::attachment_len].
@@ -211,11 +276,18 @@ impl FromPage {
             Self::Title { id, bytes } => byte_count(Direction::From, TITLE, id, bytes),
             Self::Thrown { id, value } => value.reply(THROWN, id),
             Self::Serialized { id, bytes } => byte_count(Direction::From, SERIALIZED, id, bytes),
+            Self::Fetch { id, serial, destination, ref reference } => {
+                let mut out = header(Direction::From, FETCH, id, 7 + reference.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.push(destination.code());
+                append_text(&mut out, reference)?;
+                out
+            }
         })
     }
 
-    /// Decode and validate exactly one page reply. Call [Self::validate_reply]
-    /// before accepting it for an outstanding request.
+    /// Decode and validate exactly one page message. Call [Self::validate_fetch]
+    /// for parser requests and [Self::validate_reply] for terminal replies.
     ///
     /// # Errors
     /// Rejects malformed packets, other directions, unknown codes and invalid fields.
@@ -234,6 +306,10 @@ impl FromPage {
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
+            FETCH => Self::Fetch {
+                id, serial: reader.serial()?, destination: Destination::from_code(reader.byte()?)?,
+                reference: reader.text()?,
+            },
             _ => return Err(Error::UnknownTag(tag)),
         };
         reader.finish()?;

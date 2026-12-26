@@ -1,4 +1,4 @@
-//! Page lifecycle messages on a one-packet-per-message transport.
+//! Page lifecycle and parser resource messages on a one-packet-per-message transport.
 //!
 //! The transport must reject truncated packets and unexpected ancillary data.
 //! An attachment length of `Some(n)` requires exactly one sealed attachment
@@ -18,6 +18,37 @@
 //! assert_eq!(decoded.attachment_len()?, Some(1_920_000));
 //! # Ok::<(), web_protocol::Error>(())
 //! ```
+//!
+//! # Parser-blocking resources
+//!
+//! Only a pending [ToPage::Commit] can receive a [FromPage::Fetch]. The
+//! browser verifies the next serial before resolving the reference against
+//! its own document URL and applying policy and budgets. While a fetch is
+//! pending, the page waits for exactly one matching [ToPage::Fetched] or
+//! [ToPage::FetchFailed]. No other operation may interleave. The browser
+//! advances the serial without wrapping and resumes waiting on the original
+//! commit. Only a final [FromPage::Loaded] or [FromPage::Failed] consumes it.
+//!
+//! The validators check pairs of messages. The embedder owns the pending
+//! state and rejects messages after completion, even if their IDs match.
+//!
+//! ```
+//! use std::num::{NonZeroU32, NonZeroU64};
+//! use web_protocol::{Destination, FromPage, ToPage};
+//!
+//! let id = NonZeroU64::MIN;
+//! let commit = ToPage::Commit { id, path: "/index.html".into(), bytes: 32 };
+//! let serial = NonZeroU32::MIN;
+//! let fetch = FromPage::Fetch {
+//!     id, serial, destination: Destination::Style, reference: "site.css".into(),
+//! };
+//! fetch.validate_fetch(&commit, serial)?;
+//! let response = ToPage::Fetched { id, serial, path: "/site.css".into(), bytes: 40 };
+//! response.validate_fetch_reply(&fetch)?;
+//! assert_eq!(response.attachment_len()?, Some(40));
+//! FromPage::Loaded { id, bytes: 76 }.validate_reply(&commit)?;
+//! # Ok::<(), web_protocol::Error>(())
+//! ```
 
 mod utf16;
 mod wire;
@@ -25,10 +56,14 @@ mod wire;
 pub use utf16::Utf16;
 
 use std::fmt;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 
 /// Maximum UTF-8 length of a decoded, origin-relative document path.
 pub const MAX_PATH: usize = 4096;
+/// Maximum UTF-8 length of an unresolved parser resource reference.
+pub const MAX_REFERENCE: usize = 4096;
+/// Maximum size in bytes of one sealed parser resource.
+pub const MAX_RESOURCE: usize = 16 << 20;
 /// Maximum HTML attachment size in bytes.
 pub const MAX_HTML: usize = 1 << 20;
 /// Maximum serialized DOM attachment size in bytes.
@@ -40,7 +75,8 @@ pub const MAX_STRING: usize = 8 << 20;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
 /// Largest packet, including its header and excluding sealed attachments.
-pub const MAX_PACKET: usize = wire::HEADER + 4 + 2 + MAX_PATH;
+pub const MAX_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
+const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_PACKET);
 
 /// An invalid packet, locally constructed message or request/reply pairing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +88,9 @@ pub enum Error {
     WrongDirection,
     UnknownTag(u8),
     ZeroId,
+    ZeroSerial,
+    UnknownDestination(u8),
+    InvalidReference,
     InvalidUtf8,
     InvalidPath,
     AttachmentTooLarge,
@@ -72,7 +111,10 @@ impl fmt::Display for Error {
             Self::WrongDirection => "incorrect page message direction",
             Self::UnknownTag(tag) => return write!(f, "unknown page message tag {tag}"),
             Self::ZeroId => "zero request identifier",
-            Self::InvalidUtf8 => "invalid UTF-8 in document path",
+            Self::ZeroSerial => "zero resource serial",
+            Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
+            Self::InvalidReference => "invalid resource reference",
+            Self::InvalidUtf8 => "invalid UTF-8 in path or resource reference",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
@@ -122,7 +164,38 @@ pub enum Primitive {
     String { bytes: u32 },
 }
 
-/// Browser requests. Each identifier names one outstanding operation.
+/// Parser resource consumers. The browser determines policy for each destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Destination {
+    Style,
+    ClassicScript,
+}
+
+/// A failed resource load cannot report a script exception.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FetchFailure {
+    Unsupported,
+    Resource,
+    Limit,
+    Internal,
+}
+
+impl From<FetchFailure> for Failure {
+    fn from(reason: FetchFailure) -> Self {
+        match reason {
+            FetchFailure::Unsupported => Self::Unsupported,
+            FetchFailure::Resource => Self::Resource,
+            FetchFailure::Limit => Self::Limit,
+            FetchFailure::Internal => Self::Internal,
+        }
+    }
+}
+
+impl fmt::Display for FetchFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Failure::from(*self).fmt(f) }
+}
+
+/// Browser requests and replies to a nested resource fetch.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToPage {
     /// One sealed HTML attachment. The UTF-8 path begins with a single slash.
@@ -140,10 +213,14 @@ pub enum ToPage {
     Title { id: NonZeroU64 },
     /// Serialize the current document after any script mutations.
     Serialize { id: NonZeroU64 },
+    /// Reply with a decoded origin-relative path and one sealed body.
+    Fetched { id: NonZeroU64, serial: NonZeroU32, path: String, bytes: u32 },
+    /// Reply without an attachment. The commit remains pending.
+    FetchFailed { id: NonZeroU64, serial: NonZeroU32, reason: FetchFailure },
 }
 
-/// Terminal replies. Failure and stop carry no attachments.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Terminal replies and parser-blocking requests issued during a commit.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FromPage {
     /// One sealed UTF-8 HTML serialization of the document.
     Loaded { id: NonZeroU64, bytes: u32 },
@@ -161,6 +238,9 @@ pub enum FromPage {
     Thrown { id: NonZeroU64, value: Primitive },
     /// One sealed UTF-8 serialization of the live DOM, at most [MAX_DOM] bytes.
     Serialized { id: NonZeroU64, bytes: u32 },
+    /// A nonempty UTF-8 reference without control characters. The page
+    /// supplies neither an origin nor a base URL. The ID names the commit.
+    Fetch { id: NonZeroU64, serial: NonZeroU32, destination: Destination, reference: String },
 }
 
 fn attachment(bytes: u32, max: usize) -> Result<Option<usize>, Error> {
@@ -189,11 +269,12 @@ impl ToPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id }
-            | Self::Evaluate { id, .. } | Self::Title { id } | Self::Serialize { id } => *id,
+            | Self::Evaluate { id, .. } | Self::Title { id } | Self::Serialize { id }
+            | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
         }
     }
 
-    /// Validate the request and report its required attachment, if any.
+    /// Validate the browser message and report its required attachment, if any.
     ///
     /// # Errors
     /// Rejects invalid paths, attachment lengths and frame dimensions.
@@ -209,24 +290,45 @@ impl ToPage {
             }
             Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } => Ok(None),
             Self::Evaluate { bytes, .. } => Utf16::Script.attachment(*bytes),
+            Self::Fetched { path, bytes, .. } => {
+                validate_path(path)?;
+                attachment(*bytes, MAX_RESOURCE)
+            }
+            Self::FetchFailed { .. } => Ok(None),
+        }
+    }
+
+    /// Match a browser resource response to the parser's pending [FromPage::Fetch].
+    ///
+    /// # Errors
+    /// Rejects invalid messages, wrong operations and mismatched commit IDs or serials.
+    pub fn validate_fetch_reply(&self, fetch: &FromPage) -> Result<(), Error> {
+        self.attachment_len()?;
+        fetch.attachment_len()?;
+        let FromPage::Fetch { id, serial, .. } = fetch else { return Err(Error::UnexpectedReply) };
+        match self {
+            Self::Fetched { id: owner, serial: number, .. }
+            | Self::FetchFailed { id: owner, serial: number, .. }
+                if owner == id && number == serial => Ok(()),
+            _ => Err(Error::UnexpectedReply),
         }
     }
 }
 
 impl FromPage {
-    /// Return the identifier of the request this answers.
+    /// Return the original browser request ID, including for a nested fetch.
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Title { id, .. }
-            | Self::Thrown { id, .. } | Self::Serialized { id, .. } => *id,
+            | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Fetch { id, .. } => *id,
         }
     }
 
-    /// Validate the reply and report its required attachment, if any.
+    /// Validate the page message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid attachment lengths and frame dimensions.
+    /// Rejects invalid attachment lengths, frame dimensions and references.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
@@ -237,10 +339,31 @@ impl FromPage {
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
             Self::Failed { .. } | Self::Stopped { .. } => Ok(None),
+            Self::Fetch { reference, .. } => {
+                if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
+                    return Err(Error::InvalidReference);
+                }
+                Ok(None)
+            }
         }
     }
 
-    /// Check this reply against the browser's retained request.
+    /// Check a nested request before resolving its reference.
+    ///
+    /// # Errors
+    /// Rejects invalid messages, non-commits, wrong IDs and unexpected serials.
+    pub fn validate_fetch(&self, commit: &ToPage, expected_serial: NonZeroU32) -> Result<(), Error> {
+        commit.attachment_len()?;
+        self.attachment_len()?;
+        match (commit, self) {
+            (ToPage::Commit { id, .. }, Self::Fetch { id: owner, serial, .. })
+                if owner == id && *serial == expected_serial => Ok(()),
+            _ => Err(Error::UnexpectedReply),
+        }
+    }
+
+    /// Check a terminal reply against the browser's retained request.
+    /// Nested resource exchanges never qualify as terminal replies.
     ///
     /// # Errors
     /// Rejects invalid messages and mismatched identifiers, operations or dimensions.
