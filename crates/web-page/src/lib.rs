@@ -26,6 +26,8 @@ pub use live::Page;
 #[doc(inline)]
 pub use web_protocol::Destination;
 #[doc(inline)]
+pub use window::navigator::NavigatorIdentity;
+#[doc(inline)]
 pub use window::request::{NetworkError, TextRequest, TextResponse};
 
 /// Host interfaces for [`Page::layout_with_text`], [`Page::render_with_text`] and [`run_in_with_text`].
