@@ -11,9 +11,11 @@
 //! the serial. FetchFailed carries one failure code after the serial.
 //! Query carries a u32 scope and byte count. OuterHtml carries a u32 node.
 //! Boxes requests carry two u32 dimensions and replies a u32 byte count.
+//! Mouse carries two u32 dimensions, little-endian binary64 x and y, an
+//! action byte and a click count byte. MouseProcessed has no payload.
 //! Selected carries a u32 element index or zero for no match.
 
-use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, Primitive, ToPage};
+use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, MouseAction, MouseInput, Primitive, ToPage};
 use std::num::{NonZeroU32, NonZeroU64};
 
 const MAGIC: [u8; 3] = *b"VP\x01";
@@ -37,6 +39,7 @@ const GET_SNAPSHOT: u8 = 11;
 const QUERY: u8 = 12;
 const OUTER_HTML: u8 = 13;
 const GET_BOXES: u8 = 14;
+const MOUSE: u8 = 15;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -52,6 +55,30 @@ const EXECUTED: u8 = 11;
 const SNAPSHOT: u8 = 12;
 const SELECTED: u8 = 13;
 const BOXES: u8 = 14;
+const MOUSE_PROCESSED: u8 = 15;
+
+impl MouseAction {
+    const MOVE: u8 = 1;
+    const PRESS: u8 = 2;
+    const RELEASE: u8 = 3;
+
+    fn bytes(self) -> [u8; 2] {
+        match self {
+            Self::Move => [Self::MOVE, 0],
+            Self::Press { click_count } => [Self::PRESS, click_count],
+            Self::Release { click_count } => [Self::RELEASE, click_count],
+        }
+    }
+
+    fn decode(bytes: [u8; 2]) -> Result<Self, Error> {
+        match bytes {
+            [Self::MOVE, 0] => Ok(Self::Move),
+            [Self::PRESS, click_count] => Ok(Self::Press { click_count }),
+            [Self::RELEASE, click_count] => Ok(Self::Release { click_count }),
+            _ => Err(Error::InvalidMouseInput),
+        }
+    }
+}
 
 impl Destination {
     const STYLE: u8 = 1;
@@ -230,6 +257,15 @@ impl ToPage {
             }
             Self::Render { id, width, height } => pair(Direction::To, RENDER, *id, *width, *height),
             Self::Boxes { id, width, height } => pair(Direction::To, GET_BOXES, *id, *width, *height),
+            Self::Mouse { id, width, height, input } => {
+                let mut out = header(Direction::To, MOUSE, *id, 8 + 16 + 2);
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
+                out.extend_from_slice(&input.x().to_le_bytes());
+                out.extend_from_slice(&input.y().to_le_bytes());
+                out.extend_from_slice(&input.action().bytes());
+                out
+            }
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
             Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
@@ -267,6 +303,16 @@ impl ToPage {
             COMMIT => Self::Commit { id, bytes: reader.number()?, path: reader.text()? },
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
             GET_BOXES => Self::Boxes { id, width: reader.number()?, height: reader.number()? },
+            MOUSE => Self::Mouse {
+                id,
+                width: reader.number()?,
+                height: reader.number()?,
+                input: MouseInput::new(
+                    f64::from_le_bytes(reader.read()?),
+                    f64::from_le_bytes(reader.read()?),
+                    MouseAction::decode(reader.read()?)?,
+                )?,
+            },
             STOP => Self::Stop { id },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             GET_SNAPSHOT => Self::Snapshot { id },
@@ -306,6 +352,7 @@ impl FromPage {
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
             Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
+            Self::MouseProcessed { id } => header(Direction::From, MOUSE_PROCESSED, id, 0),
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
             Self::Prepared { id } => header(Direction::From, PREPARED, id, 0),
@@ -341,6 +388,7 @@ impl FromPage {
             STOPPED => Self::Stopped { id },
             SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
             BOXES => Self::Boxes { id, bytes: reader.number()? },
+            MOUSE_PROCESSED => Self::MouseProcessed { id },
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },
             PREPARED => Self::Prepared { id },

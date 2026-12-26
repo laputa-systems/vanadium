@@ -77,6 +77,7 @@ fn version_one_page_packets() {
         (FromPage::Prepared { id }, &[10][..], None),
         (FromPage::Snapshot { id, bytes: 258 }, &[12, 2, 1, 0, 0][..], Some(258)),
         (FromPage::Boxes { id, bytes: 139 }, &[14, 139, 0, 0, 0][..], Some(139)),
+        (FromPage::MouseProcessed { id }, &[15][..], None),
         (FromPage::Selected { id, node: None }, &[13, 0, 0, 0, 0][..], None),
         (FromPage::Selected { id, node: NonZeroU32::new(258) }, &[13, 2, 1, 0, 0][..], None),
         (FromPage::Executed { id }, &[11][..], None),
@@ -115,11 +116,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=14).contains(&tag) {
+        if !(1..=15).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=14).contains(&tag) {
+        if !(1..=15).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -332,6 +333,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Preload { id, bytes: 0 }, ToPage::Execute { id, bytes: 0 },
         ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
         ToPage::Boxes { id, width: 1, height: 1 },
+        mouse_request(1, 1),
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -345,6 +347,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Executed { id }, 7),
         (FromPage::Snapshot { id, bytes: 100 }, 8),
         (FromPage::Boxes { id, bytes: 7 }, 11),
+        (FromPage::MouseProcessed { id }, 12),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -373,6 +376,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let id = NonZeroU64::MAX;
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
                   FromPage::Boxes { id, bytes: 7 },
+                  FromPage::MouseProcessed { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -570,6 +574,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Execute { id, bytes: 0 },
         ToPage::Snapshot { id }, ToPage::Query { id, scope: 0, bytes: 0 }, ToPage::OuterHtml { id, node: 0 },
         ToPage::Boxes { id, width: 1, height: 1 },
+        mouse_request(1, 1),
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -759,5 +764,90 @@ fn boxes_check_every_scalar_in_both_directions() {
             bytes[start..start + 8].copy_from_slice(&value.to_le_bytes());
             assert_eq!(decode_boxes(&bytes), Err(Error::InvalidBoxes));
         }
+    }
+}
+
+fn mouse_request(width: u32, height: u32) -> ToPage {
+    let input = MouseInput::new(0.0, 0.0, MouseAction::Move).unwrap();
+    ToPage::Mouse { id: ID, width, height, input }
+}
+
+#[test]
+fn mouse_packets_pin_the_action_coordinates_and_count() {
+    for (action, code) in [
+        (MouseAction::Move, [1, 0]),
+        (MouseAction::Press { click_count: 0 }, [2, 0]),
+        (MouseAction::Press { click_count: 1 }, [2, 1]),
+        (MouseAction::Release { click_count: 0 }, [3, 0]),
+        (MouseAction::Release { click_count: 255 }, [3, 255]),
+    ] {
+        let id = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
+        let input = MouseInput::new(1.25, -0.5, action).unwrap();
+        let request = ToPage::Mouse { id, width: 800, height: 600, input };
+        let mut packet = b"VP\x01\x01\x0f\x01\x02\x03\x04\x05\x06\x07\x08".to_vec();
+        packet.extend([32, 3, 0, 0, 88, 2, 0, 0]);
+        packet.extend([0, 0, 0, 0, 0, 0, 244, 63, 0, 0, 0, 0, 0, 0, 224, 191]);
+        packet.extend(code);
+        assert_eq!(request.id(), id);
+        assert_eq!(request.attachment_len(), Ok(None));
+        assert_eq!(request.encode().unwrap(), packet);
+        assert_eq!(ToPage::decode(&packet), Ok(request));
+        corruptions(&packet, ToPage::decode);
+    }
+}
+
+#[test]
+fn mouse_input_rejects_unknown_actions_and_clicks_on_move() {
+    let mut bytes = mouse_request(1, 1).encode().unwrap();
+    for code in 0..=u8::MAX {
+        if !(1..=3).contains(&code) {
+            bytes[37] = code;
+            assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidMouseInput));
+        }
+    }
+    bytes[37] = 1;
+    for count in 1..=u8::MAX {
+        bytes[38] = count;
+        assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidMouseInput));
+    }
+}
+
+#[test]
+fn mouse_coordinates_are_bounded_before_and_after_transport() {
+    let limit = MAX_BOX_COORDINATE;
+    for (x, y) in [(limit, -limit), (-limit, limit), (-0.0, 0.0)] {
+        let input = MouseInput::new(x, y, MouseAction::Move).unwrap();
+        let request = ToPage::Mouse { id: ID, width: 1, height: 1, input };
+        let bytes = request.encode().unwrap();
+        let ToPage::Mouse { input, .. } = ToPage::decode(&bytes).unwrap() else { panic!() };
+        assert_eq!(input.x().to_bits(), x.to_bits());
+        assert_eq!(input.y().to_bits(), y.to_bits());
+        assert_eq!(input.action(), MouseAction::Move);
+    }
+    let mut packet = mouse_request(1, 1).encode().unwrap();
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, limit + 0.25, -limit - 0.25] {
+        assert_eq!(MouseInput::new(value, 0.0, MouseAction::Move), Err(Error::InvalidMouseInput));
+        assert_eq!(MouseInput::new(0.0, value, MouseAction::Move), Err(Error::InvalidMouseInput));
+        for start in [21, 29] {
+            packet[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidMouseInput));
+            packet[start..start + 8].fill(0);
+        }
+    }
+}
+
+#[test]
+fn mouse_acknowledgement_requires_a_valid_viewport() {
+    let ack = FromPage::MouseProcessed { id: ID };
+    let max = MAX_PIXELS as u32;
+    assert_eq!(ack.validate_reply(&mouse_request(max, 1)), Ok(()));
+    let mut packet = mouse_request(1, 1).encode().unwrap();
+    for (width, height) in [(0, 1), (1, 0), (1, max + 1), (65536, 65536), (u32::MAX, u32::MAX)] {
+        let request = mouse_request(width, height);
+        assert_eq!(request.encode(), Err(Error::InvalidDimensions));
+        assert_eq!(ack.validate_reply(&request), Err(Error::InvalidDimensions));
+        packet[13..17].copy_from_slice(&width.to_le_bytes());
+        packet[17..21].copy_from_slice(&height.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
     }
 }
