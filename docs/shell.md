@@ -17,6 +17,15 @@ signal death (shell status 130 for Ctrl-C). Discard partial output. A
 second signal takes its default action immediately, including during a
 blocking read or write.
 
+Both test shells leave fatal signals to the runtime and kernel. They
+have no terminal modes or persistent transactions to undo. A crash
+must reach the harness as the original signal, without attempting
+to unwind a potentially damaged engine. The safe signal interface
+forbids registering handlers for SIGILL, SIGFPE and SIGSEGV. Rust's
+stack guard can reset the disposition of SIGSEGV and SIGBUS and
+return to retry a fault. Compare each signal with an unmodified
+Rust process when testing with a software-generated signal.
+
 | Argument | Meaning |
 |---|---|
 | `--script=PATH` | Run a classic script |
