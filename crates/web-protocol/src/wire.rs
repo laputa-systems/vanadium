@@ -10,6 +10,7 @@
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
 //! the serial. FetchFailed carries one failure code after the serial.
 //! Query carries a u32 scope and byte count. OuterHtml carries a u32 node.
+//! Boxes requests carry two u32 dimensions and replies a u32 byte count.
 //! Selected carries a u32 element index or zero for no match.
 
 use crate::{Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET, Primitive, ToPage};
@@ -35,6 +36,7 @@ const EXECUTE: u8 = 10;
 const GET_SNAPSHOT: u8 = 11;
 const QUERY: u8 = 12;
 const OUTER_HTML: u8 = 13;
+const GET_BOXES: u8 = 14;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -49,6 +51,7 @@ const PREPARED: u8 = 10;
 const EXECUTED: u8 = 11;
 const SNAPSHOT: u8 = 12;
 const SELECTED: u8 = 13;
+const BOXES: u8 = 14;
 
 impl Destination {
     const STYLE: u8 = 1;
@@ -226,6 +229,7 @@ impl ToPage {
                 out
             }
             Self::Render { id, width, height } => pair(Direction::To, RENDER, *id, *width, *height),
+            Self::Boxes { id, width, height } => pair(Direction::To, GET_BOXES, *id, *width, *height),
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
             Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
@@ -262,6 +266,7 @@ impl ToPage {
         let request = match tag {
             COMMIT => Self::Commit { id, bytes: reader.number()?, path: reader.text()? },
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
+            GET_BOXES => Self::Boxes { id, width: reader.number()?, height: reader.number()? },
             STOP => Self::Stop { id },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             GET_SNAPSHOT => Self::Snapshot { id },
@@ -300,6 +305,7 @@ impl FromPage {
             }
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
+            Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
             Self::Prepared { id } => header(Direction::From, PREPARED, id, 0),
@@ -334,6 +340,7 @@ impl FromPage {
             }
             STOPPED => Self::Stopped { id },
             SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
+            BOXES => Self::Boxes { id, bytes: reader.number()? },
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },
             PREPARED => Self::Prepared { id },

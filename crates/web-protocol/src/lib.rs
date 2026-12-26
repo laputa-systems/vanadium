@@ -64,10 +64,13 @@
 //! # Ok::<(), web_protocol::Error>(())
 //! ```
 
+mod boxes;
 mod snapshot;
 mod utf16;
 mod wire;
 
+#[doc(inline)]
+pub use boxes::{BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, Rect, decode_boxes, encode_boxes};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 pub use utf16::Utf16;
 
@@ -115,6 +118,7 @@ pub enum Error {
     InvalidPath,
     InvalidNode,
     InvalidSnapshot,
+    InvalidBoxes,
     AttachmentTooLarge,
     OddUtf16Length,
     UnknownPrimitive(u8),
@@ -137,8 +141,9 @@ impl fmt::Display for Error {
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
-            Self::InvalidNode => "node number exceeds the document limit",
+            Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
+            Self::InvalidBoxes => "invalid box geometry",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
@@ -234,6 +239,8 @@ pub enum ToPage {
     Commit { id: NonZeroU64, path: String, bytes: u32 },
     /// Request a viewport in CSS pixels at scale one.
     Render { id: NonZeroU64, width: u32, height: u32 },
+    /// Inspect layout at this CSS viewport, subject to the same area limit as rendering.
+    Boxes { id: NonZeroU64, width: u32, height: u32 },
     /// Stop the page and acknowledge with [FromPage::Stopped].
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
@@ -286,6 +293,8 @@ pub enum FromPage {
     Serialized { id: NonZeroU64, bytes: u32 },
     /// One sealed tree attachment encoded with [encode_snapshot].
     Snapshot { id: NonZeroU64, bytes: u32 },
+    /// Sealed attachment of box models in document order. Validate with [`decode_boxes`].
+    Boxes { id: NonZeroU64, bytes: u32 },
     /// A matching element number or no match. No attachment in either case.
     Selected { id: NonZeroU64, node: Option<NonZeroU32> },
     /// Acknowledge [ToPage::Preload] without an attachment or execution result.
@@ -325,7 +334,7 @@ impl ToPage {
     /// Return the request identifier.
     pub fn id(&self) -> NonZeroU64 {
         match self {
-            Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id }
+            Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -342,7 +351,7 @@ impl ToPage {
                 validate_path(path)?;
                 attachment(*bytes, MAX_HTML)
             }
-            Self::Render { width, height, .. } => {
+            Self::Render { width, height, .. } | Self::Boxes { width, height, .. } => {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
@@ -390,7 +399,8 @@ impl FromPage {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
-            | Self::Snapshot { id, .. } | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
+            | Self::Snapshot { id, .. } | Self::Boxes { id, .. }
+            | Self::Selected { id, .. } | Self::Fetch { id, .. } => *id,
         }
     }
 
@@ -401,6 +411,11 @@ impl FromPage {
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
+            Self::Boxes { bytes, .. } => {
+                let len = usize::try_from(*bytes).map_err(|_| Error::AttachmentTooLarge)?;
+                boxes::record_count(len)?;
+                Ok(Some(len))
+            }
             Self::Snapshot { bytes, .. } => {
                 if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
                 attachment(*bytes, MAX_DOM)
@@ -458,6 +473,7 @@ impl FromPage {
                 if node.is_none_or(|n| n.get() > *scope) => Ok(()),
             (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })
+            | (ToPage::Boxes { .. }, Self::Boxes { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
             | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })
