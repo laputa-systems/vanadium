@@ -17,7 +17,11 @@ use js_engine::{
 use web_css::SelectorQuery;
 use web_dom::{ATTRIBUTE_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
-cell! { struct Document: Object { index: Gc<Index>, element_prototype: Value, attribute_budget: usize } }
+mod exception;
+
+cell! { struct Document: Object {
+    index: Gc<Index>, element_prototype: Value, exception_prototype: Value, attribute_budget: usize
+} }
 cell! { struct Element: Object { document: Gc<Document>, number: usize } }
 
 const PROPERTY: Attributes = Attributes { enumerable: true, ..Attributes::TAG };
@@ -78,7 +82,8 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
         method("closest", 1, |cx, args| element_query(cx, args, Query::Closest)).attributes(Attributes::ORDINARY),
     ])?;
     let base = cx.object_base(document, None)?;
-    let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, ATTRIBUTE_BUDGET))?.into();
+    let exception = exception::install(cx)?;
+    let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, exception, ATTRIBUTE_BUDGET))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }
@@ -267,10 +272,27 @@ fn get_by_id(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 fn attribute_name(cx: &Context, name: Value) -> JsResult<Option<String>> {
     cx.with_str(name, |units| {
         if units.len() > MAX_ATTRIBUTE_NAME { return None; }
-        let mut name = String::from_utf16(units).ok()?;
-        name.make_ascii_lowercase();
-        Some(name)
+        normalized_name(units)
     })
+}
+
+fn normalized_name(units: &[u16]) -> Option<String> {
+    let mut name = String::from_utf16(units).ok()?;
+    name.make_ascii_lowercase();
+    Some(name)
+}
+
+fn checked_name(cx: &Context, units: &[u16]) -> JsResult<Option<String>> {
+    let mut rest = units;
+    while rest.len() > 4096 {
+        cx.poll()?;
+        let (chunk, tail) = rest.split_at(4096);
+        if !web_dom::valid_attribute_local_name(chunk.iter().copied()) { return Ok(None); }
+        rest = tail;
+    }
+    if !web_dom::valid_attribute_local_name(rest.iter().copied()) { return Ok(None); }
+    if units.len() > MAX_ATTRIBUTE_NAME { return Err(cx.range_error("Attribute name limit")); }
+    normalized_name(units).map(Some).ok_or_else(|| cx.unsupported("unpaired surrogate in HTML attribute name"))
 }
 
 fn reflected(cx: &Context, args: Args<'_>, name: &str) -> JsResult<Value> {
@@ -322,7 +344,11 @@ fn set_attribute(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     }
     let name = cx.to_string(args.get(0))?;
     let value = cx.to_string(args.get(1))?;
-    let Some(name) = attribute_name(cx, name)? else { return Err(cx.unsupported("HTML attribute name")); };
+    let Some(name) = cx.with_str(name, |units| checked_name(cx, units))?? else {
+        let document = element.document.get().borrow().expect("the element traces its document");
+        let error = exception::invalid_character(cx, document.exception_prototype.get())?;
+        return Err(cx.throw(error));
+    };
     update(cx, &element, &name, Some(value))
 }
 

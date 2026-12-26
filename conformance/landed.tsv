@@ -8,6 +8,7 @@ web-attributes
 web-borders
 web-colors
 web-depth
+web-dom-errors
 web-embedder
 web-evaluation
 web-execute

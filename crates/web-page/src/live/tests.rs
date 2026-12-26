@@ -221,11 +221,17 @@ fn rejected_updates_preserve_document_and_loaded_resources() {
     let page = Page::load(&cx, "/index.html", source, &mut host).unwrap();
     let html = page.serialize().unwrap();
     check(&page, "let link = document.getElementById('l'); link.tagName === 'LINK'");
+    for name in ["", "bad name", "x\\t", "\\n", "\\r", "\\f", "\\0", "x/y", "x=", ">", "\\ud800/"] {
+        check(&page, &format!("try {{ document.body.setAttribute('{name}', 'x'); false }} \
+            catch (e) {{ e instanceof DOMException && e.name === 'InvalidCharacterError' && e.code === 5 }}"));
+        assert_eq!(cx.take_stop(), None);
+        assert_eq!(page.serialize().unwrap(), html);
+    }
     for source in [
         "link.removeAttribute('HrEf')", "link.setAttribute('REL', 'icon')",
         "link.setAttribute('media', 'print')", "document.body.setAttribute('ONLOAD', '1')",
         "document.body.setAttribute('style', 'background: url(image)')",
-        "document.body.setAttribute('bad name', 'x')", "document.body.id = '\\ud800'",
+        "document.body.setAttribute('\\ud800', 'x')", "document.body.id = '\\ud800'",
     ] {
         assert!(run(&page, source).is_err(), "{source}");
         assert!(matches!(cx.take_stop(), Some(Stop::Unsupported(_))), "{source}");
