@@ -1,0 +1,12 @@
+[package]
+name = "web-raster-2d"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+
+[dependencies]
+tiny-skia = { git = "https://github.com/laputa-systems/tiny-skia", rev = "5d1e693400eac5b0812308a77df12fca915aad54", default-features = false, features = ["std", "simd"] }
+
+[lints]
+workspace = true
