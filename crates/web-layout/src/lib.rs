@@ -164,6 +164,19 @@ impl Block {
     }
 }
 
+// The cascade currently has block defaults only. Visibility alone cannot
+// turn inline content or a list item into a normal flow block.
+fn check_block(tag: &str) -> Result<()> {
+    match tag {
+        "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer"
+            | "main" | "aside" | "nav" | "address" | "search" | "figcaption" | "hgroup" => Ok(()),
+        "ol" | "ul" | "li" | "menu" | "dir" => Err(Unsupported("list layout")),
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "blockquote" | "figure"
+            | "pre" | "listing" | "dl" | "dt" | "dd" | "center" => Err(Unsupported("element default style")),
+        _ => Err(Unsupported("inline layout")),
+    }
+}
+
 /// Rebuild all boxes together. A visible text run requires a line formatter.
 ///
 /// # Errors
@@ -198,6 +211,7 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
                 Data::Element(element) => {
                     let style = style.ok_or(Limit)?;
                     if style.visible {
+                        check_block(&element.tag)?;
                         let mut block = Block::new(i, style, x, w, h)?;
                         if element.tag == "html" { root = i; }
                         if i == root || (element.tag == "body" && canvas.0[3] == 0) {
@@ -241,4 +255,15 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
         }
     }
     Ok(output)
+}
+
+#[test]
+fn visible_elements_need_their_own_formatting_even_when_empty() {
+    for tag in ["span", "a", "em", "data", "br", "wbr", "custom-box", "ul", "ol", "li", "menu",
+        "dt", "dd", "dl", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "figure", "blockquote"] {
+        assert!(matches!(check_block(tag), Err(Unsupported(_))), "{tag}");
+    }
+    for tag in ["html", "body", "p", "section", "div", "article", "main", "aside"] {
+        assert_eq!(check_block(tag), Ok(()));
+    }
 }
