@@ -343,7 +343,7 @@ pub fn status() -> Done {
         let total: usize = project.areas.iter().map(Area::required).sum();
         let protected: usize = project.areas.iter().filter(|a| project.units.landed.contains(&a.unit))
             .map(Area::required).sum();
-        println!("WPT required subtests in landed units: {protected}/{total}");
+        println!("WPT required cases in landed units: {protected}/{total}");
     }
     Ok(true)
 }

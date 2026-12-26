@@ -3,8 +3,26 @@
 set -eu
 case $1 in --root=*) root=${1#--root=} ;; *) exit 2 ;; esac
 case $2 in --document=*) page=${2#--document=} ;; *) exit 2 ;; esac
-[ "$3" = --dump=tests ] || exit 2
 [ "$#" -eq 3 ] || exit 2
+if [ "$3" = --dump=pixels ]; then
+	[ -f "$root/$page" ] || exit 1
+	case $page in
+	pixel.html)
+		text=$(cat "$root/$page")
+		color=${text#*background:\#}
+		color=${color%%\"*}
+		rgb=$((0x$color))
+		;;
+	css/a.html | css/ref.html) rgb=128 ;;
+	css/b.html) rgb=OTHER ;;
+	*) exit 2 ;;
+	esac
+	bytes=$(printf '\\0%03o\\0%03o\\0%03o' "$((rgb >> 16))" "$(((rgb >> 8) & 255))" "$((rgb & 255))")
+	printf '%b' "$bytes"
+	head -c 1919997 /dev/zero | tr '\000' '\377'
+	exit 0
+fi
+[ "$3" = --dump=tests ] || exit 2
 case $page in
 page.html)
 	awk -F '"' '

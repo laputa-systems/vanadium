@@ -200,7 +200,8 @@ impl Runner {
         if self.gc_stress {
             arguments.push("--gc-stress".into());
         }
-        let (end, stdout, stderr) = place.capture(&self.engine, self.timeout, arguments)?;
+        let (end, bytes, stderr) = place.capture(&self.engine, self.timeout, arguments)?;
+        let stdout = String::from_utf8_lossy(&bytes).into_owned();
         Ok(Report { outcome: judge(test, &end, &stdout, &stderr, &token), stdout, stderr })
     }
 }
@@ -254,7 +255,7 @@ impl Place {
 
     pub fn capture(
         &self, engine: &Path, timeout: Duration, arguments: Vec<std::ffi::OsString>,
-    ) -> Result<(End, String, String), String> {
+    ) -> Result<(End, Vec<u8>, String), String> {
         let describe = |error: std::io::Error| format!("{}: {error}", self.directory.display());
         let (out, err) = (self.directory.join("out"), self.directory.join("err"));
         // The processor limit stops an engine that outlives a killed harness.
@@ -265,17 +266,17 @@ impl Place {
         command.stdout(File::create(&out).map_err(describe)?).stderr(File::create(&err).map_err(describe)?);
         let mut end = wait(&mut command, timeout, [&out, &err])
             .map_err(|error| format!("{}: {error}", engine.display()))?;
-        let mut text = |path: &Path| -> Result<String, String> {
+        let mut bounded = |path: &Path| -> Result<Vec<u8>, String> {
             let mut bytes = Vec::new();
             File::open(path).map_err(describe)?.take(OUTPUT_LIMIT + 1).read_to_end(&mut bytes).map_err(describe)?;
             if bytes.len() as u64 > OUTPUT_LIMIT {
                 end = End::Flooded;
-                return Ok(String::new());
+                return Ok(Vec::new());
             }
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            Ok(bytes)
         };
-        let (stdout, stderr) = (text(&out)?, text(&err)?);
-        Ok((end, stdout, stderr))
+        let (stdout, stderr) = (bounded(&out)?, bounded(&err)?);
+        Ok((end, stdout, String::from_utf8_lossy(&stderr).into_owned()))
     }
 }
 

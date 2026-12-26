@@ -61,36 +61,49 @@ each name to the reference and requires a successful harness.
 
 ## Grading a page
 
-On Threadripper, install the verified target from the sibling Manganese
+On Threadripper, install the verified targets from the sibling Manganese
 checkout. Follow `oracle/harness/wpt/README.md` there to set up the
-Hydrogen store and run the isolated capture with `--target`. From the
-primary Vanadium checkout, install its output as follows.
+Hydrogen store. Run isolated captures with `--target` for the script
+tests and `--references --target` for the reference pairs. From the
+primary Vanadium checkout, install both exports.
 
     export TMPDIR="$PWD/.work/tmp"
-    cp ../manganese/.work/tmp/wpt.tsv "$TMPDIR/wpt-import.tsv"
-    test "$(git hash-object --no-filters "$TMPDIR/wpt-import.tsv")" = "$(cat conformance/wpt.digest)" &&
-        mv "$TMPDIR/wpt-import.tsv" .work/wpt.tsv
+    for name in wpt wpt-ref; do
+        cp "../manganese/.work/tmp/$name.tsv" "$TMPDIR/$name-import.tsv" &&
+        test "$(git hash-object --no-filters "$TMPDIR/$name-import.tsv")" = "$(cat "conformance/$name.digest")" &&
+        mv "$TMPDIR/$name-import.tsv" ".work/$name.tsv" || exit 1
+    done
 
-Every checkout grades against this shared file. Its Git blob ID covers
-the WPT commit, both reference digests, every name and its grading basis.
-`make check` verifies an installed target. A checkout without it can
-still work on JavaScript. Grading an area requires the target.
+Every checkout grades against these shared files. Each Git blob ID covers
+the WPT commit, browser and report digests, every name or pair and its
+grading basis. `make check` verifies installed targets. A checkout without
+them can still work on JavaScript. Grading an area requires its target.
 
     agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make web T=dom/nodes
+    agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make web T=css/css-display
 
 Use one document path to isolate a failure. Omit `T` to run every area.
-The grader first runs a temporary page with two fresh subtest names.
-It must receive one correct pass and one correct assertion failure. A
-shell that fails this control earns no credit. The grader gives the
-engine the document and resource tree. It keeps the target separate.
+The grader gives the engine the document and resource tree. It keeps
+the target separate. Each protocol starts with a temporary control page.
+Failing that control invalidates all passes for its protocol.
 
-Every document must produce the exact set of subtest names, in any
-order. A missing observer also invalidates the document. Compare names
-as UTF-16 code units. Require passes for both `hydrogen` and `standard`.
-Count `observe` results separately. Any failure to meet these conditions
-makes `make web` fail. The first target requires 10,847 passes in 289
-documents. It covers DOM nodes and HTML parsing, with other areas still
-to come.
+For `testharness`, the control has two fresh names. It expects one
+correct pass and one correct assertion failure. Every document must
+produce the exact set of names as UTF-16 code units, in any order.
+Omitting an observation also invalidates the document.
+
+For `reftest`, the control paints a fresh color in the top left pixel
+and white everywhere else. Render each test and its reference in
+separate invocations with `--dump=pixels`. Require 1,920,000 bytes per
+answer and opaque alpha throughout. For `match` the two answers must be
+identical. For `mismatch` they must differ. This compares two renderings
+by the engine under test. There is no stored screenshot.
+
+Both protocols require passes for `hydrogen` and `standard` and count
+`observe` results separately. Each document still owes a valid answer.
+Only status 3 with empty standard output reports unsupported work.
+The two targets require 10,847 subtests in 289 DOM and HTML documents
+and 1,536 of 1,580 CSS reference comparisons.
 
 ## Ownership
 
