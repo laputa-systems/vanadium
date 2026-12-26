@@ -1,0 +1,171 @@
+use crate::{Binding, Error, ErrorKind, Goal, Id, Kind, Op, Program, parse};
+
+fn units(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+fn program(src: &str, goal: Goal) -> Result<Program, Error> {
+    parse(&units(src), goal, 48, |_, _| Err(ErrorKind::Unsupported("regexp")), || Ok(()))
+}
+
+fn script(src: &str) -> Program {
+    program(src, Goal::Script).unwrap()
+}
+
+fn expression(p: &Program, i: usize) -> Id {
+    let Kind::Expression(id) = p.node(p.body[i]).kind else { panic!("expression expected") };
+    id
+}
+
+#[test]
+fn first_script() {
+    let p = script("print(1 + 2 * 3)");
+    let Kind::Call(name, args) = &p.node(expression(&p, 0)).kind else { panic!() };
+    assert!(matches!(&p.node(*name).kind, Kind::Identifier(n) if n == "print"));
+    let Kind::Binary(Op::Add, lhs, rhs) = p.node(args[0]).kind else { panic!() };
+    assert!(matches!(p.node(lhs).kind, Kind::Number(1.0)));
+    assert!(matches!(p.node(rhs).kind, Kind::Binary(Op::Mul, _, _)));
+    assert_eq!((p.node(lhs).start, p.node(rhs).end), (6, 15));
+}
+
+#[test]
+fn function_scopes_and_ranges() {
+    let source = "/* 😀 */ function f(x) { if (x) { var y = x; } return y; }\nf(1)";
+    let p = script(source);
+    let node = p.node(p.body[0]);
+    let Kind::Function(f) = &node.kind else { panic!() };
+    assert_eq!(&units(source)[node.start..node.end], units("function f(x) { if (x) { var y = x; } return y; }"));
+    assert_eq!(p.scopes[0].bindings["f"], Binding::Function);
+    let scope = &p.scopes[f.scope];
+    assert_eq!(scope.parent, Some(0));
+    assert_eq!(scope.bindings["x"], Binding::Parameter);
+    assert_eq!(scope.bindings["y"], Binding::Var);
+    assert!(matches!(p.node(f.body[1]).kind, Kind::Return(Some(_))));
+    assert!(matches!(p.node(expression(&p, 1)).kind, Kind::Call(..)));
+}
+
+#[test]
+fn throw_catch_finally_and_asi() {
+    let p = script("try {throw new Error('x')} catch (e) { print(e.message) } finally { cleanup() }");
+    let Kind::Try { body, catch: Some((Some(name), handler)), finally: Some(_) } = &p.node(p.body[0]).kind else { panic!() };
+    let Kind::Block(list) = &p.node(*body).kind else { panic!() };
+    assert!(matches!(p.node(list[0]).kind, Kind::Throw(_)));
+    assert_eq!(p.scopes[p.node(*handler).scope].bindings[name], Binding::Catch);
+    let p = script("function f(){return /*\n*/ x}");
+    let Kind::Function(f) = &p.node(p.body[0]).kind else { panic!() };
+    assert!(matches!(p.node(f.body[0]).kind, Kind::Return(None)));
+    assert_eq!(f.body.len(), 2);
+}
+
+#[test]
+fn literal_values_and_operators() {
+    let p = script(r"'\uD800\u{1f642}';0xF_F;.125e+2;1_000n;a=b=c;2 ** 3 ** 4");
+    assert!(matches!(&p.node(expression(&p, 0)).kind, Kind::String(s) if s == &[0xd800, 0xd83d, 0xde42]));
+    assert!(matches!(p.node(expression(&p, 1)).kind, Kind::Number(255.0)));
+    assert!(matches!(p.node(expression(&p, 2)).kind, Kind::Number(12.5)));
+    assert!(matches!(&p.node(expression(&p, 3)).kind, Kind::BigInt(s) if s == &units("1000")));
+    let Kind::Assign(Op::Assign, _, rhs) = p.node(expression(&p, 4)).kind else { panic!() };
+    assert!(matches!(p.node(rhs).kind, Kind::Assign(Op::Assign, _, _)));
+    let Kind::Binary(Op::Pow, _, rhs) = p.node(expression(&p, 5)).kind else { panic!() };
+    assert!(matches!(p.node(rhs).kind, Kind::Binary(Op::Pow, _, _)));
+}
+
+#[test]
+fn regexp_rescan_and_error_location() {
+    let mut calls = 0;
+    let src = units(r"a / b; /=a[\/]/gi.test(x)");
+    let err = parse(&src, Goal::Script, 24, |body, flags| {
+        calls += 1;
+        assert_eq!(body, units(r"=a[\/]"));
+        assert_eq!(flags, units("gi"));
+        Err(ErrorKind::Syntax("bad pattern"))
+    }, || Ok(())).unwrap_err();
+    assert_eq!(calls, 1);
+    assert_eq!(err.offset, 7);
+    assert!(matches!(err.kind, ErrorKind::Syntax(_)));
+}
+
+#[test]
+fn early_errors() {
+    for src in [
+        "return 1", "throw /*\n*/ 2", "try {}", "if(x) let y;", "const x;",
+        "{ var x; let x; }", "let x; { var x; }", "function f(x){ const x=0 }",
+        "function f(x,x){'use strict'}", "function f(eval){'use strict'}",
+        "(a,a)=>a", "while(true){function f(){break}}", "1=2", "null++",
+        "a ?? b || c", "a && b ?? c", "a ?? b && c", "-x ** y", "1e+",
+        "1__1", "0b2", "0x", "0_0", "1.2n", "({__proto__:1,__proto__:2})",
+        "switch(x){default: default:}", "'use strict'; delete x", "'use strict'; eval=1",
+    ] {
+        let result = program(src, Goal::Script);
+        assert!(matches!(result, Err(Error { kind: ErrorKind::Syntax(_), .. })), "{src}: {result:?}");
+    }
+}
+
+#[test]
+fn strict_modes_and_valid_shadowing() {
+    assert!(!script(r"'use\x20strict'; var eval;").strict);
+    assert!(script("'x'; 'use strict';").strict);
+    assert!(!script("function f(){'use strict';} var eval;").strict);
+    assert!(program("var eval", Goal::Strict).is_err());
+    assert!(program("var await", Goal::Module).is_err());
+    assert!(program("var await", Goal::Strict).is_ok());
+    assert!(program("function f(){} function f(){}", Goal::Module).is_err());
+    script("var x; {let x;} function f(x,x) { var x; } (x ?? y) || z; (-x) ** y");
+}
+
+#[test]
+fn loops_switch_and_calls() {
+    let p = script("for (var i=0;i<a.length;i++){switch(a[i]){case 0:continue; default:break;}}");
+    let Kind::For { body, .. } = p.node(p.body[0]).kind else { panic!() };
+    let Kind::Block(list) = &p.node(body).kind else { panic!() };
+    let Kind::Switch(_, cases) = &p.node(list[0]).kind else { panic!() };
+    assert_eq!(cases.len(), 2);
+    assert!(cases[1].test.is_none());
+    script("a.b = function(x){ if(!x) throw new Error(); return x ? this.v : null; }; a.b(1);");
+    script("const f = (x, y) => [x,, {y, [x]: y}];");
+    let spread = script("f(1, ...[...values])");
+    let Kind::Call(_, args) = &spread.node(expression(&spread, 0)).kind else { panic!() };
+    assert!(matches!(spread.node(args[1]).kind, Kind::Spread(_)));
+    script("for (const x of a) { for (var key in x) { use(x[key]); } }");
+    script("for (a.b in o) {} for(let i=('a' in b);i;i--) {}");
+    script("({ get() {}, get x() { return this.v }, set x(v) { this.v=v }, [k](x) { return x } })");
+    for invalid in ["for (let x,y of z) {}", "({get a(x){}})", "({set a(){}})", "({a(x,x){}})"] {
+        assert!(matches!(program(invalid, Goal::Script), Err(Error { kind: ErrorKind::Syntax(_), .. })));
+    }
+}
+
+#[test]
+fn resource_bounds_and_cancellation() {
+    for prefix in ["(", "f(", "if (x)", "function f() {", "({x:", "async function f() {"] {
+        let src = units(&prefix.repeat(1000));
+        for depth in [1, usize::MAX] {
+            assert_eq!(parse(&src, Goal::Script, depth, |_, _| Ok(()), || Ok(())).unwrap_err().kind, ErrorKind::Limit);
+        }
+    }
+    let src = units(&format!("/*{}*/", " ".repeat(1024)));
+    let mut polls = 0;
+    let err = parse(&src, Goal::Script, 48, |_, _| Ok(()), || {
+        polls += 1;
+        if polls == 2 { Err(ErrorKind::Stopped) } else { Ok(()) }
+    }).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Stopped);
+    assert_eq!(err.offset, 256);
+    drop(script(&format!("{}1", "1+".repeat(20_000))));
+}
+
+#[test]
+fn nested_template_and_suspension_contexts() {
+    let p = script("async function* produce(v){ yield* await v; yield; } `a${`b${x}`}c`");
+    let Kind::Function(f) = &p.node(p.body[0]).kind else { panic!() };
+    assert!(f.flavor.is_generator() && f.flavor.is_async());
+    let Kind::Expression(id) = p.node(f.body[0]).kind else { panic!() };
+    let Kind::Yield { delegate: true, value: Some(arg) } = p.node(id).kind else { panic!() };
+    assert!(matches!(p.node(arg).kind, Kind::Await(_)));
+    let Kind::Template { strings, expressions } = &p.node(expression(&p, 1)).kind else { panic!() };
+    assert_eq!(strings, &[units("a"), units("c")]);
+    assert!(matches!(&p.node(expressions[0]).kind, Kind::Template { strings, .. } if strings[0] == units("b")));
+    assert!(program("await f()", Goal::Module).is_ok());
+    assert!(program("async function f(await){}", Goal::Script).is_err());
+    assert!(program("function* f(yield){}", Goal::Script).is_err());
+    assert!(program("`x${a", Goal::Script).is_err());
+}
