@@ -284,14 +284,20 @@ impl Structural {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Relation {
+    Descendant,
+    Child,
+    Adjacent,
+    Subsequent,
+}
+
 #[derive(Debug)]
 struct Compound {
-    child: bool,
+    relation: Relation,
     tests: Buf<Test>,
 }
 
-/// Matching runs from the candidate up to the root. Each bit identifies a
-/// compound that could still match at this ancestor.
 #[derive(Debug)]
 pub(super) struct Selector {
     pub specificity: [u8; 3],
@@ -316,6 +322,30 @@ fn ident(input: &mut &str) -> Parsed<String> {
     Ok(result)
 }
 
+// The parser appends in preorder. The node just before a sibling may be
+// deep in its predecessor's subtree, even while their parent is still open.
+fn previous_element(
+    number: usize,
+    parent: usize,
+    budget: &mut usize,
+    mut lookup: impl FnMut(usize) -> Result<(usize, bool)>,
+) -> Result<Option<usize>> {
+    let mut cursor = number.checked_sub(1).ok_or(Limit)?;
+    while cursor > parent {
+        charge(budget, 16)?;
+        let (above, element) = lookup(cursor)?;
+        if above < parent || above >= cursor { return Err(Limit); }
+        if above > parent {
+            cursor = above;
+        } else if element {
+            return Ok(Some(cursor));
+        } else {
+            cursor -= 1;
+        }
+    }
+    Ok(None)
+}
+
 impl Selector {
     pub fn parse(input: &str) -> Result<Self> {
         if input.len() > 4096 { return Err(Limit); }
@@ -328,7 +358,7 @@ impl Selector {
     fn parse_nested(mut input: &str, depth: usize, remaining: &mut usize) -> Parsed<Self> {
         let mut chain = Buf::new();
         let mut specificity = [0u8; 3];
-        let mut child = false;
+        let mut relation = Relation::Descendant;
         loop {
             if chain.as_slice().len() >= 16 { return Err(Limit.into()); }
             let mut tests = Buf::new();
@@ -353,19 +383,18 @@ impl Selector {
                 }
                 tests.push(test);
             }
-            chain.push(Compound { child, tests });
+            chain.push(Compound { relation, tests });
             if input.is_empty() { break; }
             let tail = input.trim_ascii_start();
-            child = tail.starts_with('>');
-            if child {
-                input = tail[1..].trim_ascii_start();
-            } else if tail.starts_with(['+', '~', '|', '&']) {
-                return Err(Unsupported("CSS combinator").into());
-            } else if tail.len() == input.len() {
-                return Err(Invalid);
-            } else {
-                input = tail;
-            }
+            relation = match tail.as_bytes().first() {
+                Some(b'>') => Relation::Child,
+                Some(b'+') => Relation::Adjacent,
+                Some(b'~') => Relation::Subsequent,
+                Some(b'|' | b'&') => return Err(Unsupported("CSS combinator").into()),
+                _ if tail.len() == input.len() => return Err(Invalid),
+                _ => Relation::Descendant,
+            };
+            input = if relation == Relation::Descendant { tail } else { tail[1..].trim_ascii_start() };
         }
         Ok(Self { chain, specificity })
     }
@@ -405,23 +434,45 @@ impl Selector {
 
     pub fn matches(&self, tree: &Index, mut number: usize, scope: usize, budget: &mut usize) -> Result<bool> {
         let chain = self.chain.as_slice();
+        // Each bit identifies a compound to test. All preceding siblings
+        // share a parent, so their pending ancestor searches can be merged.
         let mut active = 1u16 << (chain.len() - 1);
+        let mut up = 0;
         while number != 0 && active != 0 {
             let node = tree.node(number)?;
+            let parent = node.parent().filter(|&p| p < number).ok_or(Limit)?;
             let data = node.data();
             let Data::Element(element) = &*data else { return Ok(false) };
-            let mut next = 0;
+            let mut left = 0;
             while active != 0 {
                 let i = active.trailing_zeros() as usize;
                 active &= active - 1;
-                if i + 1 < chain.len() && !chain[i + 1].child { next |= 1 << i; }
+                if let Some(right) = chain.get(i + 1) {
+                    match right.relation {
+                        Relation::Descendant => up |= 1 << i,
+                        Relation::Subsequent => left |= 1 << i,
+                        Relation::Child | Relation::Adjacent => {}
+                    }
+                }
                 if chain[i].matches(tree, number, element, scope, budget)? {
                     if i == 0 { return Ok(true); }
-                    next |= 1 << (i - 1);
+                    match chain[i].relation {
+                        Relation::Child | Relation::Descendant => up |= 1 << (i - 1),
+                        Relation::Adjacent | Relation::Subsequent => left |= 1 << (i - 1),
+                    }
                 }
             }
-            active = next;
-            number = node.parent().filter(|&parent| parent < number).ok_or(Limit)?;
+            if left != 0 && let Some(previous) = previous_element(number, parent, budget, |i| {
+                let node = tree.node(i)?;
+                Ok((node.parent().ok_or(Limit)?, matches!(&*node.data(), Data::Element(_))))
+            })? {
+                number = previous;
+                active = left;
+            } else {
+                number = parent;
+                active = up;
+                up = 0;
+            }
         }
         Ok(false)
     }
@@ -514,8 +565,8 @@ mod tests {
         assert_eq!(selector.specificity, [1, 6, 2]);
         let chain = selector.chain.as_slice();
         assert_eq!(chain.len(), 3);
-        assert!(!chain[1].child);
-        assert!(chain[2].child);
+        assert_eq!(chain[1].relation, Relation::Descendant);
+        assert_eq!(chain[2].relation, Relation::Child);
         assert_eq!(Selector::parse("*:only-child").unwrap().specificity, [0, 1, 0]);
     }
 
@@ -523,6 +574,7 @@ mod tests {
     fn logical_lists_take_the_maximum_valid_specificity() {
         for (input, expected) in [
             (":not(:empty)", [0, 1, 0]),
+            ("main > :is(#a+p, .x~b) ~ :where(#x + p) + b.c", [1, 1, 3]),
             ("main:is(#a, b.c.d.e) > :where(#x, p)", [1, 0, 1]),
             ("#root:not(:is(a.b, main > div.x), [k])", [1, 1, 2]),
             ("div:is(#bad!, .x, #bad:not())", [0, 1, 1]),
@@ -545,7 +597,10 @@ mod tests {
             assert!(matches!(Selector::parse(input), Err(Unsupported("CSS pseudo-class"))), "{input}");
         }
         assert!(matches!(Selector::parse(":is(*, :nth-child(2 of p))"), Err(Unsupported("CSS filtered sibling position"))));
-        for input in [":is(*, p + b)", ":where(a~b)"] {
+        for input in ["~p", "+b", "p+", "p~", "p++b", "p + ~ b", "p ~ > b", ":not(a+, b)"] {
+            assert!(matches!(Selector::parse(input), Err(Unsupported("invalid CSS selector"))), "{input}");
+        }
+        for input in [":is(*, p || b)", ":where(a~b&c)"] {
             assert!(matches!(Selector::parse(input), Err(Unsupported("CSS combinator"))), "{input}");
         }
         let nested = |n| format!("{}p{}", ":is(".repeat(n), ")".repeat(n));
@@ -578,6 +633,15 @@ mod tests {
 
     fn element(tag: &str) -> Data {
         Data::Element(Element { tag: tag.into(), attributes: Buf::new() })
+    }
+
+    #[test]
+    fn sibling_search_charges_skipped_nodes_even_when_no_element_matches() {
+        let gap = |_| Ok((1, false));
+        assert_eq!(previous_element(5, 1, &mut 48, gap), Ok(None));
+        assert_eq!(previous_element(5, 1, &mut 47, gap), Err(Limit));
+        assert_eq!(previous_element(5, 1, &mut 48, |i| Ok((i, true))), Err(Limit));
+        assert_eq!(previous_element(5, 1, &mut 48, |_| Ok((0, true))), Err(Limit));
     }
 
     #[test]

@@ -30,8 +30,12 @@ pub(super) fn uncomment(mut input: &str) -> Result<String> {
     while let Some(start) = find_unquoted(input, |c, rest| c == '/' && rest.starts_with('*'))? {
         out.push_str(&input[..start]);
         let (_, right) = input[start + 2..].split_once("*/").ok_or(Unsupported("CSS comment"))?;
-        if !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '('])
-            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', ')'])
+        // Removing a comment must not create a signed number, exponent or ~= operator.
+        let after_plus = right.strip_prefix('+').or_else(|| out.ends_with('+').then_some(right));
+        let sibling = out.ends_with('~') && !right.starts_with('=')
+            || after_plus.is_some_and(|s| !s.strip_prefix('.').unwrap_or(s).starts_with(|c: char| c.is_ascii_digit()));
+        if !sibling && !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '('])
+            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '~', ')'])
             && !right.is_empty() {
             return Err(Unsupported("comment within CSS token sequence"));
         }
@@ -138,6 +142,7 @@ mod tests {
     fn malformed_strings_comments_and_lists_do_not_consume_other_rules() {
         for input in [
             "a[title='x]{}", "[a=\"x\n\"]{}", "'x\\", "[a='x\\2c y']{}", "a\\,b{}", "a{ /*",
+            "[x~/**/=a]{}", "a{width:+/**/3px}", "a{color:rgb(1e/**/+2 0 0)}",
             "ab/**/cd{}", "a{wid/**/th:0}",
         ] {
             assert!(matches!(uncomment(input), Err(Unsupported(_))), "{input}");
