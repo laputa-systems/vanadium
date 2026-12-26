@@ -162,6 +162,9 @@ web-scroll-invalidation	expert	web-wheel web-node-handles	crates/web-dom/src/lib
 web-wheel-document	expert	web-wheel	crates/web-api-dom/src/events.rs crates/web-page/tests/events.rs	-	-
 web-parser-scopes	expert	web-table-markup web-select-markup	crates/web-html/src/flow.rs crates/web-html/src/flow/table.rs	-	-
 web-parser-insertion	expert	web-reorder web-parser-scopes	crates/web-dom/src/lib.rs crates/web-dom/src/order.rs crates/web-dom/src/insertion.rs crates/web-html/src/flow.rs crates/web-html/src/flow/table.rs	-	-
+web-inspector-storage	expert	web-local-storage web-inspector-result	crates/web-page/src/live/result.rs crates/web-page/tests/storage.rs crates/web-page/tests/return_value.rs	-	-
+web-active-formatting	expert	web-foster-parenting	crates/web-html	-	-
+web-formatting-adoption	expert	web-active-formatting web-reorder	crates/web-html crates/web-dom/src/order.rs crates/web-dom/src/lib.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
