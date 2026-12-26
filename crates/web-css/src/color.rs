@@ -340,9 +340,23 @@ mod tests {
     fn hwb_preserves_ratios_when_white_and_black_exceed_the_gamut() {
         check("hwb(0 200% 100%)", [170, 170, 170, 255]);
         check("hwb(45 40 80 / 20%)", [85, 85, 85, 51]);
-        check("hwb(320deg 30% 40%)", [153, 77, 128, 255]);
         check("hwb(-.5turn 10% none / .5)", [26, 255, 255, 128]);
         check("hwb(150 20% 10%)", [51, 230, 140, 255]);
+    }
+
+    #[test]
+    fn hwb_rounds_half_channels_up_before_compositing() {
+        check("hwb(320deg 30% 40%)", [153, 77, 128, 255]);
+        check("hwb(220 30% 10%)", [77, 128, 230, 255]);
+        check("hwb(220 30% 10% / 35%)", [77, 128, 230, 89]);
+        assert_eq!(parse("hwb(220 30% 10% / 35%)"), parse("rgb(30% 50% 90% / 35%)"));
+    }
+
+    #[test]
+    fn hwb_keeps_negative_components_until_srgb_conversion() {
+        check("hwb(220 -40% 15%)", [0, 4, 217, 255]);
+        check("hwb(220 0% 15%)", [0, 72, 217, 255]);
+        check("hwb(40 15% -40%)", [255, 251, 38, 255]);
     }
 
     #[test]
