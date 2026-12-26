@@ -5,4 +5,5 @@ parser
 regexp-engine
 runtime
 web-first-page
+web-protocol
 web-shell

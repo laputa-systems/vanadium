@@ -1,0 +1,10 @@
+[package]
+name = "web-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bounded page lifecycle packets and sealed attachment contracts"
+
+[lints]
+workspace = true
