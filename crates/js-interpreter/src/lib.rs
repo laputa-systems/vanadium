@@ -56,6 +56,13 @@ enum Instruction {
     Binary(Op, usize),
     Call(usize, usize),
     Construct(usize, usize),
+    Class,
+    Generator,
+    Async,
+    Pattern,
+    With,
+    Module,
+    Dispose,
     End,
 }
 

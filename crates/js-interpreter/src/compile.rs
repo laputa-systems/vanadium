@@ -2,6 +2,22 @@
 
 #[path = "objects/compile.rs"]
 mod objects;
+#[path = "functions/compile.rs"]
+mod functions;
+#[path = "disposal/compile.rs"]
+mod disposal;
+#[path = "modules/compile.rs"]
+mod modules;
+#[path = "eval/compile.rs"]
+mod eval;
+#[path = "destructuring/compile.rs"]
+mod destructuring;
+#[path = "async/compile.rs"]
+mod r#async;
+#[path = "generators/compile.rs"]
+mod generators;
+#[path = "classes/compile.rs"]
+mod classes;
 #[path = "loops/compile.rs"]
 mod loops;
 #[path = "operators/compile.rs"]
@@ -144,7 +160,7 @@ impl Compiler<'_> {
             Kind::Function(f) => {
                 if !f.has_simple_parameters() { self.emit(Unsupported("non-simple parameters")); }
                 else if f.flavor != js_parser::Flavor::Normal {
-                    self.emit(Unsupported(if f.flavor.is_async() { "async functions" } else { "generators" }));
+                    if f.flavor.is_async() { self.asynchronous(id); } else { self.generators(id); }
                 } else {
                     let compiled = generate(cx, self.program, self.source, Some((id, f)))?;
                     self.emit(Closure(self.pool(compiled.into())?));
@@ -319,32 +335,23 @@ impl Compiler<'_> {
                 self.emit(Binary(*op, reg));
             }
             Kind::Call(target, args) | Kind::New(target, args) | Kind::OptionalCall(target, args) => {
-                let construct = matches!(self.program.node(id).kind, Kind::New(..));
-                let start = self.reserve(2 + args.len())?;
-                if !construct && let Kind::Member(obj, key) | Kind::OptionalMember(obj, key) = &self.program.node(*target).kind {
-                    self.visit(*obj)?;
-                    if matches!(self.program.node(*target).kind, Kind::OptionalMember(..)) {
-                        self.emit(BranchNullish(self.chain.ok_or(js_runtime::Limit)?));
-                    }
-                    self.emit(Save(start + 1));
-                    self.visit(*key)?;
-                    self.emit(Get(start + 1));
-                } else {
-                    self.emit(Constant(self.pool(Value::undefined())?));
-                    self.emit(Save(start + 1));
-                    self.visit(*target)?;
-                }
-                if matches!(self.program.node(id).kind, Kind::OptionalCall(..)) {
-                    self.emit(BranchNullish(self.chain.ok_or(js_runtime::Limit)?));
-                }
-                self.emit(Save(start));
-                for (i, &arg) in args.iter().enumerate() {
-                    self.visit(arg)?;
-                    self.emit(Save(start + 2 + i));
-                }
-                self.emit(if construct { Construct(start, args.len()) } else { Call(start, args.len()) });
+                self.call(id, *target, args)?;
             }
-            _ => self.emit(Unsupported("syntax node")),
+            Kind::Class { .. } | Kind::PrivateName(_) | Kind::Super => self.classes(id),
+            Kind::Yield { .. } => self.generators(id),
+            Kind::Await(_) | Kind::ForAwaitOf { .. } => self.asynchronous(id),
+            Kind::ImportCall(_) | Kind::ImportMeta => self.modules(id),
+            Kind::With(..) => self.eval(id),
+            Kind::PatternDeclaration(..) | Kind::ObjectPattern { .. } | Kind::ArrayPattern { .. }
+            | Kind::BindingDefault { .. } | Kind::CatchPattern(..) => self.destructuring(id),
+            Kind::Debugger => {}
+            Kind::TaggedTemplate { .. } => self.emit(Unsupported("tagged templates")),
+            Kind::Spread(_) => self.emit(Unsupported("spread arguments")),
+            Kind::NewTarget => self.emit(Unsupported("new.target")),
+            Kind::ForOf { .. } => self.emit(Unsupported("for-of")),
+            Kind::RegExp(..) => self.emit(Unsupported("regexp literal")),
+            Kind::Label(..) | Kind::BreakLabel(..) | Kind::ContinueLabel(..) => self.emit(Unsupported("labelled statements")),
+            Kind::Try { .. } => self.emit(Unsupported("try-finally")),
         }
         self.next = next;
         Ok(())

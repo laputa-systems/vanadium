@@ -3,12 +3,28 @@
 
 #[path = "objects/execute.rs"]
 mod objects;
+#[path = "functions/execute.rs"]
+mod functions;
+#[path = "disposal/execute.rs"]
+mod disposal;
+#[path = "modules/execute.rs"]
+mod modules;
+#[path = "eval/execute.rs"]
+mod eval;
+#[path = "destructuring/execute.rs"]
+mod destructuring;
+#[path = "async/execute.rs"]
+mod r#async;
+#[path = "generators/execute.rs"]
+mod generators;
+#[path = "classes/execute.rs"]
+mod classes;
 #[path = "loops/execute.rs"]
 mod loops;
 #[path = "operators/execute.rs"]
 mod operators;
 use super::{Bytecode, Instruction::*};
-use js_runtime::{Args, Context, Descriptor, Function, Gc, Intrinsic, JsResult, Key, Lease, Limit, List, Object, Value, cell};
+use js_runtime::{Context, Descriptor, Function, Gc, JsResult, Key, Lease, Limit, Object, Value, cell};
 
 cell! { struct Environment {
     parent: Option<Gc<Environment>>, bindings: Value, receiver: Value
@@ -29,73 +45,8 @@ fn resolve(cx: &Context, mut scope: Gc<Environment>, key: Key) -> JsResult<Optio
     }
 }
 
-fn closure(cx: &Context, compiled: Value, environment: Gc<Environment>) -> JsResult<Value> {
-    let bytecode = compiled.downcast::<Bytecode>().ok_or(Limit)?;
-    let data = cx.heap().try_alloc(Captures::new(bytecode, environment))?;
-    let body = bytecode.borrow().ok_or(Limit)?;
-    let code = body.code.get().get();
-    let function = cx.script_function(body.source.get(), code.start, code.end, data.into())?;
-    let constructible = !code.arrow && !code.method;
-    function.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(constructible);
-    cx.name_function(function, &code.name, body.parameters.get().len() as u32)?;
-    if constructible {
-        let prototype = cx.object()?;
-        cx.define_property(prototype, cx.key("constructor")?, Descriptor::data(function, true, false, true))?;
-        cx.define_property(function, cx.key("prototype")?, Descriptor::data(prototype, true, false, false))?;
-    }
-    Ok(function)
-}
-
-fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this: Value, target: Value, args: List) -> JsResult<Gc<Frame>> {
-    cx.check_stack()?;
-    let function = callee.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?;
-    let captures = function.data.get().downcast::<Captures>().and_then(Gc::borrow).ok_or(Limit)?;
-    let body = captures.code.get().borrow().ok_or(Limit)?;
-    let code = body.code.get().get();
-    let constructing = !target.same_bits(Value::undefined());
-    let receiver = if constructing {
-        if !function.constructible.get() { return Err(cx.type_error("not a constructor")); }
-        let proto = cx.get(target, cx.key("prototype")?)?;
-        cx.object_with_prototype(if proto.downcast::<Object>().is_some() { proto } else { cx.intrinsic(Intrinsic::ObjectPrototype) })?
-    } else if code.arrow {
-        captures.environment.get().borrow().ok_or(Limit)?.receiver.get()
-    } else if code.strict { this }
-    else if this.same_bits(Value::undefined()) || this.same_bits(Value::null()) { cx.global_this() }
-    else { cx.to_object(this)? };
-    let bindings = cx.object_with_prototype(Value::null())?;
-    let params = body.parameters.get();
-    for i in 0..params.len() {
-        cx.poll()?;
-        let key = cx.to_property_key(params.get(i).ok_or(Limit)?)?;
-        cx.define(bindings, key, args.get(i).unwrap_or(Value::undefined()))?;
-    }
-    if code.arguments && !code.arrow && !cx.has(bindings, cx.key("arguments")?)? {
-        let arguments = cx.object()?;
-        cx.define_property(arguments, cx.key("length")?, Descriptor::data(Value::number(args.len() as f64), true, false, true))?;
-        for i in 0..args.len() {
-            cx.poll()?;
-            cx.define(arguments, Key::index(i as u32).ok_or(Limit)?, args.get(i).ok_or(Limit)?)?;
-        }
-        cx.define(bindings, cx.key("arguments")?, arguments)?;
-    }
-    let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver))?;
-    let base = cx.heap().registers().push_frame(code.registers.max(1))
-        .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
-    Ok(cx.heap().try_alloc(Frame::new(captures.code.get(), environment, parent, base, 0, callee, constructing))?)
-}
-
-pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let list = cx.list();
-    for i in 0..args.count() {
-        cx.poll()?;
-        list.push(cx.heap(), args.get(i))?;
-    }
-    let top = cx.heap().registers().top();
-    let result = enter(cx, None, args.callee(), args.this(), args.new_target(), list)
-        .and_then(|frame| dispatch(cx, frame));
-    cx.heap().registers().truncate(top);
-    result
-}
+use functions::{closure, enter};
+pub use functions::invoke;
 
 pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     let body = bytecode.borrow().ok_or(Limit)?;
@@ -327,6 +278,13 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 acc = if construct { cx.construct_list(callee, args, target)? }
                     else { cx.call_list(callee, receiver, args)? };
             }
+            Class => classes::execute(cx)?,
+            Generator => generators::execute(cx)?,
+            Async => r#async::execute(cx)?,
+            Pattern => destructuring::execute(cx)?,
+            With => eval::execute(cx)?,
+            Module => modules::execute(cx)?,
+            Dispose => disposal::execute(cx)?,
             End | Return => return Ok(Control::Return(acc)),
             Unsupported(name) => return Err(cx.unsupported(name)),
         }
