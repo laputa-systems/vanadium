@@ -37,7 +37,7 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 - The product is one static x86-64 executable, with Forge as compiler and Crabc as C library in the end. LLVM and static musl are the start. Manganese's roadmap has the conditions under "Shipping form". So `vsh` stays static, and only `js-heap` may ask the C library for anything unusual, such as where the stack starts.
 - The engine replaces both V8 and Blink. It has no V8 C++ API.
 - JavaScript follows V8 15.6.75.27, the version in the Hydrogen oracle. DOM, CSS and layout will follow the standards, graded by the web-platform-tests that Hydrogen passes.
-- Interpreter only. A compiler is considered when measured sites need one.
+- Interpreter first. Preserve the [execution contract](architecture.md#execution-tiers) for later tiers. Qualify a compiler only if measured sites need one.
 - While there is no compiler, renderer processes may not map executable memory.
 - The engine reaches the system only through its embedder. Between processes there is one typed protocol, and the browser side treats every message as hostile.
 
@@ -160,6 +160,58 @@ At 800 by 600, use a standards document with a body containing `<div id=t style=
 ### JavaScript performance
 
 At `83dccdd` only the two RegExp scripts completed on every run of the 217-script screen. This says little about general speed. Non-sticky misses with alternatives that share a prefix are expensive. The interpreter retries every branch at each position. Investigate skipping impossible starts and factoring literal prefixes when extending the regexp engine. Repeat the screen at H4.
+
+### Compiler qualification
+
+Keep the [execution contract](architecture.md#execution-tiers) as units
+land. The comparisons below are conditional on correctness and the
+browser's P4 measurements. Only two of the first 217 benchmark scripts
+ran reliably. That screen cannot choose a compiler.
+
+1. **Attribute the cost.** Separate startup, parsing, interpreter work,
+   builtins, allocation and collection pauses, layout, paint and I/O on
+   recorded pages and working applications. Compare the same computation
+   against JSC or Bun and Wasm against V8. Report results, executable
+   identity, peak and retained memory, cold and warm time and dispersion.
+   Include Speedometer and JetStream when their cases run correctly.
+   Treat a failed workload as missing coverage. No percentage target has
+   been qualified.
+2. **Qualify code generation offline first.** If execution dominates,
+   evaluate the existing Forge x86-64 path on a small function with a
+   runtime call, an exceptional edge and a live root. Compare a template
+   baseline with direct optimizing compilation. Test compilation latency,
+   code size and time to recover the compilation cost. Check relocations,
+   calling convention, safepoint coverage and frame reconstruction before
+   considering executable code in a browser. A successful Rust build does
+   not establish these properties.
+3. **Prove each tier.** With independent review and the owner's executable
+   memory decision, compare forced interpreter, forced baseline, forced
+   optimizing and mixed calls. Exercise cold entry, invalidation, forced
+   collection, deoptimization, exceptions, cancellation and exhaustion.
+   Compare case IDs, return values, throws, side effects and job order
+   against the interpreter on the same frozen suites. Record actual tier
+   entry and fallbacks separately. A fallback cannot count as compiled
+   coverage. Keep only tiers that improve representative journeys after
+   including compilation, collection, memory and startup costs.
+
+**Evidence behind the design.** [JavaScriptCore](https://docs.webkit.org/Deep%20Dive/JSC/JavaScriptCore.html)
+collects feedback in LLInt and its baseline JIT. DFG speculates and
+[FTL uses B3](https://webkit.org/blog/5852/introducing-the-b3-jit-compiler/).
+[Bun's experimental AOT compiler](https://bun.com/bun-aot-how) reuses
+JavaScriptCore's runtime and values with its own machine backend. An
+offline whole program does not have the latency constraints of scripts
+arriving during navigation. [v8-blood](https://github.com/yvescomputer/v8-blood/blob/main/docs/ARCHITECTURE.md)
+uses one optimizing path from bytecode and feedback. That is a reason to
+test skipping the baseline tier.
+
+[Forge at fdb68c3](https://github.com/laputa-systems/forge/blob/fdb68c3cf146ad3fd5dde4051ee236cb76468420/crates/forge-codegen/src/isa.rs)
+is the first backend to evaluate. Its per-function result includes code,
+alignment, relocations, unwind data and source lines. It has register
+allocation and x86-64 instruction selection. A line table is insufficient
+for roots and deoptimization. Verify that this Rust-oriented backend can
+describe live references, exit state, helper calls and traps before
+adopting any component. Keep Forge as the browser's build tool a separate
+decision from using it in an engine.
 
 ### H3: the core
 

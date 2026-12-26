@@ -5,7 +5,7 @@ This page is binding. It fixes what every unit builds on: values, the heap, exce
 ## In one page
 
 - One thread runs one agent: the windows of a page, or a worker. It has one `Context` and one heap, and shares neither with another thread.
-- Objects never move. The collector finds references on the native stack by itself, so code holds plain copies of values and needs no roots, handles or scopes.
+- Objects never move. Aligned native stack words are scanned. Use leases for unaligned or off-stack storage as described under [Heap](#heap).
 - Everything takes `cx: &Context`. State inside the engine is in cells with interior mutability, and no borrow outlives one accessor call.
 - Every function that can run script returns `JsResult<T>`. A missing feature is an error too, and scripts cannot catch it.
 - The DOM lives in the same heap as JavaScript.
@@ -50,6 +50,20 @@ The browser is another repository, Manganese. It depends on this one, never the 
 - **One per thread, as long as the thread.** Creating a second `Context` on a thread panics. References cannot be sent to another thread. The heap is freed when the thread ends, not when the `Context` is dropped, because safe code may still hold references then.
 - **Addresses.** Only `js-heap` turns a reference into bits and back, and it exposes the pointer's provenance when it does. Compressed or otherwise changed addresses are not allowed: the scan would miss them.
 - **Weak references.** The heap offers `Weak<T>` and `WeakTable<K, V>` as field types. A table entry lives as long as its key, also when the value refers to the key. Creating or reading a live weak reference marks its target as kept until the current job ends. Repeated reads consume no extra storage.
+
+### Collector evolution
+
+Keep collection nonmoving while native code can hold copied addresses.
+The current full mark and sweep remains the correctness control. Measure
+pause distributions, the longest pause, allocation rate and live bytes
+after repeated interactions on long-lived pages. If short-lived objects
+dominate, compare a nonmoving young generation with remembered writes.
+If tracing still stalls input, evaluate incremental marking with bounded
+slices, a marking barrier and an explicit final pause. Account for root
+scanning, weak processing and sweeping too. A slice budget alone cannot
+guarantee a pause bound. Require the same reachability, weak lifetime,
+termination and memory-limit tests in each mode, including writes during
+marking and cross-generation references.
 
 ### Storage
 
@@ -183,6 +197,67 @@ The function type in `js-runtime` holds its source text and range, for `Function
 
 The unit `core` creates all these files, and also every builtin crate, with all dependencies that its row allows and with every planned name in its tables. After it has landed, each part belongs to its own unit.
 
+### Execution tiers
+
+The interpreter is the semantic reference and must remain independently
+runnable. Keep a path to competitive JavaScript and Wasm performance. The
+following constraints apply when extending bytecode and the runtime now.
+They require no compiler, profiling overhead or native ABI today.
+
+- **Instruction identity.** A site belongs to one version of one function.
+  Preserve the source range and logical operation when lowering it. A
+  continuation must distinguish before an effect, after it and throwing
+  from it. Today the dispatcher advances the PC before execution and
+  unwinds against the preceding instruction. A return to bytecode cannot
+  repeat a getter, conversion, iterator step, store or call. Preserve
+  handler coverage, finally state and any pending completion.
+- **Calls.** Direct script calls in `js-interpreter` and entry through
+  `js-runtime` must agree on the realm, environment, callee, receiver,
+  arguments, construction and return rules. Keep the accumulator,
+  registers, logical caller and resume position recoverable for each
+  active frame, including inlined and suspended frames. The interpreter's
+  stable register stack, stack limits and interrupt checks still apply.
+  No tier may turn an engine stop into a catchable exception, silently
+  drop a job or skip a poll on a call, back edge or long native operation.
+- **Values.** `js-heap` owns the representation. Today it distinguishes
+  integer, cell and special tags from doubles, canonicalizes numeric NaN
+  and preserves negative zero. Any unboxed path must rejoin that same
+  representation. Keep Wasm numeric and trap rules at their own boundary.
+  No pointer bits in untraced constant pools or executable bytes.
+- **Feedback.** A site can run with empty, stale or discarded feedback.
+  Function feedback currently covers monomorphic named data access.
+  Check the key, shape, access kind and prototype dependencies. Dictionary
+  storage can change in place. Treat callbacks as invalidating assumptions
+  unless the runtime proves otherwise. Guards lead to the same generic
+  operation or a safe return to the interpreter. An unsupported operation
+  stays visible in all tiers.
+- **Collection.** Every store of a managed reference, including bulk
+  writes and compiled stores, must go through a heap operation where an
+  old-to-young or marking barrier can run. Keep weak and ephemeron
+  semantics separate. A native frame must publish all live references
+  before any call, allocation, poll or exit that can collect. First spill
+  into initialized exact root slots. Keeping references only in machine
+  registers or spills requires precise stack maps for every such point,
+  including suspended callers and values needed to reconstruct frames.
+  Register roots and metadata before entry and retain them until no
+  activation can use the code. The conservative Rust scan alone cannot
+  meet this contract.
+
+The candidate has three tiers. Tier 0 runs canonical register bytecode.
+Tier 1 translates hot bytecode with small templates and calls the same
+runtime helpers. Tier 2 lowers profiled sites to guarded SSA and may inline
+or eliminate allocations only with a complete reconstruction path. Share
+instruction selection, register allocation, relocation and code lifetime
+with Wasm where the proof obligations match. Wasm still needs validated
+input, memory bounds, traps and its own calling rules. Preserve a single
+implementation of each language operation. Keep the Rust layout of
+`Code`, `Frame`, feedback and helper arguments private.
+
+Today `Code` has function source ranges and handlers. It lacks per-site
+source positions, live reference maps and deoptimization records. Add
+those with their first consumer. No tier, threshold or backend earns a
+place through this design alone. See [qualification](roadmap.md#compiler-qualification).
+
 ## Realms and worlds
 
 - A realm is a cell. Its functions, running code or the embedder keep it alive, so a document that is gone can be collected.
@@ -214,6 +289,30 @@ An embedder uses `js-engine` and implements one trait:
 - A node gets its script object when a script first asks for it. The page's own is in the node. Each other world has a `WeakTable` from node to script object, shared by all its realms.
 - Style, layout and paint data are not cells. They live in arenas of `web-layout`, keyed by the node's number, and are rebuilt from the document. Script never runs while they are computed.
 - What scripts can observe of layout goes through one function that brings it up to date first.
+
+### Incremental rendering
+
+A fresh style, layout and paint pass is the reference and is the current
+implementation. Keep semantic state in the DOM. Derived data can always
+be discarded. Use document identity and stable node identity for retained
+work. A snapshot's preorder numbers are local to that snapshot.
+
+Mutations, font and image completions, viewport changes and script-visible
+style changes must identify what they can invalidate. Recompute dependent
+styles, reflow affected formatting contexts and propagate changed sizes
+to dependent ancestors and siblings. If the dependency is unknown, widen
+to a complete pass. Publish geometry, hit tests and pixels from a consistent
+document state. Never expose a partial update after cancellation.
+
+When retained paint earns its cost, keep it independent of viewport offset.
+Scroll an unchanged document by moving its viewport, repainting exposed
+or damaged tiles and updating scroll-dependent content. Include old and
+new ink bounds, clips and transforms in damage. Evict background tiles
+under a byte budget without losing DOM or scroll state. Compare every
+incremental step with a full pass for geometry, hits and every pixel.
+Count restyled nodes, reflowed boxes and repainted pixels on scroll,
+typing, selection and transform changes. Verify that unrelated content
+is reused before claiming an incremental path.
 
 ## Processes
 
