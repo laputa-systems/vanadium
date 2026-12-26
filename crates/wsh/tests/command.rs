@@ -10,7 +10,7 @@ fn offline_help_and_version() {
     assert!(help.status.success());
     assert!(help.stderr.is_empty());
     let text = std::str::from_utf8(&help.stdout).unwrap();
-    for term in ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "next host checkpoint", "re-raises the signal",
+    for term in ["SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT", "next host checkpoint", "engine checkpoint", "re-raises the signal",
                  "130", "blocking read or write can delay cleanup", "second signal forces exit", "Discard partial output"] {
         assert!(text.contains(term), "{term} missing in {text}");
     }

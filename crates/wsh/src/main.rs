@@ -160,8 +160,18 @@ fn one_shot(args: impl IntoIterator<Item = OsString>, run: impl FnOnce(Document<
     shell_interrupt::run(|| ExitCode::from(command(args, run, stdout, stderr)))
 }
 
+fn run_document(cx: &js_engine::Context, document: Document<'_>, host: &mut Shell) -> Result<(), Error> {
+    shell_interrupt::forward(cx.termination_flag().into_atomic())
+        .map_err(|_| Error::Failed("cannot forward signals to the engine"))?;
+    checkpoint()?;
+    web_page::run_in(cx, document, host)
+}
+
 fn main() -> ExitCode {
-    one_shot(std::env::args_os().skip(1), web_page::run, io::stdout().lock(), io::stderr().lock())
+    one_shot(std::env::args_os().skip(1), |document, host| {
+        let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).map_err(|_| Error::Limit)?;
+        run_document(&cx, document, host)
+    }, io::stdout().lock(), io::stderr().lock())
 }
 
 #[cfg(test)]

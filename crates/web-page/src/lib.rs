@@ -18,11 +18,15 @@
 //! ```
 
 mod live;
+mod scripts;
 mod window;
 #[doc(inline)]
 pub use live::Page;
 
 use std::fmt;
+
+/// Script heap budget for a fresh one-shot page, in bytes.
+pub const DEFAULT_HEAP_BYTES: usize = 32 << 20;
 
 /// Dimensions in CSS pixels and device pixels per CSS pixel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -170,10 +174,10 @@ fn stylesheet_relation(rel: &str) -> Result<bool, Error> {
     Ok(stylesheet)
 }
 
-fn sheets(tree: &web_dom::Tree<'_>, path: &str, host: &mut impl Host) -> Result<web_css::Styles, Error> {
+fn sheets(tree: &web_dom::Tree<'_>, next: usize, path: &str, host: &mut impl Host,
+    styles: &mut web_css::Styles) -> Result<(), Error> {
     use web_dom::Data;
-    let mut styles = web_css::Styles::default();
-    for i in 1..tree.count() {
+    for i in next..tree.count() {
         let node = tree.node(i)?;
         let data = node.data();
         let Data::Element(element) = &*data else { continue };
@@ -195,7 +199,7 @@ fn sheets(tree: &web_dom::Tree<'_>, path: &str, host: &mut impl Host) -> Result<
             styles.add(text.as_bytes())?;
         }
     }
-    Ok(styles)
+    Ok(())
 }
 
 /// Evaluate one document on a fresh agent thread. Use [`run_in`] for multiple
@@ -207,17 +211,17 @@ fn sheets(tree: &web_dom::Tree<'_>, path: &str, host: &mut impl Host) -> Result<
 /// # Panics
 /// The engine permits only one context per thread. This entry point creates one.
 pub fn run(document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
-    let cx = js_engine::Context::new(32 << 20, false).map_err(|_| Error::Limit)?;
+    let cx = js_engine::Context::new(DEFAULT_HEAP_BYTES, false).map_err(|_| Error::Limit)?;
     run_in(&cx, document, host)
 }
 
-/// Evaluate a static document in an existing agent's heap.
+/// Evaluate a document with inline classic scripts in an existing agent's heap.
 ///
 /// # Errors
-/// Returns the first load, rendering or output error. Script execution is unsupported.
+/// Returns the first load, rendering or output error. Test reporting is unsupported.
 pub fn run_in(cx: &js_engine::Context, document: Document<'_>, host: &mut impl Host) -> Result<(), Error> {
-    if document.request == Request::Run { return Err(Error::Unsupported("page scripts")); }
-    let mut loaded = live::Loaded::load(cx, document.path, document.bytes, host)?;
+    if document.request == Request::Run { return Err(Error::Unsupported("page test reporting")); }
+    let (mut loaded, _scripts) = live::Loaded::load(cx, document.path, document.bytes, host)?;
     if document.request == Request::Dom {
         return host.present(Answer::Dom(&web_html::serialize(&loaded.tree)?));
     }

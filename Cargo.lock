@@ -419,6 +419,7 @@ dependencies = [
 name = "wsh"
 version = "0.0.0"
 dependencies = [
+ "js-engine",
  "shell-interrupt",
  "web-page",
 ]
