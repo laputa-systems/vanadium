@@ -98,6 +98,7 @@ web-text
 web-value-messages
 web-viewport-lengths
 web-wheel
+web-wheel-document
 web-wheel-messages
 web-window-events
 web-window-scroll
