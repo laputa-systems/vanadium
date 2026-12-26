@@ -2,7 +2,7 @@
 //! Its pinned realm follows the parsed tree into the live page.
 
 use super::report::Report;
-use super::{Error, window};
+use super::{Error, NavigatorIdentity, window};
 use super::window::request;
 use js_engine::{Buf, Context, EvaluationError, Gc, Goal, JsResult, Lease, Realm, Stop, Throw, Value, cell};
 
@@ -49,12 +49,23 @@ impl Scripts {
 
     pub(super) fn realm(&self) -> Gc<Realm> { self.root.realm.get() }
 
+    #[cfg(test)]
     pub(super) fn new(cx: &Context, tree: &web_dom::Tree<'_>) -> Result<Self, Error> {
+        Self::with_identity(cx, tree, NavigatorIdentity::default())
+    }
+
+    pub(super) fn set_identity(&self, cx: &Context, identity: NavigatorIdentity<'_>) -> Result<(), Error> {
+        cx.in_realm(self.realm(), || window::navigator::update(cx, identity))
+            .map_err(|_| failure(cx, "navigator update"))
+    }
+
+    pub(super) fn with_identity(cx: &Context, tree: &web_dom::Tree<'_>, identity: NavigatorIdentity<'_>)
+        -> Result<Self, Error> {
         let initialize = || -> JsResult<Self> {
             cx.poll()?;
             let realm = cx.new_realm()?;
             cx.in_realm(realm, || {
-                window::initialize(cx)?;
+                window::initialize(cx, identity)?;
                 web_api_dom::install(cx, tree)?;
                 let root = cx.heap().try_alloc(Root::new(realm, request::install(cx)?))?;
                 Ok(Self { root: root.borrow().expect("the new page root is live"), pressed: None })

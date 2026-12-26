@@ -1,5 +1,6 @@
 //! A same-origin WindowProxy forwards to the window of this document.
 
+pub(super) mod navigator;
 pub(crate) mod request;
 
 #[cfg(test)]
@@ -8,7 +9,7 @@ mod tests;
 use js_engine::{Args, Attributes, Context, Descriptor, Gc, JsResult, Object, ObjectKind, Value,
     cell};
 
-cell! { struct WindowProxy: Object { window: Value } }
+cell! { struct WindowProxy: Object { window: Value, navigator: Value } }
 
 fn target(value: Value) -> Value {
     value.downcast::<WindowProxy>().and_then(Gc::borrow)
@@ -44,16 +45,18 @@ fn queue_microtask(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     Ok(Value::undefined())
 }
 
-pub(super) fn initialize(cx: &Context) -> JsResult<()> {
+pub(super) fn initialize(cx: &Context, identity: navigator::NavigatorIdentity<'_>) -> JsResult<()> {
     let window = web_api_dom::new_window(cx, |cx| super::scripts::checkpoint(cx).map(|_| ()))?;
     let base = cx.object_base(Value::null(), Some(&PROXY))?;
-    let proxy = cx.heap().try_alloc(WindowProxy::new(base, window))?.into();
+    let proxy = cx.heap().try_alloc(WindowProxy::new(base, window, Value::undefined()))?;
     let realm = cx.realm().borrow().expect("the current realm is rooted");
     realm.global.set(window);
-    realm.global_this.set(proxy);
+    realm.global_this.set(proxy.into());
     js_engine::initialize_standard(cx)?;
+    let navigator = navigator::install(cx, identity)?;
+    proxy.borrow().expect("the realm traces its proxy").navigator.set(navigator);
     for name in ["window", "self"] {
-        cx.define_property(window, cx.key(name)?, Descriptor::data(proxy, Attributes::ENUMERABLE))?;
+        cx.define_property(window, cx.key(name)?, Descriptor::data(proxy.into(), Attributes::ENUMERABLE))?;
     }
     cx.install(window, &[
         js_engine::method("queueMicrotask", 1, queue_microtask).attributes(Attributes::ORDINARY),

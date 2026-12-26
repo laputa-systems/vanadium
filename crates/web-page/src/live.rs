@@ -1,4 +1,4 @@
-use super::{Destination, Error, Host, Loader, NetworkError, Source, TextRequest, TextResponse,
+use super::{Destination, Error, Host, Loader, NavigatorIdentity, NetworkError, Source, TextRequest, TextResponse,
     Viewport, scripts, sheets};
 use super::report::Report;
 use super::scripts::Scripts;
@@ -16,7 +16,7 @@ pub(super) struct Loaded<'a> {
     styles: web_css::Styles,
 }
 
-enum Delivery<'a> { OneShot(Option<&'a Report>), Live }
+enum Delivery<'a> { OneShot(Option<&'a Report>), Live(NavigatorIdentity<'a>) }
 
 impl<'a> Loaded<'a> {
     pub(super) fn one_shot(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
@@ -31,9 +31,9 @@ impl<'a> Loaded<'a> {
 
     fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
         initial: &[&[u16]], delivery: Delivery<'_>) -> Result<(Self, Option<Scripts>), Error> {
-        let report = match delivery {
-            Delivery::OneShot(report) => report,
-            Delivery::Live => None,
+        let (report, identity) = match delivery {
+            Delivery::OneShot(report) => (report, NavigatorIdentity::default()),
+            Delivery::Live(identity) => (None, identity),
         };
         if initial.len() > web_protocol::MAX_PRELOADS { return Err(Error::Limit); }
         let mut remaining = web_protocol::MAX_SCRIPT;
@@ -48,7 +48,7 @@ impl<'a> Loaded<'a> {
             let source = match event {
                 web_html::ParseEvent::DocumentStart => {
                     if !initial.is_empty() {
-                        let window = scripts.insert(Scripts::new(cx, tree)?);
+                        let window = scripts.insert(Scripts::with_identity(cx, tree, identity)?);
                         for &source in initial {
                             window.execute_units(cx, source)?;
                         }
@@ -78,15 +78,15 @@ impl<'a> Loaded<'a> {
             };
             let window = match &scripts {
                 Some(window) => window,
-                None => scripts.insert(Scripts::new(cx, tree)?),
+                None => scripts.insert(Scripts::with_identity(cx, tree, identity)?),
             };
             window.execute(cx, text, binding)?;
             if let Some(report) = report { report.deliver(cx, loader.host)?; }
             Ok(())
         })?;
         sheets(&tree, next, &mut loader, &mut styles)?;
-        if scripts.is_none() && matches!(delivery, Delivery::Live) {
-            scripts = Some(Scripts::new(cx, &tree)?);
+        if scripts.is_none() && matches!(delivery, Delivery::Live(_)) {
+            scripts = Some(Scripts::with_identity(cx, &tree, identity)?);
         }
         if let Some(window) = &scripts {
             window.requests().charge_load(loader.requests_left, loader.bytes_left)?;
@@ -187,9 +187,35 @@ impl<'a> Page<'a> {
     /// [`Self::load`], including execution stops.
     pub fn load_with_scripts(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
         scripts: &[&[u16]]) -> Result<Self, Error> {
-        let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts, Delivery::Live)?;
+        Self::load_with_identity(cx, path, bytes, host, scripts, NavigatorIdentity::default())
+    }
+
+    /// Set the window's navigator identity before any initialization script.
+    ///
+    /// Identity strings are copied into the page realm. Scripts and resources
+    /// follow the same order as [`Self::load_with_scripts`].
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::load_with_scripts`].
+    pub fn load_with_identity(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host,
+        scripts: &[&[u16]], identity: NavigatorIdentity<'_>) -> Result<Self, Error> {
+        let (loaded, scripts) = Loaded::load_with_scripts(cx, path, bytes, host, scripts, Delivery::Live(identity))?;
         let scripts = scripts.expect("a live document always initializes its window");
         Ok(Self { cx, loaded, scripts, scroll: scroll::Scroll::default() })
+    }
+
+    /// Update the existing navigator without executing page code.
+    ///
+    /// Existing references see the new values. The frozen languages array is
+    /// reused until its contents change. Earlier arrays remain unchanged.
+    /// This holds even for explicit preferences, where Hydrogen's DevTools
+    /// override can instead yield a fresh array on each access.
+    /// Pass [`NavigatorIdentity::default()`] to restore the standalone defaults.
+    ///
+    /// # Errors
+    /// Cancellation or allocation failure leaves the previous identity intact.
+    pub fn set_identity(&mut self, identity: NavigatorIdentity<'_>) -> Result<(), Error> {
+        self.scripts.set_identity(self.cx, identity)
     }
 
     /// Take the oldest queued text GET for this document.
