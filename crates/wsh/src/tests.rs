@@ -170,17 +170,36 @@ fn invalid_arguments_never_run_page_code() {
 }
 
 #[test]
+fn host_cancellation_without_a_signal_discards_all_output_and_allows_reuse() {
+    let page = Fixture::new();
+    let cx = js_engine::Context::new(web_page::DEFAULT_HEAP_BYTES, false).unwrap();
+    for mode in ["dom", "layout", "pixels"] {
+        let output = page.run(mode, |doc, host| {
+            cx.termination_flag().request();
+            web_page::run_in(&cx, doc, host)
+        });
+        assert_eq!(output, (130, Vec::new(), "wsh: page execution interrupted\n".into()), "{mode}");
+        assert_eq!(cx.take_stop(), None);
+    }
+    let (code, out, err) = page.run("dom", |doc, host| web_page::run_in(&cx, doc, host));
+    assert_eq!(code, 0, "{err}");
+    assert!(String::from_utf8(out).unwrap().contains("<p>input</p>"));
+}
+
+#[test]
 fn failures_discard_partial_answers() {
     let page = Fixture::new();
     for mode in ["dom", "layout", "pixels", "tests"] {
         let output = page.run(mode, |_, _| Err(Error::Unsupported("page rendering")));
         assert_eq!(output, (3, Vec::new(), "wsh: unsupported page rendering\n".into()));
+        let output = page.run(mode, |_, _| Err(Error::Interrupted));
+        assert_eq!(output, (130, Vec::new(), "wsh: page execution interrupted\n".into()));
     }
     let cancelled = page.run("dom", |_, host| {
         host.present(Answer::Dom("discarded"))?;
         Err(Error::Interrupted)
     });
-    assert_eq!(cancelled, (1, Vec::new(), "wsh: page execution interrupted\n".into()));
+    assert_eq!(cancelled, (130, Vec::new(), "wsh: page execution interrupted\n".into()));
     let (code, out, _) = page.run("dom", |_, host| {
         host.present(Answer::Dom("partial"))?;
         Err(Error::Failed("evaluation failed"))

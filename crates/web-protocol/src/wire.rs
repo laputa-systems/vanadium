@@ -77,7 +77,7 @@ impl FetchFailure {
             Failure::Resource => Ok(Self::Resource),
             Failure::Limit => Ok(Self::Limit),
             Failure::Internal => Ok(Self::Internal),
-            Failure::Exception => Err(Error::UnknownFailure(code)),
+            Failure::Exception | Failure::Interrupted => Err(Error::UnknownFailure(code)),
         }
     }
 }
@@ -130,11 +130,12 @@ impl Failure {
             Self::Limit => 3,
             Self::Internal => 4,
             Self::Exception => 5,
+            Self::Interrupted => 6,
         }
     }
 
     fn from_code(code: u8) -> Result<Self, Error> {
-        [Self::Unsupported, Self::Resource, Self::Limit, Self::Internal, Self::Exception]
+        [Self::Unsupported, Self::Resource, Self::Limit, Self::Internal, Self::Exception, Self::Interrupted]
             .into_iter().find(|reason| reason.code() == code).ok_or(Error::UnknownFailure(code))
     }
 }

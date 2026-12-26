@@ -158,7 +158,11 @@ fn command(args: impl IntoIterator<Item = OsString>, run: impl FnOnce(Document<'
         }
         Err(error) => {
             let _ = writeln!(stderr, "wsh: {error}");
-            if matches!(error, Error::Unsupported(_)) { 3 } else { 1 }
+            match error {
+                Error::Unsupported(_) => 3,
+                Error::Interrupted => 130,
+                _ => 1,
+            }
         }
     }
 }
