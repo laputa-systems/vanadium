@@ -53,6 +53,16 @@ pub const ATTRIBUTE_BUDGET: usize = 1 << 20;
 /// The HTML tokenizer admits names up to 128 UTF-8 bytes.
 pub const MAX_ATTRIBUTE_NAME: usize = 128;
 
+/// DOM §1.4 accepts arbitrary UTF-16 code units except ASCII whitespace,
+/// NUL, '/', '=' and '>'. Storage limits and UTF-8 conversion are separate.
+pub fn valid_attribute_local_name(mut units: impl Iterator<Item = u16>) -> bool {
+    let valid = |unit| match u8::try_from(unit) {
+        Ok(byte) => !byte.is_ascii_whitespace() && !matches!(byte, 0 | b'/' | b'=' | b'>'),
+        Err(_) => true,
+    };
+    units.next().is_some_and(valid) && units.all(valid)
+}
+
 /// HTML element names and attributes are stored in normalized form, in source order.
 #[derive(Debug)]
 pub struct Element {
@@ -132,8 +142,8 @@ impl Node {
         if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
             return Err(Error::Unsupported("non-normalized HTML attribute"));
         }
-        if value.is_some() && (name.is_empty() || name.contains(['\0', '\t', '\n', '\x0c', '\r', ' ', '/', '>', '='])) {
-            return Err(Error::Unsupported("InvalidCharacterError DOMException"));
+        if value.is_some() && !valid_attribute_local_name(name.encode_utf16()) {
+            return Err(Error::Unsupported("invalid attribute local name"));
         }
         let old = element.attr(name);
         if old.is_none() && value.is_none() { return Ok(remaining); }
@@ -381,6 +391,22 @@ mod tests {
         assert_eq!(node.parent(), Some(0));
         assert!(node.wrapper().same_bits(wrapper));
         assert!(node.wrapper().downcast::<js_engine::Object>().is_some());
+    }
+
+    #[test]
+    fn attribute_names_are_validated_before_storage() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        tree.append(Data::Element(Element { tag: "div".into(), attributes: Buf::new() })).unwrap();
+        let node = tree.node(1).unwrap();
+        assert!(valid_attribute_local_name([0xd800, 0x120, 0x0b].into_iter()));
+        for name in ["", "a\0", "\t", "\r", "\n", "\x0c", " ", "x/y", "=", ">"] {
+            assert!(!valid_attribute_local_name(name.encode_utf16()));
+            assert!(matches!(node.update_attribute(name, Some("x"), ATTRIBUTE_BUDGET), Err(Error::Unsupported(_))));
+            assert_eq!(node.update_attribute(name, None, ATTRIBUTE_BUDGET), Ok(ATTRIBUTE_BUDGET));
+        }
+        let Data::Element(element) = &*node.data() else { unreachable!() };
+        assert!(element.attributes.as_slice().is_empty());
     }
 
     #[test]
