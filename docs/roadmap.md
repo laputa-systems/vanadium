@@ -90,7 +90,7 @@ The first live page landed at `becc1ea`. The new shell-independent initializatio
 Inline classic scripts landed at `1bc686c`. The parser exposes a partial document at each script, drains jobs before continuing and keeps the realm alive for later evaluations. Attribute writes update subsequent layouts. The matching and inline style budgets reset for each frame.
 
 - `web-resources` loads parser-blocking external classic scripts through the existing host, shares their realm with inline scripts and accounts for resource bytes and work. Keep shell-only resources out of ordinary pages. Test errors, execution order and interruption.
-- `web-inspection` adds a typed document title request and a primitive thrown-value reply. Check versioning, direction, bounds, UTF-16 attachments, exceptional values and reply matching. A browser must never execute page code to discover the document title.
+- `web-inspection` adds typed document title and serialization requests and a primitive thrown-value reply. Check versioning, direction, bounds, UTF-16 attachments, exceptional values and reply matching. A browser must never execute page code to discover the document title.
 - `web-queries` exposes the same document title to the embedder and scripts from the live DOM. Expose parent, child and sibling element navigation on that tree. Check identity, missing nodes, wrapper reuse, order during parsing and collection.
 - `web-borders` adds solid borders to the existing block flow. Test cascaded shorthand and longhand values, box sizing, margin collapse, clipping, paint order and scale. Compare geometry and pixels with Hydrogen.
 
