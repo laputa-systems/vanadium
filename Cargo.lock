@@ -337,6 +337,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-api-dom"
+version = "0.0.0"
+dependencies = [
+ "js-engine",
+ "web-dom",
+]
+
+[[package]]
 name = "web-css"
 version = "0.0.0"
 dependencies = [
@@ -371,6 +379,7 @@ name = "web-page"
 version = "0.0.0"
 dependencies = [
  "js-engine",
+ "web-api-dom",
  "web-css",
  "web-dom",
  "web-html",

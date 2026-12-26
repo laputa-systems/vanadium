@@ -52,11 +52,21 @@ fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     Ok(Value::undefined())
 }
 
-/// Populate the current realm with its intrinsic tables and interpreter hooks.
+/// Install the standard globals and the shell's `print` function.
 ///
 /// # Errors
 /// Returns the first abrupt completion during setup.
 pub fn initialize(cx: &Context) -> JsResult<()> {
+    initialize_standard(cx)?;
+    cx.install(cx.global(), &[method("print", 1, print)])
+}
+
+/// Populate a fresh realm with ECMAScript globals and interpreter hooks.
+/// Set the realm's global `this` before calling this function.
+///
+/// # Errors
+/// Returns the first abrupt completion during setup.
+pub fn initialize_standard(cx: &Context) -> JsResult<()> {
     builtins::initialize(cx)?;
     cx.set_hooks(js_interpreter::hooks(|cx, args| {
         js_interpreter::compile_function(cx, args, |source| parse(cx, source, Goal::Script))
@@ -65,7 +75,7 @@ pub fn initialize(cx: &Context) -> JsResult<()> {
         cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, Attributes::CONSTANT))?;
     }
     cx.define_property(cx.global(), cx.key("globalThis")?, Descriptor::data(cx.global_this(), Attributes::METHOD))?;
-    cx.install(cx.global(), &[method("print", 1, print)])
+    Ok(())
 }
 
 /// An abrupt completion tagged with the stage at which it occurred.

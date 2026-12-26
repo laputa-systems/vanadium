@@ -9,6 +9,7 @@ description = "Single-document page entry point and host interface"
 [dependencies]
 js-engine = { path = "../js-engine" }
 web-dom = { path = "../web-dom" }
+web-api-dom = { path = "../web-api-dom" }
 web-html = { path = "../web-html" }
 web-css = { path = "../web-css" }
 web-layout = { path = "../web-layout" }

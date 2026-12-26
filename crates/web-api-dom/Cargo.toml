@@ -1,0 +1,14 @@
+[package]
+name = "web-api-dom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Script bindings for a live document"
+
+[dependencies]
+js-engine = { path = "../js-engine" }
+web-dom = { path = "../web-dom" }
+
+[lints]
+workspace = true

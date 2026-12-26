@@ -181,13 +181,13 @@ fn failures_leave_no_answer() {
     for source in ["<div>".repeat(web_dom::MAX_NODES), "<div></div>".repeat(web_dom::MAX_NODES),
         " ".repeat((1 << 20) + 1),
         format!("<style>{}</style>", " ".repeat((512 << 10) + 1))] {
-        assert!(matches!(sink.evaluate(source.as_bytes(), Request::Dom), Err(Error::Failed(_))));
+        assert!(matches!(sink.evaluate(source.as_bytes(), Request::Dom), Err(Error::Limit)));
     }
     let big = Document {
         path: "/a", bytes: b"", viewport: Viewport { width: u32::MAX, height: 2, scale: 2 },
         request: Request::Pixels,
     };
-    assert!(matches!(run_in(&cx, big, &mut sink), Err(Error::Failed(_))));
+    assert!(matches!(run_in(&cx, big, &mut sink), Err(Error::Limit)));
     assert_eq!(sink.presented, None);
 }
 
