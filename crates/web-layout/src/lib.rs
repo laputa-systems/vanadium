@@ -13,7 +13,7 @@
 //! ```
 
 use std::cell::Cell;
-use web_css::{Border, Color, Length, MarginTrim, Style, Styles};
+use web_css::{BackgroundClip, Border, Color, Length, MarginTrim, Style, Styles};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Result, Tree};
 
@@ -37,6 +37,7 @@ pub struct LayoutBox {
 pub struct Layout {
     boxes: Buf<LayoutBox>,
     colors: Buf<Color>,
+    background_insets: Buf<[f64; 4]>,
     borders: Buf<[Border; 4]>,
     glyphs: Buf<PositionedGlyph>,
     canvas: Color,
@@ -50,6 +51,9 @@ impl Layout {
     pub fn backgrounds(&self) -> impl Iterator<Item = (&LayoutBox, Color)> {
         self.boxes().iter().zip(self.colors.as_slice().iter().copied())
     }
+
+    /// Insets from each border box in CSS pixels, clockwise from the top.
+    pub fn background_insets(&self) -> &[[f64; 4]] { self.background_insets.as_slice() }
 
     /// Border edges in box order, clockwise from the top.
     pub fn borders(&self) -> &[[Border; 4]] { self.borders.as_slice() }
@@ -79,6 +83,7 @@ impl Margin {
 struct Block {
     rect: LayoutBox,
     background: Color,
+    background_insets: [f64; 4],
     color: Color,
     borders: [Border; 4],
     content_x: f64,
@@ -121,9 +126,13 @@ impl Limits {
 impl Block {
     fn new(i: usize, style: Style, x: f64, width: f64, height: Option<f64>) -> Result<Self> {
         let edge = |length: Length| used(length.resolve(Some(width)).unwrap_or(0.));
-        let [top, right, bottom, left] = std::array::from_fn(|i| {
-            edge(style.padding[i]) + style.border[i].device_width(1)
-        });
+        let borders = style.border.map(|border| border.device_width(1));
+        let [top, right, bottom, left] = std::array::from_fn(|i| edge(style.padding[i]) + borders[i]);
+        let background_insets = match style.background_clip {
+            BackgroundClip::Border => [0.; 4],
+            BackgroundClip::Padding => borders,
+            BackgroundClip::Content => [top, right, bottom, left],
+        };
         let [before, end, after, start] = style.margin.map(edge);
         let content = |basis, edges| {
             let inset = if style.border_box { edges } else { 0. };
@@ -156,7 +165,7 @@ impl Block {
             height: 0.,
         };
         Ok(Self {
-            rect, background: style.background, color: style.color, borders: style.border,
+            rect, background: style.background, background_insets, color: style.color, borders: style.border,
             content_x: rect.x + left, content_width: inner,
             definite_height, height_limits, before: Margin::new(before), after: Margin::new(after),
             trim: style.margin_trim, last_solid: None, children_end: top, collapses_bottom: false,
@@ -354,7 +363,8 @@ fn rebuild(
         }
     }
     let mut output = Layout {
-        boxes: Buf::new(), colors: Buf::new(), borders: Buf::new(), glyphs: Buf::new(), canvas,
+        boxes: Buf::new(), colors: Buf::new(), background_insets: Buf::new(),
+        borders: Buf::new(), glyphs: Buf::new(), canvas,
     };
     for (i, entry) in arena.iter().enumerate() {
         if let Some(mut block) = entry.get() {
@@ -380,6 +390,7 @@ fn rebuild(
             }
             output.boxes.push(block.rect);
             output.colors.push(block.background);
+            output.background_insets.push(block.background_insets);
             output.borders.push(block.borders);
         }
     }
@@ -416,8 +427,29 @@ mod tests {
             border: [1., 2., 3., 4.].map(|width| Border { width, color: Color::default() }),
             color: Color([0, 0, 0, 255]),
             background: Color::default(),
+            background_clip: BackgroundClip::default(),
             border_box: true,
         }
+    }
+
+    #[test]
+    fn background_clip_uses_resolved_edges_without_changing_the_border_box() -> Result<()> {
+        let mut style = bordered();
+        style.padding = [Length::Percent(2.), Length::Px(3.5), Length::Px(7.), Length::Px(8.25)];
+        style.border[0].width = 1.75;
+        for (clip, expected) in [
+            (BackgroundClip::Border, [0.; 4]),
+            (BackgroundClip::Padding, [1., 2., 3., 4.]),
+            (BackgroundClip::Content, [3., 5.5, 10., 12.25]),
+        ] {
+            style.background_clip = clip;
+            let mut block = Block::new(1, style, 0., 100., None)?;
+            block.finish_stack(Margin::default(), false)?;
+            assert_eq!(block.background_insets, expected);
+            assert_eq!((block.rect.width, block.rect.height), (24., 20.));
+            assert_eq!((block.content_x, block.content_width), (12.25, 6.25));
+        }
+        Ok(())
     }
 
     #[test]
