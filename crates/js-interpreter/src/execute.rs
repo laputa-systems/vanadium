@@ -48,6 +48,7 @@ fn resolve(cx: &Context, mut scope: Gc<Environment>, key: Key) -> JsResult<Optio
 }
 
 use functions::{closure, enter};
+pub use modules::evaluate_module;
 
 pub fn hooks() -> js_runtime::Hooks {
     js_runtime::Hooks {

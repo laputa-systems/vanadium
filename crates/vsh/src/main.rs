@@ -2,7 +2,7 @@
 
 mod host;
 
-use js_engine::{Context, Gc, Goal, JsError, JsResult, Stop, Throw, Value};
+use js_engine::{Context, EvaluationError, Gc, Goal, JsError, JsResult, Stop, Throw, Value};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -60,10 +60,14 @@ fn run() -> ExitCode {
             Err(error) => return usage(&format!("{path}: {error}")),
         };
         let source: Vec<_> = text.encode_utf16().collect();
-        let mut phase = "parse";
-        let result = js_engine::evaluate(&cx, &source, goal, &mut phase)
-            .and_then(|_| cx.run_jobs()).and_then(|_| cx.poll());
-        if let Err(error) = result { return report(&cx, phase, error); }
+        match js_engine::evaluate(&cx, &source, goal) {
+            Err(EvaluationError::Parse(error)) => return report(&cx, "parse", error),
+            Err(EvaluationError::Runtime(error)) => return report(&cx, "runtime", error),
+            Ok(_) => {}
+        }
+        if let Err(error) = cx.run_jobs().and_then(|_| cx.poll()) {
+            return report(&cx, "runtime", error);
+        }
     }
     ExitCode::SUCCESS
 }

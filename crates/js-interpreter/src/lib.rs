@@ -3,7 +3,7 @@
 mod compile;
 mod execute;
 #[doc(inline)]
-pub use execute::hooks;
+pub use execute::{evaluate_module, hooks};
 
 use std::cell::Cell;
 use js_parser::Op;

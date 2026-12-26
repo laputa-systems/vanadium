@@ -1,8 +1,24 @@
+//! Create a realm, evaluate UTF-16 sources, and drain its jobs explicitly.
+//!
+//! ```
+//! use js_engine::{Context, Goal, evaluate, initialize};
+//! let cx = Context::new(4 << 20, false)?;
+//! initialize(&cx)?;
+//! let result = evaluate(&cx, &[49, 43, 50], Goal::Script)?;
+//! assert_eq!(result.as_number(), Some(3.));
+//! cx.run_jobs()?;
+//! # Ok::<(), js_engine::Throw>(())
+//! ```
+
 mod builtins;
 
 #[doc(inline)]
 pub use js_parser::Goal;
-pub use js_runtime::*;
+#[doc(inline)]
+pub use js_runtime::{
+    Args, ArrayBuffer, Attributes, Builtin, Context, Descriptor, Entry, Function, Gc, JsError,
+    JsResult, Key, Object, Realm, Stop, TerminationFlag, Throw, Value, cell, method,
+};
 
 fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let text = cx.to_string(args.get(0))?;
@@ -10,6 +26,10 @@ fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     Ok(Value::undefined())
 }
 
+/// Populate the current realm with its intrinsic tables and interpreter hooks.
+///
+/// # Errors
+/// Returns the first abrupt completion during setup.
 pub fn initialize(cx: &Context) -> JsResult<()> {
     builtins::initialize(cx)?;
     cx.set_hooks(js_interpreter::hooks());
@@ -20,37 +40,99 @@ pub fn initialize(cx: &Context) -> JsResult<()> {
     cx.install(cx.global(), &[method("print", 1, print)])
 }
 
-pub fn evaluate(cx: &Context, source: &[u16], goal: Goal, phase: &mut &'static str) -> JsResult<Value> {
+/// An abrupt completion tagged with the stage at which it occurred.
+#[derive(Debug)]
+pub enum EvaluationError { Parse(Throw), Runtime(Throw) }
+
+impl std::fmt::Display for EvaluationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse(error) => write!(f, "parse: {error}"),
+            Self::Runtime(error) => write!(f, "runtime: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EvaluationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self { Self::Parse(error) | Self::Runtime(error) => Some(error) }
+    }
+}
+
+impl From<EvaluationError> for Throw {
+    fn from(value: EvaluationError) -> Self {
+        match value { EvaluationError::Parse(error) | EvaluationError::Runtime(error) => error }
+    }
+}
+
+fn parse(cx: &Context, source: &[u16], goal: Goal) -> JsResult<js_parser::Program> {
     use js_parser::ErrorKind;
-    *phase = "parse";
+    cx.poll()?;
     let parsed = js_parser::parse(source, goal, 48,
         |pattern, flags| js_regexp::Regex::compile(pattern, flags, 32, || cx.poll()).map(|_| ()).map_err(|e| match e {
             js_regexp::Error::Syntax { reason, .. } => ErrorKind::Syntax(reason.as_str()),
             js_regexp::Error::Unsupported(feature) => ErrorKind::Unsupported(feature.as_str()),
-            js_regexp::Error::Limit(limit) => ErrorKind::Unsupported(limit.as_str()),
+            js_regexp::Error::Limit(_) => ErrorKind::Limit,
             js_regexp::Error::Stop(_) => ErrorKind::Stopped,
         }),
         || cx.poll().map_err(|_| ErrorKind::Stopped));
-    cx.poll()?;
-    let program = parsed.map_err(|error| match error.kind {
+    parsed.map_err(|error| match error.kind {
         ErrorKind::Unsupported(name) => cx.unsupported(name),
         ErrorKind::Syntax(message) => cx.syntax_error(message),
         ErrorKind::Limit => cx.range_error("Maximum call stack size exceeded"),
-        ErrorKind::Stopped => cx.unsupported("parse interrupted"),
-    })?;
-    *phase = "runtime";
-    if goal == Goal::Module { return Err(cx.unsupported("modules")); }
-    js_interpreter::evaluate(cx, &program, cx.utf16(source)?)
+        ErrorKind::Stopped => cx.poll().expect_err("both parser callbacks stop only on a pending stop"),
+    })
+}
+
+/// Run one source in the current realm. The host controls the next job checkpoint.
+///
+/// # Errors
+/// Preserves the phase of an exception or uncatchable stop. At the outermost
+/// boundary check [`Context::take_stop`] before describing any exception.
+pub fn evaluate(cx: &Context, source: &[u16], goal: Goal) -> Result<Value, EvaluationError> {
+    let program = parse(cx, source, goal).map_err(EvaluationError::Parse)?;
+    let run = || {
+        cx.poll()?;
+        let source = cx.utf16(source)?;
+        let value = if goal == Goal::Module {
+            js_interpreter::evaluate_module(cx, &program, source)?
+        } else {
+            js_interpreter::evaluate(cx, &program, source)?
+        };
+        cx.poll()?;
+        Ok(value)
+    };
+    run().map_err(EvaluationError::Runtime)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use js_runtime::{Buf, Hooks};
 
     fn script(cx: &Context, text: &str) -> JsResult<Value> {
         let mut source = Buf::new();
         for c in text.encode_utf16() { source.push(c); }
-        evaluate(cx, source.as_slice(), Goal::Script, &mut "parse")
+        evaluate(cx, source.as_slice(), Goal::Script).map_err(Throw::from)
+    }
+
+    #[test]
+    fn distinguish_parse_failures_runtime_exceptions_and_stops() -> JsResult<()> {
+        let cx = Context::new(4 << 20, false)?;
+        initialize(&cx)?;
+        let run = |text: &str| {
+            let mut source = Buf::new();
+            for c in text.encode_utf16() { source.push(c); }
+            evaluate(&cx, source.as_slice(), Goal::Script)
+        };
+        assert!(matches!(run("var ;"), Err(EvaluationError::Parse(_))));
+        assert!(matches!(run("throw 'bad'"), Err(EvaluationError::Runtime(_))));
+        cx.set_hooks(Hooks { eval: |cx, _| Err(cx.unsupported("evaluation disabled")), ..cx.hooks() });
+        let failure = run("try { eval('') } catch (e) {}").unwrap_err();
+        assert!(Throw::from(failure).exception().is_err());
+        assert_eq!(cx.take_stop(), Some(Stop::Unsupported("evaluation disabled")));
+        assert_eq!(run("1 + 1")?.as_number(), Some(2.));
+        Ok(())
     }
 
     #[test]
