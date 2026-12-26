@@ -8,7 +8,15 @@ use js_engine::{Buf, Context, EvaluationError, Gc, Goal, JsResult, Lease, Realm,
 
 cell! { struct Root { realm: Gc<Realm>, requests: Gc<request::Queue> } }
 
-pub(super) struct Scripts(Lease<Root>);
+pub(super) struct Press {
+    pub target: usize,
+    pub count: u8,
+}
+
+pub(super) struct Scripts {
+    root: Lease<Root>,
+    pub pressed: Option<Press>,
+}
 
 pub(super) fn failure(cx: &Context, reason: &'static str) -> Error {
     match cx.take_stop() {
@@ -36,10 +44,10 @@ pub(super) fn checkpoint(cx: &Context) -> JsResult<bool> {
 
 impl Scripts {
     pub(super) fn requests(&self) -> Lease<request::Queue> {
-        self.0.requests.get().borrow().expect("the page pins its request queue")
+        self.root.requests.get().borrow().expect("the page pins its request queue")
     }
 
-    pub(super) fn realm(&self) -> Gc<Realm> { self.0.realm.get() }
+    pub(super) fn realm(&self) -> Gc<Realm> { self.root.realm.get() }
 
     pub(super) fn new(cx: &Context, tree: &web_dom::Tree<'_>) -> Result<Self, Error> {
         let initialize = || -> JsResult<Self> {
@@ -49,7 +57,7 @@ impl Scripts {
                 window::initialize(cx)?;
                 web_api_dom::install(cx, tree)?;
                 let root = cx.heap().try_alloc(Root::new(realm, request::install(cx)?))?;
-                Ok(Self(root.borrow().expect("the new page root is live")))
+                Ok(Self { root: root.borrow().expect("the new page root is live"), pressed: None })
             })
         };
         initialize().map_err(|_| failure(cx, "page initialization"))
@@ -80,7 +88,7 @@ impl Scripts {
 
     fn run(&self, cx: &Context, source: &[u16], report: Option<&Report>) -> Result<(), Error> {
         poll(cx)?;
-        let failed = cx.in_realm(self.0.realm.get(), || -> JsResult<bool> {
+        let failed = cx.in_realm(self.realm(), || -> JsResult<bool> {
             let result = js_engine::evaluate(cx, source, Goal::Script).map_err(Throw::from);
             let result = match report {
                 Some(report) => result.and_then(|script| {
@@ -101,8 +109,17 @@ impl Scripts {
         Ok(())
     }
 
+    pub(super) fn event(&self, cx: &Context, dispatch: impl FnOnce(&Context) -> JsResult<()>) -> Result<(), Error> {
+        cx.in_realm(self.realm(), || {
+            cx.poll()?;
+            dispatch(cx)?;
+            checkpoint(cx)?;
+            cx.poll()
+        }).map_err(|_| failure(cx, "DOM event delivery"))
+    }
+
     pub(super) fn evaluate(&self, cx: &Context, source: &[u16]) -> Result<Value, EvaluationError> {
-        cx.in_realm(self.0.realm.get(), || {
+        cx.in_realm(self.realm(), || {
             let result = js_engine::evaluate(cx, source, Goal::Script);
             cx.poll()?;
             cx.run_jobs()?;

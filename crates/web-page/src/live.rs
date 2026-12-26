@@ -6,6 +6,7 @@ use super::text::{Font, Masks};
 use std::num::NonZeroU64;
 use js_engine::{Buf, Context, EvaluationError, Value};
 
+mod input;
 mod inspection;
 
 #[derive(Debug)]
@@ -88,6 +89,8 @@ impl<'a> Loaded<'a> {
         }
         if let Some(window) = &scripts {
             window.requests().charge_load(loader.requests_left, loader.bytes_left)?;
+            window.event(cx, web_api_dom::complete)?;
+            if let Some(report) = report { report.deliver(cx, loader.host)?; }
         }
         Ok((Self { tree, styles }, scripts))
     }
@@ -146,6 +149,7 @@ impl std::fmt::Debug for Page<'_> {
 impl<'a> Page<'a> {
     /// Parse HTML, load author styles once and bind the tree to a fresh window.
     /// Inline and external classic scripts run in parser order with a job checkpoint after each.
+    /// After parsing, the document becomes complete and runs its readiness callbacks and jobs.
     /// Ordinary exceptions end the current script or job. Error events are not dispatched.
     /// The host, decoded document path and input bytes are borrowed only for loading.
     ///
