@@ -362,7 +362,7 @@ mod tests {
     #[test]
     fn rejects_invalid_literals_and_unsupported_expressions() {
         for input in [
-            "currentcolor", "dark gray", "bluish", "#12345", "#ggg", "rgb()", "rgb(0 0)",
+            "current-color", "dark gray", "bluish", "#12345", "#ggg", "rgb()", "rgb(0 0)",
             "rgb(1 2 3 4)", "rgb(1 2 3 /)", "rgb(1 2 3/0/0)", "rgb(1,2,3,)", "rgb(1,,3)",
             "rgb(1%, 2, 3)", "rgb(1, 2 3)", "rgb(1 2 3, 1)", "rgb(1,2,3 / 40%)",
             "rgba(1,2,none)", "rgba(1,2,3,none)", "rgb(1. 2 3)", "rgb(1.e2 2 3)",
@@ -384,7 +384,7 @@ mod tests {
         let element = Element { tag: "div".into(), attributes: Buf::new() };
         let mut cascade = Cascade::user_agent(&element);
         cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
-        assert_eq!(cascade.style.background, Color([0, 51, 255, 255]));
+        assert_eq!(cascade.compute(None).background, Color([0, 51, 255, 255]));
         assert!(styles.add(b"div {background: rgb(1/**/2,0,0)}").is_err());
         Ok(())
     }
@@ -398,10 +398,10 @@ mod tests {
         cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
         let inline = declarations("background: RGBA(255, 0, 0, 50%)")?;
         cascade.apply(inline.as_slice(), Source::Inline);
-        assert_eq!(cascade.style.background, Color([0, 0, 255, 255]));
+        assert_eq!(cascade.compute(None).background, Color([0, 0, 255, 255]));
         let inline = declarations("background: HWB(0 0% 0% / .5) !important")?;
         cascade.apply(inline.as_slice(), Source::Inline);
-        assert_eq!(cascade.style.background, Color([255, 0, 0, 128]));
+        assert_eq!(cascade.compute(None).background, Color([255, 0, 0, 128]));
         Ok(())
     }
 }

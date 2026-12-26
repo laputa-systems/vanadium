@@ -7,11 +7,15 @@
 //! # Ok::<(), web_dom::Error>(())
 //! ```
 
+mod border;
 mod color;
 mod selector;
 mod syntax;
 mod values;
 
+#[doc(inline)]
+pub use border::Border;
+use border::{Component, Ink, Specified};
 use selector::{Selector, charge};
 pub use values::{Color, Length};
 use values::{LengthKind, length};
@@ -26,13 +30,17 @@ pub struct Style {
     pub height: Length,
     pub margin: [Length; 4],
     pub padding: [Length; 4],
+    pub border: [Border; 4],
+    pub color: Color,
     pub background: Color,
     pub border_box: bool,
 }
 
 #[derive(Debug)]
 enum Property {
-    Background(Color),
+    Background(Ink),
+    Foreground(Ink),
+    Border(usize, Component),
     Width(Length),
     Height(Length),
     Margin(usize, Length),
@@ -65,6 +73,20 @@ fn edge_values(value: &str) -> impl Iterator<Item = &str> {
     }).filter(|part| !part.is_empty())
 }
 
+fn side(name: &str) -> Option<usize> {
+    ["top", "right", "bottom", "left"].iter().position(|s| *s == name)
+}
+
+fn four_sides<T: Copy>(value: &str, parse: impl Fn(&str) -> Result<T>) -> Result<[T; 4]> {
+    let mut parts = edge_values(value);
+    let top = parse(parts.next().ok_or(Unsupported("empty CSS shorthand"))?)?;
+    let right = parts.next().map(&parse).transpose()?.unwrap_or(top);
+    let bottom = parts.next().map(&parse).transpose()?.unwrap_or(top);
+    let left = parts.next().map(parse).transpose()?.unwrap_or(right);
+    if parts.next().is_some() { return Err(Unsupported("CSS edge shorthand")); }
+    Ok([top, right, bottom, left])
+}
+
 fn declarations(input: &str) -> Result<Buf<Declaration>> {
     if input.contains(['\'', '"']) { return Err(Unsupported("CSS declaration string")); }
     let mut out = Buf::new();
@@ -78,24 +100,20 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
             _ => (value.trim_ascii(), false),
         };
         let property = match name {
-            "background-color" | "background" => Property::Background(color::parse(value)?),
+            "background-color" | "background" => Property::Background(Ink::parse(value)?),
+            "color" => Property::Foreground(Ink::parse(value)?),
+            _ if name == "border" || name.starts_with("border-") => {
+                border::expand(name, value, important, &mut out)?;
+                continue;
+            }
             "width" => Property::Width(length(value, LengthKind::Size)?),
             "height" => Property::Height(length(value, LengthKind::Size)?),
             "display" if matches!(value, "block" | "none") => Property::Display(value == "block"),
             "box-sizing" if matches!(value, "border-box" | "content-box") => Property::BorderBox(value == "border-box"),
             "margin" | "padding" => {
                 let kind = if name == "margin" { LengthKind::Margin } else { LengthKind::Padding };
-                let mut sides = [Length::Auto; 4];
-                let mut count = 0;
-                for part in edge_values(value) {
-                    if count == 4 { return Err(Unsupported("CSS edge shorthand")); }
-                    sides[count] = length(part, kind)?;
-                    count += 1;
-                }
-                if count == 0 { return Err(Unsupported("empty CSS shorthand")); }
-                if count == 1 { sides[1] = sides[0]; }
-                if count < 3 { sides[2] = sides[0]; }
-                if count < 4 { sides[3] = sides[1]; }
+                let sides = four_sides(value, |part| length(part, kind))?;
+                if out.as_slice().len() + sides.len() > 256 { return Err(Limit); }
                 for (i, n) in sides.into_iter().enumerate() {
                     let property = if matches!(kind, LengthKind::Margin) {
                         Property::Margin(i, n)
@@ -107,9 +125,8 @@ fn declarations(input: &str) -> Result<Buf<Declaration>> {
                 continue;
             }
             _ => {
-                let (group, side) = name.split_once('-').ok_or(Unsupported("CSS property"))?;
-                let i = ["top", "right", "bottom", "left"].iter().position(|s| *s == side)
-                    .ok_or(Unsupported("CSS property"))?;
+                let (group, edge) = name.split_once('-').ok_or(Unsupported("CSS property"))?;
+                let i = side(edge).ok_or(Unsupported("CSS property"))?;
                 match group {
                     "margin" => Property::Margin(i, length(value, LengthKind::Margin)?),
                     "padding" => Property::Padding(i, length(value, LengthKind::Padding)?),
@@ -132,7 +149,10 @@ type Rank = (bool, Source);
 
 struct Cascade {
     style: Style,
-    ranks: [Rank; 13],
+    foreground: Ink,
+    background: Ink,
+    borders: [Specified; 4],
+    ranks: [Rank; 26],
 }
 
 impl Cascade {
@@ -149,10 +169,28 @@ impl Cascade {
             height: Length::Auto,
             margin,
             padding: [Length::Px(0.); 4],
+            border: [Border::default(); 4],
+            color: Color([0, 0, 0, 255]),
             background: Color::default(),
             border_box: false,
         };
-        Self { style, ranks: [(false, Source::Sheet([0; 3])); 13] }
+        Self {
+            style,
+            foreground: Ink::Current,
+            background: Ink::Literal(Color::default()),
+            borders: [Specified::default(); 4],
+            ranks: [(false, Source::Sheet([0; 3])); 26],
+        }
+    }
+
+    fn compute(&self, inherited: Option<Color>) -> Style {
+        let color = self.foreground.resolve(inherited.unwrap_or(self.style.color));
+        Style {
+            color,
+            background: self.background.resolve(color),
+            border: self.borders.map(|b| b.compute(color)),
+            ..self.style
+        }
     }
 
     fn apply(&mut self, declarations: &[Declaration], source: Source) {
@@ -164,13 +202,17 @@ impl Cascade {
                 true
             };
             match declaration.property {
-                Property::Background(value) if wins(0) => self.style.background = value,
+                Property::Background(value) if wins(0) => self.background = value,
                 Property::Width(value) if wins(1) => self.style.width = value,
                 Property::Height(value) if wins(2) => self.style.height = value,
                 Property::Display(value) if wins(3) => self.style.visible = value,
                 Property::BorderBox(value) if wins(4) => self.style.border_box = value,
                 Property::Margin(i, value) if wins(5 + i) => self.style.margin[i] = value,
                 Property::Padding(i, value) if wins(9 + i) => self.style.padding[i] = value,
+                Property::Foreground(value) if wins(13) => self.foreground = value,
+                Property::Border(i, Component::Width(w)) if wins(14 + i) => self.borders[i].width = w,
+                Property::Border(i, Component::Solid(s)) if wins(18 + i) => self.borders[i].solid = s,
+                Property::Border(i, Component::Color(c)) if wins(22 + i) => self.borders[i].color = c,
                 _ => {}
             }
         }
@@ -232,11 +274,12 @@ impl Styles {
         declarations(&syntax::uncomment(text)?)
     }
 
-    /// Resolve the element at a document index. Non-elements produce no style.
+    /// Resolve the element at a document index with the parent's computed foreground color.
+    /// The root uses the default canvas text color. Non-elements produce no style.
     ///
     /// # Errors
     /// Rejects unsupported styles, invalid indices and excessive matching work.
-    pub fn resolve(&mut self, tree: &Tree<'_>, i: usize) -> Result<Option<Style>> {
+    pub fn resolve(&mut self, tree: &Tree<'_>, i: usize, inherited: Option<Color>) -> Result<Option<Style>> {
         let data = tree.node(i)?.data();
         let Data::Element(element) = &*data else { return Ok(None) };
         if ["dir", "align", "bgcolor", "background", "text", "popover", "inert", "leftmargin", "topmargin",
@@ -259,7 +302,7 @@ impl Styles {
         if let Some(text) = element.attr("style") {
             cascade.apply(self.inline(text)?.as_slice(), Source::Inline);
         }
-        Ok(Some(cascade.style))
+        Ok(Some(cascade.compute(inherited)))
     }
 }
 

@@ -13,7 +13,7 @@
 //! ```
 
 use std::cell::Cell;
-use web_css::{Color, Length, Style, Styles};
+use web_css::{Border, Color, Length, Style, Styles};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Result, Tree};
 
@@ -32,6 +32,7 @@ pub struct LayoutBox {
 pub struct Layout {
     boxes: Buf<LayoutBox>,
     colors: Buf<Color>,
+    borders: Buf<[Border; 4]>,
     canvas: Color,
 }
 
@@ -43,6 +44,9 @@ impl Layout {
     pub fn backgrounds(&self) -> impl Iterator<Item = (&LayoutBox, Color)> {
         self.boxes().iter().zip(self.colors.as_slice().iter().copied())
     }
+
+    /// Border edges in box order, clockwise from the top.
+    pub fn borders(&self) -> &[[Border; 4]] { self.borders.as_slice() }
 
     /// The root or propagated body background for the entire viewport.
     pub fn canvas(&self) -> Color { self.canvas }
@@ -66,6 +70,8 @@ impl Margin {
 struct Block {
     rect: LayoutBox,
     background: Color,
+    color: Color,
+    borders: [Border; 4],
     content_x: f64,
     content_width: f64,
     definite_height: Option<f64>,
@@ -87,7 +93,9 @@ fn used(n: f64) -> f64 { (n * 64.).trunc() / 64. }
 impl Block {
     fn new(i: usize, style: Style, x: f64, width: f64, height: Option<f64>) -> Result<Self> {
         let edge = |length: Length| used(length.resolve(Some(width)).unwrap_or(0.));
-        let [top, right, bottom, left] = style.padding.map(edge);
+        let [top, right, bottom, left] = std::array::from_fn(|i| {
+            edge(style.padding[i]) + style.border[i].device_width(1)
+        });
         let [before, end, after, start] = style.margin.map(edge);
         let specified = style.width.resolve(Some(width)).map(used);
         let inner = match specified {
@@ -112,7 +120,8 @@ impl Block {
             height: 0.,
         };
         Ok(Self {
-            rect, background: style.background, content_x: rect.x + left, content_width: inner,
+            rect, background: style.background, color: style.color, borders: style.border,
+            content_x: rect.x + left, content_width: inner,
             definite_height, before: Margin::new(before), after: Margin::new(after),
             top, bottom, through: false,
         })
@@ -196,12 +205,16 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
             Some(parent) if parent < i => parent,
             _ => return Err(Limit),
         };
-        let style = styles.resolve(tree, i)?;
+        let parent_block = if parent == 0 {
+            None
+        } else {
+            blocks.as_slice().get(parent).ok_or(Limit)?.get()
+        };
+        let style = styles.resolve(tree, i, parent_block.map(|p| p.color))?;
         let container = if parent == 0 {
             Some((0., f64::from(width), Some(f64::from(height))))
         } else {
-            blocks.as_slice().get(parent).ok_or(Limit)?.get()
-                .map(|p| (p.content_x, p.content_width, p.definite_height))
+            parent_block.map(|p| (p.content_x, p.content_width, p.definite_height))
         };
         let mut result = None;
         if let Some((x, w, h)) = container {
@@ -234,7 +247,7 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
             entry.set(Some(block));
         }
     }
-    let mut output = Layout { boxes: Buf::new(), colors: Buf::new(), canvas };
+    let mut output = Layout { boxes: Buf::new(), colors: Buf::new(), borders: Buf::new(), canvas };
     for (i, entry) in arena.iter().enumerate() {
         if let Some(mut block) = entry.get() {
             let offset = if i == root {
@@ -253,6 +266,7 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
             entry.set(Some(block));
             output.boxes.push(block.rect);
             output.colors.push(block.background);
+            output.borders.push(block.borders);
         }
     }
     Ok(output)
@@ -266,5 +280,63 @@ fn visible_elements_need_their_own_formatting_even_when_empty() {
     }
     for tag in ["html", "body", "p", "section", "div", "article", "main", "aside"] {
         assert_eq!(check_block(tag), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bordered() -> Style {
+        Style {
+            visible: true,
+            width: Length::Px(24.),
+            height: Length::Px(20.),
+            margin: [Length::Px(0.); 4],
+            padding: [Length::Px(2.); 4],
+            border: [1., 2., 3., 4.].map(|width| Border { width, color: Color::default() }),
+            color: Color([0, 0, 0, 255]),
+            background: Color::default(),
+            border_box: true,
+        }
+    }
+
+    #[test]
+    fn transparent_borders_reduce_the_containing_block_and_separate_margins() -> Result<()> {
+        let block = Block::new(1, bordered(), 0., 100., None)?;
+        assert_eq!(block.rect.width, 24.);
+        assert_eq!(block.content_x, 6.);
+        assert_eq!(block.content_width, 14.);
+        assert_eq!(block.definite_height, Some(12.));
+        assert_eq!((block.top, block.bottom), (3., 5.));
+
+        let mut style = bordered();
+        style.border_box = false;
+        style.padding = [Length::Px(0.); 4];
+        let content = Block::new(1, style, 0., 100., None)?;
+        assert_eq!(content.rect.width, 30.);
+        assert_eq!(content.content_width, 24.);
+        assert_eq!(content.definite_height, Some(20.));
+        assert_eq!((content.top, content.bottom), (1., 3.));
+        Ok(())
+    }
+
+    #[test]
+    fn auto_margins_and_undersized_border_boxes_preserve_the_edges() -> Result<()> {
+        let mut style = bordered();
+        style.margin = [Length::Auto; 4];
+        style.width = Length::Px(1.);
+        style.height = Length::Percent(1.);
+        let block = Block::new(1, style, 0., 100., Some(100.))?;
+        assert_eq!(block.rect.x, 45.);
+        assert_eq!(block.rect.width, 10.);
+        assert_eq!(block.content_width, 0.);
+        assert_eq!(block.definite_height, Some(0.));
+        style.width = Length::Auto;
+        let block = Block::new(1, style, 0., 100., None)?;
+        assert_eq!(block.rect.width, 100.);
+        assert_eq!(block.content_width, 90.);
+        assert_eq!(block.definite_height, None);
+        Ok(())
     }
 }
