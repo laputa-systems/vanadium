@@ -25,6 +25,16 @@ pub use live::Page;
 #[doc(inline)]
 pub use web_protocol::Destination;
 
+/// Host interfaces and data for [`Page::render_with_text`].
+pub mod text {
+    #[doc(inline)]
+    pub use web_dom::{Error, Result};
+    #[doc(inline)]
+    pub use web_layout::{Font, Glyph, Metrics};
+    #[doc(inline)]
+    pub use web_paint::{Mask, Masks};
+}
+
 use std::fmt;
 
 /// Script heap budget for a fresh one-shot page, in bytes.

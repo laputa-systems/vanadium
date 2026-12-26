@@ -1,4 +1,5 @@
 use super::{Destination, Error, Host, Loader, Viewport, scripts::Scripts, sheets};
+use super::text::{Font, Masks};
 use js_engine::{Buf, Context, EvaluationError, Value};
 
 #[derive(Debug)]
@@ -160,6 +161,27 @@ impl<'a> Page<'a> {
     /// Returns unsupported rendering features and layout or paint budget failures.
     pub fn render(&mut self, viewport: Viewport) -> Result<Buf<u8>, Error> {
         self.loaded.render(viewport)
+    }
+
+    /// Render straight RGBA over white using one host face for shaping and glyph coverage.
+    /// The face is borrowed only for this frame. Its callbacks must not run page code.
+    ///
+    /// ```
+    /// # use web_page::text::{Font, Masks};
+    /// # fn draw(page: &mut web_page::Page<'_>, font: &mut (impl Font + Masks)) -> Result<(), web_page::Error> {
+    /// let view = web_page::Viewport { width: 800, height: 600, scale: 1 };
+    /// let frame = page.render_with_text(view, font)?;
+    /// assert_eq!(frame.as_slice().len(), 800 * 600 * 4);
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    /// Returns the first layout, font or paint error. Visible text requires scale one.
+    pub fn render_with_text(&mut self, viewport: Viewport, font: &mut (impl Font + Masks)) -> Result<Buf<u8>, Error> {
+        let Viewport { width, height, scale } = viewport;
+        let layout = web_layout::layout_with_font(&self.loaded.tree, &mut self.loaded.styles, width, height, font)?;
+        Ok(web_paint::paint_with_masks(&layout, width, height, scale, font)?)
     }
 
     /// Evaluate a UTF-16 classic script and run the agent's job checkpoint.
