@@ -341,6 +341,59 @@ mod tests {
     }
 
     #[test]
+    fn iterator_math_and_pause_have_standard_descriptors() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        let atomics = cx.intrinsic(Intrinsic::Atomics);
+        assert!(atomics.same_bits(cx.get(cx.global(), cx.key("Atomics")?)?));
+        assert!(!cx.is_callable(atomics) && !cx.is_constructor(atomics));
+        for (id, key) in [
+            (Intrinsic::Iterator, "zip"), (Intrinsic::Iterator, "zipKeyed"),
+            (Intrinsic::IteratorPrototype, "join"), (Intrinsic::IteratorPrototype, "includes"),
+            (Intrinsic::Math, "sumPrecise"), (Intrinsic::Atomics, "pause"),
+        ] {
+            let method = cx.get(cx.intrinsic(id), cx.key(key)?)?;
+            assert!(cx.is_callable(method) && !cx.is_constructor(method), "{key}");
+        }
+        let descriptors = script(&cx, r#"
+            function data(owner, key, value, writable) {
+                var d = Object.getOwnPropertyDescriptor(owner, key);
+                return d && d.value === value && d.writable === writable && !d.enumerable && d.configurable;
+            }
+            function method(owner, key, length) {
+                var f = owner[key];
+                return typeof f === "function" && data(owner, key, f, true) &&
+                    data(f, "name", key, false) && data(f, "length", length, false);
+            }
+            method(Iterator, "zip", 1) && method(Iterator, "zipKeyed", 1) &&
+            method(Iterator.prototype, "join", 1) && method(Iterator.prototype, "includes", 1) &&
+            method(Math, "sumPrecise", 1) && method(Atomics, "pause", 0) &&
+            data(globalThis, "Atomics", Atomics, true) &&
+            data(Atomics, Symbol.toStringTag, "Atomics", false) &&
+            Object.getPrototypeOf(Atomics) === Object.prototype &&
+            typeof Atomics === "object" && typeof SharedArrayBuffer === "undefined" &&
+            !("wait" in Atomics) && !("notify" in Atomics)
+        "#)?;
+        assert_eq!(descriptors.as_bool(), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_methods_can_falsely_satisfy_a_type_error_check() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        let receiver = cx.object()?;
+        cx.define(cx.global(), cx.key("receiver")?, receiver)?;
+        let check = "try { receiver.pending() } catch (e) { e instanceof TypeError }";
+        assert_eq!(script(&cx, check)?.as_bool(), Some(true));
+        const TABLE: &[Entry] = &[unsupported_method("pending", 1, "receiver.pending")];
+        cx.defer(receiver, TABLE)?;
+        assert!(script(&cx, check).unwrap_err().exception().is_err());
+        assert_eq!(cx.take_stop(), Some(Stop::Unsupported("receiver.pending")));
+        Ok(())
+    }
+
+    #[test]
     fn hidden_prototypes_and_module_hooks_are_installed() -> JsResult<()> {
         let cx = Context::new(8 << 20, false)?;
         initialize(&cx)?;

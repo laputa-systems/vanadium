@@ -1,9 +1,15 @@
 //! Intrinsic tables for typed-array.
 
 use js_runtime::{
-    Attributes, Constructor, Entry, EntryKey, EntryValue, Intrinsic, Symbol, constructor, getter,
-    unsupported_method,
+    Attributes, Constructor, Entry, EntryKey, EntryValue, Intrinsic, Symbol, constant, constructor,
+    getter, unsupported_method,
 };
+
+/// Atomics.pause is available independently of shared memory.
+pub const ATOMICS: &[Entry] = &[
+    constant(Symbol::ToStringTag, "Atomics"),
+    unsupported_method("pause", 0, "Atomics.pause"),
+];
 
 const TYPED_ARRAY_STATICS: &[Entry] = &[
     unsupported_method("of", 0, "TypedArray.of"),

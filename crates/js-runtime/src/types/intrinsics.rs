@@ -62,6 +62,7 @@ pub enum Intrinsic {
     ArrayPrototypeValues, ArrayPrototypeEntries, ArrayPrototypeKeys, ArrayPrototypeToString, ObjectPrototypeToString,
     GeneratorNext, GeneratorReturn, GeneratorThrow, AsyncGeneratorNext, AsyncGeneratorReturn, AsyncGeneratorThrow,
     PromisePrototypeThen, PromiseResolve, StringPrototypeIterator,
+    Atomics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

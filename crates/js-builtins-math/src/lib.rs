@@ -36,6 +36,7 @@ pub const MATH: &[Entry] = &[
     unsupported_method("sin", 1, "Math.sin"),
     unsupported_method("sinh", 1, "Math.sinh"),
     unsupported_method("sqrt", 1, "Math.sqrt"),
+    unsupported_method("sumPrecise", 1, "Math.sumPrecise"),
     unsupported_method("tan", 1, "Math.tan"),
     unsupported_method("tanh", 1, "Math.tanh"),
     unsupported_method("trunc", 1, "Math.trunc"),
