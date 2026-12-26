@@ -1,4 +1,4 @@
-//! Partial port of V8 src/interpreter/interpreter-generator.cc: enumerating string keys.
+//! Partial port of V8 src/interpreter/interpreter-generator.cc: missing generators, classes and async execution.
 
 use js_runtime::{Context, Gc, JsResult, JsSymbol, Key, Limit, List, Value, cell};
 

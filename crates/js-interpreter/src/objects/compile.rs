@@ -1,4 +1,4 @@
-//! Partial port of V8 src/interpreter/bytecode-generator.cc: ordinary literal definitions.
+//! Partial port of V8 src/interpreter/bytecode-generator.cc: missing generators, classes and async execution.
 
 use super::*;
 
@@ -7,24 +7,45 @@ impl Compiler<'_> {
         let object = self.reserve(2)?;
         self.emit(ObjectLiteral);
         self.emit(Save(object));
-        for &(key, value) in entries {
+        for &(key, value) in entries { self.property(object, key, value)?; }
+        self.emit(Restore(object));
+        Ok(())
+    }
+
+    pub(super) fn spread_object(&mut self, entries: &[js_parser::ObjectProperty]) -> JsResult<()> {
+        let object = self.reserve(2)?;
+        self.emit(ObjectLiteral);
+        self.emit(Save(object));
+        for entry in entries {
             self.cx.poll()?;
-            if self.program.node(key).is_proto_setter() {
-                self.visit(value)?;
-                self.emit(SetPrototype(object));
-            } else {
-                self.visit(key)?;
-                self.emit(ToKey);
-                self.emit(Save(object + 1));
-                self.visit(value)?;
-                let method = match &self.program.node(value).kind {
-                    Kind::Function(f) => f.method,
-                    _ => None,
-                };
-                self.emit(Define(object, method));
+            match *entry {
+                js_parser::ObjectProperty::Pair(key, value) => self.property(object, key, value)?,
+                js_parser::ObjectProperty::Spread(source) => {
+                    self.visit(source)?;
+                    self.emit(CopyProperties(object));
+                }
             }
         }
         self.emit(Restore(object));
+        Ok(())
+    }
+
+    fn property(&mut self, object: usize, key: Id, value: Id) -> JsResult<()> {
+        self.cx.poll()?;
+        if self.program.node(key).is_proto_setter() {
+            self.visit(value)?;
+            self.emit(SetPrototype(object));
+        } else {
+            self.visit(key)?;
+            self.emit(ToKey);
+            self.emit(Save(object + 1));
+            self.visit(value)?;
+            let method = match &self.program.node(value).kind {
+                Kind::Function(f) => f.method,
+                _ => None,
+            };
+            self.emit(Define(object, method));
+        }
         Ok(())
     }
 

@@ -1,12 +1,13 @@
-//! Partial port of V8 src/interpreter/interpreter-generator.cc: synchronous register dispatch.
+//! Partial port of V8 src/interpreter/interpreter-generator.cc: missing generators, classes and async execution.
 //! Partial port of V8 src/execution/frames.cc: interpreted activations only.
 
 #[path = "objects/execute.rs"]
 mod objects;
 #[path = "loops/execute.rs"]
 mod loops;
+#[path = "operators/execute.rs"]
+mod operators;
 use super::{Bytecode, Instruction::*};
-use js_parser::Op;
 use js_runtime::{Args, Context, Descriptor, Function, Gc, Intrinsic, JsResult, Key, Lease, Limit, List, Object, Value, cell};
 
 cell! { struct Environment {
@@ -98,7 +99,15 @@ pub fn invoke(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 
 pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     let body = bytecode.borrow().ok_or(Limit)?;
-    let env = cx.heap().try_alloc(Environment::new(None, cx.global(), cx.global_this()))?;
+    let realm = cx.realm().borrow().ok_or(Limit)?;
+    let env = if let Some(lexical) = realm.state.get().downcast::<Environment>() { lexical }
+        else {
+            let global = cx.heap().try_alloc(Environment::new(None, cx.global(), cx.global_this()))?;
+            let bindings = cx.object_with_prototype(Value::null())?;
+            let lexical = cx.heap().try_alloc(Environment::new(Some(global), bindings, cx.global_this()))?;
+            realm.state.set(lexical.into());
+            lexical
+        };
     let frame = cx.heap().try_alloc(Frame::new(bytecode, env, None, cx.heap().registers().top(), 0, Value::undefined(), false))?;
     let base = cx.heap().registers().push_frame(body.code.get().get().registers)
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
@@ -169,7 +178,11 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             Load(i) | LoadOrUndefined(i) => {
                 let key = cx.to_property_key(constant(i)?)?;
                 acc = match resolve(cx, env, key)? {
-                    Some(object) => cx.get(object, key)?,
+                    Some(object) => {
+                        let value = cx.get(object, key)?;
+                        if value.same_bits(Value::hole()) { return Err(cx.reference_error("Cannot access before initialization")); }
+                        value
+                    }
                     None if matches!(instruction, LoadOrUndefined(_)) => Value::undefined(),
                     None => return Err(cx.reference_error("is not defined")),
                 };
@@ -181,7 +194,11 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                     None if code.strict => return Err(cx.reference_error("is not defined")),
                     None => cx.global(),
                 };
-                if !cx.set_with_receiver(object, key, acc, object)? && code.strict {
+                let global = object.same_bits(cx.global());
+                if !global && cx.get(object, key)?.same_bits(Value::hole()) {
+                    return Err(cx.reference_error("Cannot access before initialization"));
+                }
+                if !cx.set_with_receiver(object, key, acc, object)? && (code.strict || !global) {
                     return Err(cx.type_error("Cannot assign to read only property"));
                 }
             }
@@ -199,6 +216,12 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 }
             }
             ToString => acc = cx.to_string(acc)?,
+            CheckBase(i) => {
+                let base = registers.get(base + i);
+                if base.same_bits(Value::null()) || base.same_bits(Value::undefined()) {
+                    return Err(cx.type_error("Cannot read properties of null or undefined"));
+                }
+            }
             ToKey => acc = cx.key_value(cx.to_property_key(acc)?)?,
             Get(i) => {
                 let receiver = registers.get(base + i);
@@ -229,55 +252,63 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Jump(to) => frame.pc.set(to),
             Branch(test, to) => if cx.to_boolean(acc) == test { frame.pc.set(to); },
-            SaveEnvironment(i) => { registers.set(base + i, env.into()); }
-            Catch(name) => {
+            CopyProperties(i) => objects::copy_properties(cx, registers.get(base + i), acc)?,
+            RestoreEnvironment(i) => frame.environment.set(registers.get(base + i).downcast::<Environment>().ok_or(Limit)?),
+            NextIteration => {
+                let old = env.borrow().ok_or(Limit)?;
+                let source = old.bindings.get();
                 let bindings = cx.object_with_prototype(Value::null())?;
-                if let Some(i) = name { cx.define(bindings, cx.to_property_key(constant(i)?)?, acc)?; }
+                let keys = cx.own_keys(source)?;
+                for i in 0..keys.len() {
+                    cx.poll()?;
+                    let key = keys.get(i).ok_or(Limit)?;
+                    cx.define_property(bindings, key, cx.own_property(source, key)?.ok_or(Limit)?)?;
+                }
+                frame.environment.set(cx.heap().try_alloc(Environment::new(old.parent.get(), bindings, old.receiver.get()))?);
+            }
+            SaveEnvironment(i) => { registers.set(base + i, env.into()); }
+            Catch(_) | EnterScope => {
+                let bindings = cx.object_with_prototype(Value::null())?;
+                if let Catch(Some(i)) = instruction { cx.define(bindings, cx.to_property_key(constant(i)?)?, acc)?; }
                 let receiver = env.borrow().ok_or(Limit)?.receiver.get();
                 frame.environment.set(cx.heap().try_alloc(Environment::new(Some(env), bindings, receiver))?);
             }
             ExitScope => frame.environment.set(env.borrow().ok_or(Limit)?.parent.get().ok_or(Limit)?),
-            Unary(op) => acc = match op {
-                Op::Not => Value::bool(!cx.to_boolean(acc)),
-                Op::TypeOf => cx.string(cx.type_of(acc))?,
-                Op::Sub => Value::number(-cx.to_number(acc)?),
-                Op::Add => Value::number(cx.to_number(acc)?),
-                Op::Void => Value::undefined(),
-                _ => return Err(cx.unsupported(op.as_str())),
-            },
+            Numeric => acc = operators::numeric(cx, acc)?,
+            InvalidTarget => return Err(cx.reference_error("Invalid left-hand side in assignment")),
+            BranchNullish(to) => if acc.same_bits(Value::null()) || acc.same_bits(Value::undefined()) { frame.pc.set(to); },
+            BranchDefined(to) => if !acc.same_bits(Value::null()) && !acc.same_bits(Value::undefined()) { frame.pc.set(to); },
+            Unary(op) => acc = operators::unary(cx, op, acc)?,
             Save(i) => { registers.set(base + i, acc); }
             This => acc = env.borrow().ok_or(Limit)?.receiver.get(),
             Closure(i) => acc = closure(cx, constant(i)?, env)?,
-            Declare(i) => cx.define(env.borrow().ok_or(Limit)?.bindings.get(), cx.to_property_key(constant(i)?)?, acc)?,
-            Throw => return Err(cx.throw(acc)),
-            Binary(op, i) => {
-                let left = registers.get(base + i);
-                acc = match op {
-                    Op::Lt | Op::Le | Op::Gt | Op::Ge => {
-                        let a = cx.to_primitive(left, js_runtime::Hint::Number)?;
-                        let b = cx.to_primitive(acc, js_runtime::Hint::Number)?;
-                        let order = if a.downcast::<js_runtime::JsString>().is_some() && b.downcast::<js_runtime::JsString>().is_some() {
-                            cx.with_str(a, |x| cx.with_str(b, |y| Some(x.cmp(y))))??
-                        } else { cx.to_number(a)?.partial_cmp(&cx.to_number(b)?) };
-                        Value::bool(order.is_some_and(|cmp| match op {
-                            Op::Lt => cmp.is_lt(), Op::Le => cmp.is_le(), Op::Gt => cmp.is_gt(), _ => cmp.is_ge(),
-                        }))
-                    }
-                    Op::StrictEq => Value::bool(cx.strict_equals(left, acc)),
-                    Op::StrictNe => Value::bool(!cx.strict_equals(left, acc)),
-                    Op::Add => cx.add(left, acc)?,
-                    Op::Div => Value::number(cx.to_number(left)? / cx.to_number(acc)?),
-                    Op::Sub => Value::number(cx.to_number(left)? - cx.to_number(acc)?),
-                    Op::Mul => Value::number(cx.to_number(left)? * cx.to_number(acc)?),
-                    Op::Comma => acc,
-                    Op::In => {
-                        if acc.downcast::<Object>().is_none() { return Err(cx.type_error("Cannot use 'in' operator")); }
-                        Value::bool(cx.has(acc, cx.to_property_key(left)?)?)
-                    }
-                    Op::InstanceOf => Value::bool(cx.instance_of(left, acc)?),
-                    _ => return Err(cx.unsupported(op.as_str())),
-                };
+            Variable(i) | Declare(i) => {
+                let key = cx.to_property_key(constant(i)?)?;
+                let global = Value::from(env).same_bits(cx.realm().borrow().ok_or(Limit)?.state.get());
+                let target = if global { cx.global() } else { env.borrow().ok_or(Limit)?.bindings.get() };
+                let existing = cx.own_property(target, key)?;
+                if existing.is_none() {
+                    if !cx.is_extensible(target)? { return Err(cx.type_error("Cannot declare global variable")); }
+                    let value = if matches!(instruction, Variable(_)) { Value::undefined() } else { acc };
+                    cx.define_property(target, key, Descriptor::data(value, true, true, !global))?;
+                } else if matches!(instruction, Declare(_)) { cx.set(target, key, acc)?; }
             }
+            Lexical(i) => {
+                let bindings = env.borrow().ok_or(Limit)?.bindings.get();
+                let key = cx.to_property_key(constant(i)?)?;
+                if cx.has(bindings, key)? { return Err(cx.syntax_error("Identifier has already been declared")); }
+                cx.define(bindings, key, Value::hole())?;
+            }
+            Initialize(i, writable) => {
+                let bindings = env.borrow().ok_or(Limit)?.bindings.get();
+                let key = cx.to_property_key(constant(i)?)?;
+                cx.define_property(bindings, key, Descriptor::data(acc, writable, false, false))?;
+            }
+            InferName(i) => {
+                cx.define_property(acc, cx.key("name")?, Descriptor::data(constant(i)?, false, false, true))?;
+            }
+            Throw => return Err(cx.throw(acc)),
+            Binary(op, i) => acc = operators::binary(cx, op, registers.get(base + i), acc)?,
             Call(i, count) | Construct(i, count) => {
                 let args = cx.list();
                 for j in 0..count {

@@ -1,14 +1,24 @@
-//! Partial port of V8 src/interpreter/bytecode-generator.cc: loop tests and enumeration.
+//! Partial port of V8 src/interpreter/bytecode-generator.cc: missing generators, classes and async execution.
 
 use super::*;
 
 impl Compiler<'_> {
     pub(super) fn iteration(&mut self, init: Option<Id>, test: Option<Id>, update: Option<Id>, body: Id, post: bool) -> JsResult<()> {
+        let lexical = init.is_some_and(|id| matches!(self.program.node(id).kind,
+            Kind::Declaration(Binding::Let | Binding::Const, _)));
+        if lexical { self.emit(EnterScope); }
         if let Some(init) = init { self.visit(init)?; }
+        let environment = self.reserve(1)?;
+        self.emit(SaveEnvironment(environment));
         let entry = self.forward(None);
         let exit = self.forward(None);
         let old_exit = self.exit.replace(exit);
         let old_resume = self.resume.replace(self.position());
+        self.emit(RestoreEnvironment(environment));
+        if lexical {
+            self.emit(NextIteration);
+            self.emit(SaveEnvironment(environment));
+        }
         if let Some(update) = update { self.visit(update)?; }
         if !post { self.bind(entry)?; }
         if let Some(test) = test {
@@ -19,6 +29,8 @@ impl Compiler<'_> {
         self.visit(body)?;
         self.emit(Jump(self.resume.ok_or(js_runtime::Limit)?));
         self.bind(exit)?;
+        self.emit(RestoreEnvironment(environment));
+        if lexical { self.emit(ExitScope); }
         self.exit = old_exit;
         self.resume = old_resume;
         Ok(())
@@ -26,7 +38,10 @@ impl Compiler<'_> {
 
     pub(super) fn enumerate(&mut self, init: Id, value: Id, body: Id) -> JsResult<()> {
         let target = match &self.program.node(init).kind {
-            Kind::Declaration(_, names) => Declare(self.pool(self.cx.string(&names.first().ok_or(js_runtime::Limit)?.0)?)?),
+            Kind::Declaration(binding, names) => {
+                let name = self.pool(self.cx.string(&names.first().ok_or(js_runtime::Limit)?.0)?)?;
+                if *binding == Binding::Var { Set(name) } else { Initialize(name, *binding == Binding::Let) }
+            }
             Kind::Identifier(name) => Set(self.pool(self.cx.string(name)?)?),
             _ => { self.emit(Unsupported("for-in target")); return Ok(()); }
         };
@@ -34,16 +49,21 @@ impl Compiler<'_> {
         self.visit(value)?;
         self.emit(Enumerate);
         self.emit(Save(state));
+        let environment = self.reserve(1)?;
+        self.emit(SaveEnvironment(environment));
         let entry = self.forward(None);
         let exit = self.forward(None);
         let old_exit = self.exit.replace(exit);
         let old_resume = self.resume.replace(self.position());
         self.bind(entry)?;
+        self.emit(RestoreEnvironment(environment));
         self.emit(NextKey(state, exit));
+        if matches!(target, Initialize(..)) { self.emit(EnterScope); }
         self.emit(target);
         self.visit(body)?;
         self.emit(Jump(self.resume.ok_or(js_runtime::Limit)?));
         self.bind(exit)?;
+        self.emit(RestoreEnvironment(environment));
         self.exit = old_exit;
         self.resume = old_resume;
         Ok(())
