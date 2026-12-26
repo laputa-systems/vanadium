@@ -225,6 +225,17 @@ enum Space {
     Hsl,
     Hwb,
     Color(Predefined),
+    Lab(Lab, Coordinates),
+}
+
+enum Lab {
+    Cie,
+    Ok,
+}
+
+enum Coordinates {
+    Cartesian,
+    Polar,
 }
 
 enum Predefined {
@@ -277,6 +288,65 @@ const XYZ_TO_SRGB: Matrix = [
 
 fn transform(matrix: &Matrix, [x, y, z]: [f64; 3]) -> [f64; 3] {
     matrix.map(|[a, b, c]| a * x + b * y + c * z)
+}
+
+fn lab_to_xyz_d50(lightness: f64, a: f64, b: f64) -> [f64; 3] {
+    const WHITE: [f64; 3] = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585];
+    // Keep the offset out of the linear branch for near-black precision.
+    let y = lightness / 116.0;
+    let inverse = |t: f64| {
+        let f = t + 16.0 / 116.0;
+        if f > 6.0 / 29.0 { f.powi(3) } else { t * (116.0 * 27.0 / 24389.0) }
+    };
+    [inverse(y + a / 500.0) * WHITE[0], inverse(y), inverse(y - b / 200.0) * WHITE[2]]
+}
+
+fn oklab_to_xyz_d65(lightness: f64, a: f64, b: f64) -> [f64; 3] {
+    const OKLAB_TO_LMS_ROOT: Matrix = [
+        [1.0, 0.3963377773761749, 0.2158037573099136],
+        [1.0, -0.1055613458156586, -0.0638541728258133],
+        [1.0, -0.0894841775298119, -1.2914855480194092],
+    ];
+    const LMS_TO_XYZ: Matrix = [
+        [1.2268798758459243, -0.5578149944602171, 0.2813910456659647],
+        [-0.0405757452148008, 1.112286803280317, -0.0717110580655164],
+        [-0.0763729366746601, -0.4214933324022432, 1.5869240198367816],
+    ];
+    let roots = transform(&OKLAB_TO_LMS_ROOT, [lightness, a, b]);
+    transform(&LMS_TO_XYZ, roots.map(|c| c.powi(3)))
+}
+
+impl Lab {
+    fn into_srgb(self, coordinates: Coordinates, [l, x, y]: [&str; 3]) -> Option<[f64; 3]> {
+        // CSS Color 4 section 9. Percentages use different reference
+        // ranges for lightness, the opponent axes and polar chroma.
+        let (lightness, axis, chroma) = match self {
+            Self::Cie => (100.0, 125.0, 150.0),
+            Self::Ok => (1.0, 0.4, 0.4),
+        };
+        let l = component(l, lightness)?.clamp(0.0, 1.0);
+        let (a, b) = match coordinates {
+            Coordinates::Cartesian => (component(x, axis)? * axis, component(y, axis)? * axis),
+            Coordinates::Polar => {
+                let c = (component(x, chroma)? * chroma).max(0.0);
+                let (sin, cos) = hue(y)?.to_radians().sin_cos();
+                (c * cos, c * sin)
+            }
+        };
+        if !a.is_finite() || !b.is_finite() { return None; }
+        // Preserve endpoint lightness before clipping out-of-gamut channels.
+        // Blue moves L the least of the three sRGB primaries. At the byte
+        // rounding boundaries (0,0,0.5) and (255,255,254.5), normalized CIE
+        // L is 0.0000831 and 0.9998956, OKLab L is 0.02411 and 0.9998612.
+        // Inside this conservative margin every in-gamut color rounds alike.
+        const ENDPOINT_MARGIN: f64 = 0.00008;
+        if l <= ENDPOINT_MARGIN { return Some([0.0; 3]); }
+        if l >= 1.0 - ENDPOINT_MARGIN { return Some([1.0; 3]); }
+        match self {
+            Self::Cie => Predefined::XyzD50.into_srgb(lab_to_xyz_d50(l * lightness, a, b)),
+            Self::Ok => Predefined::XyzD65.into_srgb(oklab_to_xyz_d65(l, a, b)),
+        }
+    }
 }
 
 fn decode_p3(c: f64) -> f64 {
@@ -341,6 +411,10 @@ fn function(name: &str, args: &str) -> Option<Color> {
         "rgb" | "rgba" => (Space::Rgb, args),
         "hsl" | "hsla" => (Space::Hsl, args),
         "hwb" if !legacy => (Space::Hwb, args),
+        "lab" if !legacy => (Space::Lab(Lab::Cie, Coordinates::Cartesian), args),
+        "lch" if !legacy => (Space::Lab(Lab::Cie, Coordinates::Polar), args),
+        "oklab" if !legacy => (Space::Lab(Lab::Ok, Coordinates::Cartesian), args),
+        "oklch" if !legacy => (Space::Lab(Lab::Ok, Coordinates::Polar), args),
         "color" if !legacy => {
             let (space, rest) = args.trim_ascii_start().split_once(|c: char| c.is_ascii_whitespace())?;
             (Space::Color(Predefined::parse(space)?), rest)
@@ -380,6 +454,7 @@ fn function(name: &str, args: &str) -> Option<Color> {
             hsl(hue(x)?, component(y, 100.0)?, component(z, 100.0)?)
         }
         Space::Hwb => hwb(hue(x)?, component(y, 100.0)?, component(z, 100.0)?),
+        Space::Lab(lab, coordinates) => lab.into_srgb(coordinates, channels)?,
         Space::Color(space) => space.into_srgb([
             component(x, 1.0)?, component(y, 1.0)?, component(z, 1.0)?,
         ])?,
@@ -489,6 +564,46 @@ mod tests {
     }
 
     #[test]
+    fn lab_and_polar_coordinates_match_css_color_reference_pairs() {
+        for (rectangular, polar, expected) in [
+            ("lab(46.2775% -47.5621 48.5837)", "lch(46.2775 67.9892 134.3912)", [0, 128, 0, 255]),
+            ("lab(50 40% 0)", "lch(50% 50 none)", [193, 78, 121, 255]),
+            ("lab(70% -45 none / 40%)", "lch(70 30% -180deg / .4)", [27, 193, 169, 102]),
+            ("oklab(51.975% -35.075% 26.92%)", "oklch(.51975 44.215% 142.495)", [0, 128, 0, 255]),
+            ("oklab(.5 0.05 0)", "oklch(50% 12.5% 1turn)", [124, 87, 98, 255]),
+            ("oklab(.55 0 -0.2 / .5)", "oklch(55% 50% -100grad / 50%)", [71, 97, 228, 128]),
+        ] {
+            check(rectangular, expected);
+            check(polar, expected);
+        }
+        for angle in ["-90", "630deg", "300grad", "-.25turn", "4.71238898038469rad"] {
+            check(&format!("oklch(55% .2 {angle})"), [71, 97, 228, 255]);
+        }
+    }
+
+    #[test]
+    fn lab_lightness_endpoints_and_powerless_hue() {
+        for name in ["lab", "lch", "oklab", "oklch"] {
+            check(&format!("{name}(none .1 .1 / none)"), [0; 4]);
+            check(&format!("{name}(-10% 40 90 / 120%)"), [0, 0, 0, 255]);
+            check(&format!("{name}(110% 40 90 / -1)"), [255, 255, 255, 0]);
+        }
+        check("oklab(.000001 .15 .15)", [0, 0, 0, 255]);
+        check("oklch(99.9999% .2 45)", [255; 4]);
+        // In-gamut blues just outside the endpoint margin still round away
+        // from the endpoints: sRGB (0,0,0.55) and (255,255,254.45).
+        check("lab(.00914123 .05704012 -.20925446)", [0, 0, 1, 255]);
+        check("lab(99.9885144 -.07168606 .2632926)", [255, 255, 254, 255]);
+        check("lab(.02 none none)", [0, 0, 0, 255]);
+        check("lab(4 0 0)", [14, 14, 14, 255]);
+        check("lab(8 0 0)", [24, 24, 24, 255]);
+        check("oklab(.06 0 0)", [1, 1, 1, 255]);
+        check("oklab(.998 0 0)", [254, 254, 254, 255]);
+        check("lch(50% -1 270)", [119, 119, 119, 255]);
+        check("oklch(.5 -100% 45)", [99, 99, 99, 255]);
+    }
+
+    #[test]
     fn hsl_hue_units_wrap_and_lightness() {
         for hue in ["180", "-180deg", "900deg", "200grad", "3.141592653589793rad", "1.5turn"] {
             check(&format!("hsl({hue} 100% 50%)"), [0, 255, 255, 255]);
@@ -539,6 +654,11 @@ mod tests {
             "color(prophoto-rgb 10px 0 0)", "color(xyz 0 0 0 /)", "color(rec2020 0 0 1 / 1 / 2)",
             "color(rec2020 NaN 1 1)", "color(xyz-d50 1 1 inf)", "color(xyz-d65 0 0 0 / 1e400)",
             "color(display-p3 1e200 0 0)", "color(xyz 1e308 0 0)", "color(a98-rgb 0 1e400 1)",
+            "lab(1, 2, 3)", "lch(1 2 3, .5)", "oklab(.5 0)", "oklch(.5 .1 90 0)",
+            "oklab(.5 12deg 0)", "lch(0 0 20%)", "oklch(0 0 3px)", "lab(100 0 0 /)",
+            "lab(nan 0 0)", "oklab(1 inf 0)", "lch(0 0 1e400)", "oklch(1 0 0 / 1e400)",
+            "lab(50 1e200 0)", "oklch(.5 1e200 0)", "oklab(.5 1e308 0)",
+            "lab(from red l a b)", "lch(from blue l c h)", "oklab(from red l a b)", "oklch(from red l c h)",
             "rgb(from red r g b)", "rgb(calc(1 + 2) 0 0)", "var(--red)",
         ] {
             let sheet = format!("div {{ background: red; background-color: {input} }}");
