@@ -218,12 +218,6 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                 }
             }
             ToString => acc = cx.to_string(acc)?,
-            CheckBase(i) => {
-                let base = registers.get(base + i);
-                if base.same_bits(Value::null()) || base.same_bits(Value::undefined()) {
-                    return Err(cx.type_error("Cannot read properties of null or undefined"));
-                }
-            }
             ToKey => acc = cx.key_value(cx.to_property_key(acc)?)?,
             Get(i) => {
                 let receiver = registers.get(base + i);
@@ -237,10 +231,11 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Put(i) => {
                 let receiver = registers.get(base + i);
+                let object = cx.to_object(receiver)?;
                 let key = cx.to_property_key(registers.get(base + i + 1))?;
-                if code.strict && let Some(f) = frame.callee.get().downcast::<Function>() {
+                if code.strict && object.same_bits(receiver) && let Some(f) = frame.callee.get().downcast::<Function>() {
                     cx.set_cached(f, pc, receiver, key, acc)?;
-                } else if !cx.set_with_receiver(cx.to_object(receiver)?, key, acc, receiver)? && code.strict {
+                } else if !cx.set_with_receiver(object, key, acc, receiver)? && code.strict {
                     return Err(cx.type_error("Cannot assign to read only property"));
                 }
             }

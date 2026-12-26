@@ -72,7 +72,6 @@ enum Instruction {
     Lexical(usize),
     Initialize(usize, bool),
     InferName(usize),
-    CheckBase(usize),
     InvokeFinally(usize, usize),
     ResumeFinally(usize),
     Return,

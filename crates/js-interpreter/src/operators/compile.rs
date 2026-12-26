@@ -16,8 +16,6 @@ impl Compiler<'_> {
                 self.visit(*object)?;
                 self.emit(Save(reg));
                 self.visit(*key)?;
-                self.emit(CheckBase(reg));
-                self.emit(ToKey);
                 self.emit(Save(reg + 1));
                 if load { self.emit(Get(reg)); }
                 Put(reg)
