@@ -90,7 +90,7 @@ impl Page<'_> {
         };
         charge(web_protocol::Node::snapshot_overhead(self.loaded.tree.count()))?;
         let mut nodes = Buf::new();
-        let key = NonZeroU32::new(self.loaded.tree.node(0)?.key()).ok_or(Error::Limit)?;
+        let key = self.loaded.tree.node(0)?.key();
         nodes.push(web_protocol::Node { key, parent: 0, kind: NodeKind::Document });
         for entry in self.descendants(0)? {
             let Entry { parent, node, .. } = entry?;
@@ -116,8 +116,7 @@ impl Page<'_> {
                     }
                 }
             };
-            let key = NonZeroU32::new(node.key()).ok_or(Error::Limit)?;
-            nodes.push(web_protocol::Node { key, parent: parent as u32, kind });
+            nodes.push(web_protocol::Node { key: node.key(), parent: parent as u32, kind });
         }
         poll(self.cx)?;
         Ok(nodes)

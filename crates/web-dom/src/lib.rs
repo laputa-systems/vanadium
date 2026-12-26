@@ -18,6 +18,7 @@
 pub use js_engine::Buf;
 use js_engine::{Context, Gc, Lease, Limit, List, Shared, Value, cell};
 use std::fmt;
+use std::num::NonZeroU32;
 use std::ops::Deref;
 
 /// A document operation exceeded its budget or needs an unimplemented feature.
@@ -46,6 +47,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// Lifetime node creation budget including the document, implied elements and text.
 pub const MAX_NODES: usize = 8192;
+const _: () = assert!(MAX_NODES <= u16::MAX as usize);
 
 /// Maximum growth in live attribute storage per document beyond its source.
 pub const ATTRIBUTE_BUDGET: usize = 1 << 20;
@@ -112,7 +114,7 @@ pub enum Data {
 
 cell! {
     pub struct Node {
-        key: u32,
+        ordinal: u16,
         number: usize,
         parent: Option<Gc<Node>>,
         children: List<Gc<Node>>,
@@ -130,9 +132,13 @@ impl fmt::Debug for Node {
 }
 
 impl Node {
-    /// Stable creation number in this document, starting at one for the document.
-    /// Use the current preorder number for tree traversal.
-    pub fn key(&self) -> u32 { self.key.get() }
+    /// Stable creation key in this document, starting at one for the document.
+    ///
+    /// The first argument to [`Node::new`] is a zero-based creation ordinal.
+    /// Creation order is independent of the current preorder used for traversal.
+    pub fn key(&self) -> NonZeroU32 {
+        NonZeroU32::new(u32::from(self.ordinal.get()) + 1).expect("one plus a u16 is a nonzero u32")
+    }
 
     /// Snapshot without managed references. Read it again after running script.
     pub fn data(&self) -> impl Deref<Target = Data> + use<> { self.data.get().get() }
@@ -235,7 +241,7 @@ impl Node {
 cell! {
     pub struct Index {
         nodes: List<Gc<Node>>,
-        created: u32,
+        created: u16,
     }
 }
 
@@ -247,11 +253,11 @@ impl fmt::Debug for Index {
 
 impl Index {
     // Keys are never returned to the budget, even if a node leaves the index.
-    fn allocate_key(&self) -> Result<u32> {
+    fn allocate_ordinal(&self) -> Result<u16> {
         let created = self.created.get();
-        if created >= MAX_NODES as u32 { return Err(Error::Limit); }
+        if usize::from(created) >= MAX_NODES { return Err(Error::Limit); }
         self.created.set(created + 1);
-        Ok(created + 1)
+        Ok(created)
     }
 
     /// Number of nodes including the document.
@@ -341,7 +347,7 @@ impl<'a> Tree<'a> {
         let handle = heap.try_alloc(Index::new(heap.list_of(), 0))?;
         let index = handle.borrow().ok_or(Error::Limit)?;
         let root = Node::new(
-            index.allocate_key()?, 0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined(),
+            index.allocate_ordinal()?, 0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined(),
         );
         index.nodes.get().push(heap, heap.try_alloc(root)?)?;
         Ok(Self { cx, handle, index, current: 0 })
@@ -388,7 +394,7 @@ impl<'a> Tree<'a> {
         let nodes = self.index.nodes.get();
         let parent = self.index.handle(self.current)?;
         let node = heap.try_alloc(Node::new(
-            self.index.allocate_key()?, number, Some(parent), heap.list_of(), Shared::new(data),
+            self.index.allocate_ordinal()?, number, Some(parent), heap.list_of(), Shared::new(data),
             number + 1, Value::undefined(),
         ))?;
         nodes.push(heap, node)?;
@@ -434,19 +440,22 @@ mod tests {
     fn creation_budget_is_independent_of_preorder_and_local_to_the_document() {
         let cx = Context::new(8 << 20, true).unwrap();
         let mut tree = Tree::new(&cx).unwrap();
-        assert_eq!(tree.node(0).unwrap().key(), 1);
+        assert_eq!(tree.node(0).unwrap().key(), NonZeroU32::MIN);
         // Reserve keys without attaching nodes to the tree.
-        for key in 2..MAX_NODES as u32 {
-            assert_eq!(tree.nodes().allocate_key().unwrap(), key);
+        for ordinal in 1..MAX_NODES - 1 {
+            assert_eq!(usize::from(tree.nodes().allocate_ordinal().unwrap()), ordinal);
         }
         cx.heap().collect();
         tree.append(Data::Comment("last".into())).unwrap();
-        assert_eq!(tree.node(1).unwrap().key(), MAX_NODES as u32);
+        assert_eq!(tree.node(1).unwrap().key().get(), MAX_NODES as u32);
         assert_eq!(tree.append(Data::Comment("overflow".into())), Err(Error::Limit));
+        assert_eq!(tree.nodes().allocate_ordinal(), Err(Error::Limit));
+        assert_eq!(tree.node(0).unwrap().key(), NonZeroU32::MIN);
+        assert_eq!(tree.node(1).unwrap().key().get(), MAX_NODES as u32);
         assert_eq!(tree.count(), 2);
         let mut next = Tree::new(&cx).unwrap();
         next.append(Data::Comment("first".into())).unwrap();
-        assert_eq!(next.node(1).unwrap().key(), 2);
+        assert_eq!(next.node(1).unwrap().key().get(), 2);
     }
 
     #[test]
