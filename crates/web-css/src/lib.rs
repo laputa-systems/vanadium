@@ -10,6 +10,7 @@
 mod border;
 mod color;
 mod selector;
+mod supports;
 mod syntax;
 mod values;
 
@@ -220,18 +221,22 @@ fn background(value: &str) -> Result<(Ink, BackgroundClip)> {
     Ok((color.unwrap_or(Ink::Literal(Color::default())), clip.unwrap_or_default()))
 }
 
+fn declaration_parts(text: &str) -> Result<(&str, &str, bool)> {
+    let (name, value) = text.split_once(':').ok_or(Unsupported("CSS declaration"))?;
+    let (value, important) = match value.rsplit_once('!') {
+        Some((value, priority)) if priority.trim_ascii() == "important" => (value.trim_ascii(), true),
+        _ => (value.trim_ascii(), false),
+    };
+    Ok((name.trim_ascii(), value, important))
+}
+
 fn declarations(input: &str) -> Result<Buf<Declaration>> {
     if input.contains(['\'', '"']) { return Err(Unsupported("CSS declaration string")); }
     let mut out = Buf::new();
     let lower = input.to_ascii_lowercase();
     for text in lower.split(';').map(str::trim_ascii).filter(|s| !s.is_empty()) {
         if out.as_slice().len() >= 256 { return Err(Limit); }
-        let (name, value) = text.split_once(':').ok_or(Unsupported("CSS declaration"))?;
-        let name = name.trim_ascii();
-        let (value, important) = match value.rsplit_once('!') {
-            Some((value, priority)) if priority.trim_ascii() == "important" => (value.trim_ascii(), true),
-            _ => (value.trim_ascii(), false),
-        };
+        let (name, value, important) = declaration_parts(text)?;
         let property = match name {
             "background-color" => Property::Background(Ink::parse(value)?),
             "background-clip" => Property::BackgroundClip(BackgroundClip::parse(value).ok_or(Unsupported("CSS background-clip"))?),
@@ -430,13 +435,17 @@ impl<'a> SelectorQuery<'a> {
 pub struct Styles {
     rules: Buf<Rule>,
     remaining_sheet_bytes: usize,
+    remaining_conditions: usize,
     inline_bytes: usize,
     work: usize,
 }
 
 impl Default for Styles {
     fn default() -> Self {
-        Self { rules: Buf::new(), remaining_sheet_bytes: STYLE_BYTES, inline_bytes: 0, work: MATCH_WORK }
+        Self {
+            rules: Buf::new(), remaining_sheet_bytes: STYLE_BYTES, remaining_conditions: 4096,
+            inline_bytes: 0, work: MATCH_WORK,
+        }
     }
 }
 
@@ -449,8 +458,18 @@ impl Styles {
         charge(&mut self.remaining_sheet_bytes, bytes.len())?;
         let source = std::str::from_utf8(bytes).map_err(|_| Unsupported("CSS encoding"))?;
         let source = syntax::uncomment(source.strip_prefix('\u{feff}').unwrap_or(source))?;
-        let mut input = source.trim_ascii();
+        self.append_rules(source.trim_ascii(), 0)
+    }
+
+    fn append_rules(&mut self, mut input: &str, depth: usize) -> Result<()> {
         while !input.is_empty() {
+            if input.starts_with('@') {
+                if depth >= 16 { return Err(Limit); }
+                let (enabled, body, tail) = supports::rule(input, &mut self.remaining_conditions)?;
+                if enabled { self.append_rules(body, depth + 1)?; }
+                input = tail;
+                continue;
+            }
             if self.rules.as_slice().len() >= 1024 { return Err(Limit); }
             let mut selectors = Buf::new();
             let (body, tail) = syntax::rule(input, |part| add_selector(&mut selectors, part))?;

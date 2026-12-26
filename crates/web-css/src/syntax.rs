@@ -30,11 +30,18 @@ pub(super) fn uncomment(mut input: &str) -> Result<String> {
     while let Some(start) = find_unquoted(input, |c, rest| c == '/' && rest.starts_with('*'))? {
         out.push_str(&input[..start]);
         let (_, right) = input[start + 2..].split_once("*/").ok_or(Unsupported("CSS comment"))?;
+        // A comment can separate a condition keyword from the next
+        // parenthesis without turning the keyword into a function.
+        let at_supports = out.get(out.len().saturating_sub("@supports".len())..)
+            .is_some_and(|s| s.eq_ignore_ascii_case("@supports"));
+        if at_supports || (right.starts_with('(') && out.ends_with(|c: char| c.is_ascii_alphabetic())) {
+            out.push(' ');
+        }
         // Removing a comment must not create a signed number, exponent or ~= operator.
         let after_plus = right.strip_prefix('+').or_else(|| out.ends_with('+').then_some(right));
         let sibling = out.ends_with('~') && !right.starts_with('=')
             || after_plus.is_some_and(|s| !s.strip_prefix('.').unwrap_or(s).starts_with(|c: char| c.is_ascii_digit()));
-        if !sibling && !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '('])
+        if !sibling && !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '(', ')'])
             && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '~', ')'])
             && !right.is_empty() {
             return Err(Unsupported("comment within CSS token sequence"));
@@ -43,6 +50,53 @@ pub(super) fn uncomment(mut input: &str) -> Result<String> {
     }
     out.push_str(input);
     Ok(out)
+}
+
+pub(super) fn block(input: &str, open: char) -> Result<(&str, &str)> {
+    let invalid = Unsupported("CSS conditional block");
+    let input = input.strip_prefix(open).ok_or(invalid)?;
+    let mut stack = [' '; 32];
+    let mut depth = 0;
+    let end = find_unquoted(input, |c, _| {
+        let close = match c {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            ')' | ']' | '}' => {
+                if depth == 0 || stack[depth - 1] != c { return true; }
+                depth -= 1;
+                return false;
+            }
+            _ => return false,
+        };
+        if depth == stack.len() { return true; }
+        stack[depth] = close;
+        depth += 1;
+        false
+    })?.ok_or(invalid)?;
+    let (body, tail) = input.split_at(end);
+    if tail.starts_with(['(', '[', '{']) { return Err(Limit); }
+    if depth != 0 { return Err(invalid); }
+    let close = if open == '(' { ')' } else { '}' };
+    Ok((body.trim_ascii(), tail.strip_prefix(close).ok_or(invalid)?.trim_ascii_start()))
+}
+
+pub(super) fn only_strings(input: &str) -> bool {
+    matches!(find_unquoted(input, |c, _| !c.is_ascii_whitespace()), Ok(None))
+}
+
+// The surrounding block has already checked balanced delimiters.
+pub(super) fn has_top_level_semicolon(input: &str) -> Result<bool> {
+    let mut depth = 0usize;
+    Ok(find_unquoted(input, |c, _| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => return true,
+            _ => {}
+        }
+        false
+    })?.is_some())
 }
 
 pub(super) fn selector_part(input: &str) -> Result<(&str, &str)> {
