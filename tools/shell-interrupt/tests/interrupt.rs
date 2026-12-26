@@ -5,6 +5,41 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
+fn fatal_signals_reach_the_parent_without_a_cancellation_notice() {
+    use signal_hook::consts::{SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGTRAP};
+
+    let fatal = [SIGABRT, SIGILL, SIGTRAP, SIGSEGV, SIGBUS, SIGFPE];
+    if let Ok(value) = std::env::var("SHELL_TEST_FATAL") {
+        let signal = value.parse().unwrap();
+        assert!(fatal.contains(&signal));
+        let raise = || {
+            signal_hook::low_level::raise(signal).unwrap();
+            // Rust's stack guard can reset the disposition and return to retry the faulting instruction.
+            if matches!(signal, SIGSEGV | SIGBUS) {
+                eprintln!("retry");
+                signal_hook::low_level::raise(signal).unwrap();
+            }
+            panic!("fatal signal {signal} returned");
+        };
+        let status = if std::env::var_os("SHELL_TEST_UNHANDLED").is_some() { raise() }
+            else { shell_interrupt::run(raise) };
+        panic!("fatal signal {signal} was intercepted with {status:?}");
+    }
+    for signal in fatal {
+        let mut command = Command::new("sh");
+        command.args(["-c", "ulimit -c 0 && exec \"$@\"", "shell-fatal"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "fatal_signals_reach_the_parent_without_a_cancellation_notice", "--nocapture"])
+            .env("SHELL_TEST_FATAL", signal.to_string());
+        let control = command.env("SHELL_TEST_UNHANDLED", "1").output().unwrap();
+        let output = command.env_remove("SHELL_TEST_UNHANDLED").output().unwrap();
+        assert_eq!(control.status.signal(), Some(signal), "{control:?}");
+        assert_eq!(output.status.signal(), Some(signal), "{output:?}");
+        assert_eq!(output.stderr, control.stderr, "{output:?}");
+    }
+}
+
+#[test]
 fn stop_while_running() {
     let Ok(value) = std::env::var("SHELL_TEST_INTERRUPT") else { return };
     let signal = value.parse::<i32>().unwrap();

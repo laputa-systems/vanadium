@@ -32,6 +32,7 @@ lint:
 
 check: lint test
 	$(CLIMB) check
+	VANADIUM_SHELL_DIR="$(CURDIR)/target/debug" $(CARGO) test -q -p shell-interrupt --test commands -- --include-ignored
 
 next status: build
 	@$(CLIMB) $@

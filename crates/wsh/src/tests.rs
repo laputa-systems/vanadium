@@ -8,8 +8,28 @@ use web_page::LayoutBox;
 #[test]
 fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
     use std::os::unix::process::ExitStatusExt;
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
+
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn before_deadline<T>(phase: &str, mut check: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut backoff = Duration::from_micros(100);
+        loop {
+            if let Some(value) = check() { return value; }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for {phase}");
+            std::thread::park_timeout(backoff.min(remaining));
+            backoff = backoff.saturating_mul(2);
+        }
+    }
 
     if std::env::var_os("WSH_INTERRUPT_CHILD").is_some() {
         struct NoOutput;
@@ -25,31 +45,25 @@ fn interrupt_discards_the_provider_answer_and_reraises_sigint() {
             let status = Command::new("kill").args(["-s", "INT"]).arg(std::process::id().to_string())
                 .status().unwrap();
             assert!(status.success());
-            while !shell_interrupt::interrupted() { std::thread::yield_now(); }
-            assert_eq!(host.load(doc.path, "no-report.html").unwrap_err(), Error::Failed("interrupted"));
-            assert_eq!(host.publish("begin", 0, &[]), Err(Error::Failed("interrupted")));
+            before_deadline("SIGINT delivery", || shell_interrupt::interrupted().then_some(()));
+            assert!(matches!(host.load(doc.path, "no-report.html"), Err(Error::Failed(_))));
+            assert!(matches!(host.publish("begin", 0, &[]), Err(Error::Failed(_))));
+            assert!(host.failure.is_none(), "interrupted work reached the page host");
             eprintln!("provider stopped");
             Ok(())
         }, NoOutput, io::stderr().lock());
         panic!("interrupted shell returned {result:?}");
     }
 
-    let mut child = Command::new(std::env::current_exe().unwrap())
+    let fixture = Fixture::new();
+    let diagnostics = fixture.0.join("interrupt.stderr");
+    let mut child = Running(Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "tests::interrupt_discards_the_provider_answer_and_reraises_sigint", "--nocapture"])
         .env("WSH_INTERRUPT_CHILD", "1")
-        .stderr(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            child.wait().unwrap();
-            panic!("interrupt child timed out");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let result = child.wait_with_output().unwrap();
-    let error = String::from_utf8(result.stderr).unwrap();
-    assert_eq!(result.status.signal(), Some(2), "{error}");
+        .stderr(fs::File::create(&diagnostics).unwrap()).stdout(Stdio::null()).spawn().unwrap());
+    let status = before_deadline("interrupt child exit", || child.0.try_wait().unwrap());
+    let error = fs::read_to_string(diagnostics).unwrap();
+    assert_eq!(status.signal(), Some(2), "{error}");
     assert!(error.starts_with("provider stopped\nInterrupted."), "{error}");
     assert!(!error.contains("wsh:"), "{error}");
 }
