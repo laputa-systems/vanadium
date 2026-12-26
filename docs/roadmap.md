@@ -4,13 +4,13 @@
 
 **2026-12-26: H3 in progress.** The owner accepted the [architecture contract](architecture.md) on 2026-12-26. Numbers, the regexp engine, heap, parser and runtime landed. None has standalone test262 cases. Core is claimed. The shell on main still reports unsupported evaluation.
 
-At `790a7b9`, the parser accepts the syntax of the 116 harness tests and 29 of 32 helpers with regexp validation stubbed out. The remaining helpers use parameter patterns, tagged templates and classes. The runtime implements ordinary calls, descriptors and conversions. Core must install script hooks, prototypes and builtins. Twenty admitted harness tests require async functions, Date, Map and Set, or typed arrays. [Their waits](../conformance/waiting.tsv) expire as those units land. All the tests still run at core acceptance and every pass counts.
+The parser accepts all 32 helpers and 116 harness scripts. At `18909a4` it classified all 2170 core cases correctly, including 402 expected parse errors. The core lane ran arithmetic, a function call and an exception under forced collection. At `fc03d20` it passed 1139 cases, failed 141 and reported 890 unsupported. Execution of the helpers is still in progress. [Waits](../conformance/waiting.tsv) expire as dependencies land. All the tests still run at core acceptance and every pass counts.
 
 For W1, `make sources` fetches the WPT harness, DOM nodes and HTML parsing inputs. Manganese owns Hydrogen replay under `oracle/harness/wpt`. The page shell, grading, remaining surface and web units are open.
 
-Use checked cell leases as described in [Values](architecture.md#values). At `2b4523d` the 20 heap tests and five documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
+Use checked cell leases as described in [Values](architecture.md#values). At `f2ebc2b` the 22 heap tests and six documentation examples pass with LLVM and strict Forge in debug and release on Threadripper. The independent reviewer reproduced lost unaligned roots and unbounded weak reads before a provider stop interrupted review. Both have regressions. The [stack rule](architecture.md#heap) requires a lease for unaligned storage. Independent review is incomplete and remains required before H4.
 
-The builtin units still owe BigInt bitwise operations, fixed and precision formatting, and comparisons of platform power results with V8. RegExp currently reports unsupported for Unicode sets and properties, Unicode case folding, named captures, lookbehind, inline modifiers and legacy decimal or octal escapes. Extend the lower crates when needed. Do not implement second versions in builtins.
+The builtin units still owe BigInt bitwise operations, fixed and precision formatting, and comparisons of platform power results with V8. RegExp currently reports unsupported for Unicode sets and properties, Unicode case folding, some Unicode capture identifiers, lookbehind and inline modifiers. Extend the lower crates when needed. Do not implement second versions in builtins.
 
 The product, its scope and the reasons are in Manganese's roadmap, under "Campaign: native engine". This page covers the engine only.
 
@@ -70,7 +70,7 @@ Requirements beyond the units' own acceptance:
   - references held after the `Context` was dropped
 
   If the scan misses a case, add an explicit scoped root there and state the rule in the contract. If that is not enough, stop and correct the contract before any worker starts.
-- **Stress.** Measure `climb run --gc-stress` and add it to `make unit`, for all of a unit's cases or a sample.
+- **Stress.** At `7e83eb8`, the 222 harness cases took 1.47 s normally and 465.61 s with collection at each allocation in a shared-host screen. Results matched. The collector improvement at `f2ebc2b` reduced the CPU cost of a single stressed assertion about fivefold. Run a sample before accepting a unit. The first, middle and last passing cases in suite order are repeated, preferring positive cases. Use `climb run --gc-stress` for a wider check.
 - **Speed.** Measure the build limits below on Threadripper, with stock rustc and with Forge. The Forge repository's tools lock at `2487a256` selects release `a64817340a324123b77c432f0c6c04350fe098a2`. Its x86-64 musl archive and the matching nightly of 2026-11-09 built the empty shell with fallback disabled. This only checks setup.
 
 H3 is done when `make next` offers the 12 pilot units and the build limits hold.

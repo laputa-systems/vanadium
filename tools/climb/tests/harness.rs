@@ -164,6 +164,7 @@ fn an_honest_engine_gets_the_outcome_of_every_case() {
             "Set/crash.js#sloppy: crash",
             "Set/quit.js#sloppy: fail: did not run to the end",
             "async/silent.js#sloppy: fail: $DONE was not called exactly once",
+            "Set/lack.js#sloppy: unsupported: frobnication",
             "unsupported frobnication: 1 cases",
             "10 cases: 1 crash, 3 fail, 4 pass, 1 timeout, 1 unsupported",
         ],
@@ -241,6 +242,19 @@ fn an_engine_is_told_to_stress_its_collector() {
     let case = "test262/built-ins/Map/good.js";
     holds(&project.climb(&["run", case]).succeeds(), &["1 cases: 1 pass"]);
     holds(&project.climb(&["run", case, "--gc-stress"]).succeeds(), &["1 cases: 1 unsupported"]);
+}
+
+#[test]
+fn a_unit_that_passes_only_without_collection_cannot_land() {
+    let project = Project::new("obeys-stress");
+    project.hill(&["claim", "map", "a"]).succeeds();
+    project.write(".work/wt/a/crates/map/lib.rs", "//! Port of V8 src/map.cc\n");
+    project.commit(".work/wt/a");
+    let main = project.git(".", &["rev-parse", "main"]);
+    project.climb_in(".work/wt/a", &["unit", "map"]).fails_with("good.js#sloppy with --gc-stress: unsupported");
+    project.hill(&["land", "map"]).fails_with("map is not accepted");
+    assert_eq!(project.git(".", &["rev-parse", "main"]), main);
+    assert!(!project.root.join("conformance/passing/test262.built-ins.Map.txt").exists());
 }
 
 #[test]
