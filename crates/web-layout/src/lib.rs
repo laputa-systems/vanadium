@@ -17,6 +17,11 @@ use web_css::{Border, Color, Length, Style, Styles};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Result, Tree};
 
+mod lines;
+use lines::Lines;
+#[doc(inline)]
+pub use lines::{Font, Glyph, Metrics, PositionedGlyph};
+
 /// One border box in CSS pixels relative to the viewport.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LayoutBox {
@@ -33,6 +38,7 @@ pub struct Layout {
     boxes: Buf<LayoutBox>,
     colors: Buf<Color>,
     borders: Buf<[Border; 4]>,
+    glyphs: Buf<PositionedGlyph>,
     canvas: Color,
 }
 
@@ -47,6 +53,9 @@ impl Layout {
 
     /// Border edges in box order, clockwise from the top.
     pub fn borders(&self) -> &[[Border; 4]] { self.borders.as_slice() }
+
+    /// Text foregrounds in document order.
+    pub fn glyphs(&self) -> &[PositionedGlyph] { self.glyphs.as_slice() }
 
     /// The root or propagated body background for the entire viewport.
     pub fn canvas(&self) -> Color { self.canvas }
@@ -80,6 +89,8 @@ struct Block {
     top: f64,
     bottom: f64,
     through: bool,
+    paragraph: Option<usize>,
+    italic: bool,
 }
 
 fn bounded(n: f64) -> Result<f64> {
@@ -124,10 +135,14 @@ impl Block {
             content_x: rect.x + left, content_width: inner,
             definite_height, before: Margin::new(before), after: Margin::new(after),
             top, bottom, through: false,
+            paragraph: None, italic: false,
         })
     }
 
-    fn stack(&mut self, arena: &[Cell<Option<Self>>], tree: &Tree<'_>, i: usize, root: bool) -> Result<()> {
+    fn stack(&mut self, arena: &[Cell<Option<Self>>], tree: &Tree<'_>, root: bool, lines: &mut Lines<'_>) -> Result<()> {
+        let i = self.rect.node as usize;
+        let mut text = String::new();
+        let mut has_blocks = false;
         let mut cursor = self.top;
         let mut pending = Margin::default();
         let mut adjoining_top = !root && self.top == 0.;
@@ -141,6 +156,7 @@ impl Block {
             if node.parent() != Some(i) || node.end() <= j || node.end() > end { return Err(Limit); }
             let entry = arena.get(j).ok_or(Limit)?;
             if let Some(mut child) = entry.get() {
+                has_blocks = true;
                 pending = pending.join(child.before);
                 if adjoining_top {
                     self.before = self.before.join(pending);
@@ -154,8 +170,17 @@ impl Block {
                     empty = false;
                 }
                 entry.set(Some(child));
+            } else if let Data::Text(fragment) = &*node.data() {
+                lines.append(&mut text, fragment)?;
             }
             j = node.end();
+        }
+        self.paragraph = lines.format(&text, self.content_width, self.color)?;
+        if let Some(index) = self.paragraph {
+            if has_blocks { return Err(Unsupported("mixed block and inline layout")); }
+            if self.italic { return Err(Unsupported("italic text")); }
+            cursor += lines.paragraphs.as_slice().get(index).ok_or(Limit)?.height;
+            empty = false;
         }
         self.through = !root && empty && self.top == 0. && self.bottom == 0.
             && self.definite_height.unwrap_or(0.) == 0.;
@@ -191,6 +216,32 @@ fn check_block(tag: &str) -> Result<()> {
 /// # Errors
 /// Rejects unsupported style, text or scrolling and geometry outside the layout budget.
 pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> Result<Layout> {
+    rebuild(tree, styles, width, height, None)
+}
+
+/// Lay out leaf blocks of simple left-to-right text using the default font.
+///
+/// ```
+/// # fn update(tree: &web_dom::Tree<'_>, font: &mut dyn web_layout::Font) -> web_dom::Result<()> {
+/// let mut styles = web_css::Styles::default();
+/// let frame = web_layout::layout_with_font(tree, &mut styles, 800, 600, font)?;
+/// assert!(frame.glyphs().iter().all(|g| g.x.is_finite() && g.y.is_finite()));
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// Rejects unsupported layout, invalid font data, excessive work and scrolling.
+pub fn layout_with_font(
+    tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32, font: &mut dyn Font,
+) -> Result<Layout> {
+    rebuild(tree, styles, width, height, Some(font))
+}
+
+fn rebuild(
+    tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32, font: Option<&mut dyn Font>,
+) -> Result<Layout> {
+    let mut lines = Lines::new(font);
     styles.begin_layout();
     let mut blocks: Buf<Cell<Option<Block>>> = Buf::new();
     let mut canvas = Color::default();
@@ -219,7 +270,7 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
         let mut result = None;
         if let Some((x, w, h)) = container {
             match &*node.data() {
-                Data::Text(text) if text.split_ascii_whitespace().next().is_some() => {
+                Data::Text(text) if parent == 0 && text.split_ascii_whitespace().next().is_some() => {
                     return Err(Unsupported("text layout"));
                 }
                 Data::Element(element) => {
@@ -227,6 +278,7 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
                     if style.visible {
                         check_block(&element.tag)?;
                         let mut block = Block::new(i, style, x, w, h)?;
+                        block.italic = element.tag == "address" || parent_block.is_some_and(|p| p.italic);
                         if element.tag == "html" { root = i; }
                         if i == root || (element.tag == "body" && canvas.0[3] == 0) {
                             canvas = block.background;
@@ -243,11 +295,13 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
     let arena = blocks.as_slice();
     for (i, entry) in arena.iter().enumerate().skip(1).rev() {
         if let Some(mut block) = entry.get() {
-            block.stack(arena, tree, i, i == root)?;
+            block.stack(arena, tree, i == root, &mut lines)?;
             entry.set(Some(block));
         }
     }
-    let mut output = Layout { boxes: Buf::new(), colors: Buf::new(), borders: Buf::new(), canvas };
+    let mut output = Layout {
+        boxes: Buf::new(), colors: Buf::new(), borders: Buf::new(), glyphs: Buf::new(), canvas,
+    };
     for (i, entry) in arena.iter().enumerate() {
         if let Some(mut block) = entry.get() {
             let offset = if i == root {
@@ -264,6 +318,10 @@ pub fn layout(tree: &Tree<'_>, styles: &mut Styles, width: u32, height: u32) -> 
                 return Err(Unsupported("viewport scrollbars"));
             }
             entry.set(Some(block));
+            if let Some(index) = block.paragraph {
+                let paragraph = lines.paragraphs.as_slice().get(index).ok_or(Limit)?;
+                paragraph.place(&block, (width, height), &mut output.glyphs)?;
+            }
             output.boxes.push(block.rect);
             output.colors.push(block.background);
             output.borders.push(block.borders);

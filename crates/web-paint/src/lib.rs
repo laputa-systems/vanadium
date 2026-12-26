@@ -1,4 +1,4 @@
-//! Paint block backgrounds onto an opaque white canvas in tree order.
+//! Paint block backgrounds, borders and text onto an opaque white canvas.
 //!
 //! ```
 //! # fn draw(tree: &web_dom::Tree<'_>) -> web_dom::Result<()> {
@@ -14,7 +14,27 @@ use std::cell::Cell;
 use web_css::{Border, Color};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Result};
-use web_layout::{Layout, LayoutBox};
+use web_layout::{Layout, LayoutBox, PositionedGlyph};
+
+/// Tightly packed, row-major grayscale coverage. Left and top are signed
+/// pixel offsets from the integer origin, positive right and down.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Mask<'a> {
+    pub left: i16,
+    pub top: i16,
+    pub width: u16,
+    pub height: u16,
+    pub coverage: &'a [u8],
+}
+
+/// Coverage from the same font used to lay out the text. Must not run script.
+pub trait Masks {
+    /// Rasterize at a horizontal offset of `quarter_x` quarters (0 through 3).
+    ///
+    /// # Errors
+    /// Reject missing or unsupported glyphs.
+    fn mask(&mut self, id: u32, quarter_x: u8) -> Result<Mask<'_>>;
+}
 
 fn over(Color([r, g, b, a]): Color, dst: [u8; 3]) -> [u8; 3] {
     if a == 255 { return [r, g, b]; }
@@ -38,6 +58,37 @@ struct Raster<'a> {
 }
 
 impl Raster<'_> {
+    fn text(&mut self, glyphs: &[PositionedGlyph], masks: Option<&mut dyn Masks>) -> Result<()> {
+        if glyphs.is_empty() { return Ok(()); }
+        if self.scale != 1 { return Err(Unsupported("scaled text")); }
+        let masks = masks.ok_or(Unsupported("glyph masks"))?;
+        for glyph in glyphs {
+            let Color([r, g, b, a]) = glyph.color;
+            if a == 0 { continue; }
+            let quarters = (glyph.x * 4. + 0.5).floor() as i64;
+            let mask = masks.mask(glyph.id, quarters.rem_euclid(4) as u8)?;
+            let x = quarters.div_euclid(4) + i64::from(mask.left);
+            let y = (glyph.y + 0.5).floor() as i64 + i64::from(mask.top);
+            let width = usize::from(mask.width);
+            let len = width * usize::from(mask.height);
+            if len != mask.coverage.len() { return Err(Limit); }
+            self.budget = self.budget.checked_sub(len).ok_or(Limit)?;
+            if len == 0 { continue; }
+            for (row, bytes) in mask.coverage.chunks_exact(width).enumerate() {
+                let dy = (y + row as i64) as usize;
+                if dy >= self.height { continue; }
+                for (col, &coverage) in bytes.iter().enumerate() {
+                    let dx = (x + col as i64) as usize;
+                    if dx >= self.width || coverage == 0 { continue; }
+                    let pixel = &self.pixels[dy * self.width + dx];
+                    let alpha = ((u16::from(a) * u16::from(coverage) + 127) / 255) as u8;
+                    pixel.set(over(Color([r, g, b, alpha]), pixel.get()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn fill(&mut self, color: Color, bounds: [f64; 4]) -> Result<()> {
         if color.0[3] == 0 { return Ok(()); }
         let snap = |n: f64, max| ((n * f64::from(self.scale) + 0.5).floor() as usize).min(max);
@@ -82,8 +133,33 @@ impl Raster<'_> {
 ///
 /// # Errors
 /// Returns a limit for zero or oversized canvases and excessive overdraw.
-/// Rejects multicolor joins and scales that would change border layout.
+/// Rejects text, multicolor joins and scales that would change border layout.
 pub fn paint(layout: &Layout, width: u32, height: u32, scale: u32) -> Result<Buf<u8>> {
+    render(layout, width, height, scale, None)
+}
+
+/// Paint in-flow block backgrounds and borders, then their text foregrounds.
+///
+/// ```
+/// # fn draw(frame: &web_layout::Layout, masks: &mut dyn web_paint::Masks) -> web_dom::Result<()> {
+/// let bytes = web_paint::paint_with_masks(frame, 800, 600, 1, masks)?;
+/// assert_eq!(bytes.as_slice().len(), 800 * 600 * 4);
+/// # Ok(())
+/// # }
+/// ```
+///
+/// # Errors
+/// Rejects unsupported rendering (including text at scales other than one),
+/// malformed masks, excessive canvas size and overdraw.
+pub fn paint_with_masks(
+    layout: &Layout, width: u32, height: u32, scale: u32, masks: &mut dyn Masks,
+) -> Result<Buf<u8>> {
+    render(layout, width, height, scale, Some(masks))
+}
+
+fn render(
+    layout: &Layout, width: u32, height: u32, scale: u32, masks: Option<&mut dyn Masks>,
+) -> Result<Buf<u8>> {
     let width = width.checked_mul(scale).ok_or(Limit)? as usize;
     let height = height.checked_mul(scale).ok_or(Limit)? as usize;
     let count = width.checked_mul(height).ok_or(Limit)?;
@@ -95,6 +171,7 @@ pub fn paint(layout: &Layout, width: u32, height: u32, scale: u32) -> Result<Buf
     for ((rect, color), borders) in layout.backgrounds().zip(layout.borders()) {
         raster.draw(rect, color, borders)?;
     }
+    raster.text(layout.glyphs(), masks)?;
     let mut output = Buf::new();
     for pixel in pixels.as_slice() {
         for channel in pixel.get() { output.push(channel); }
@@ -110,6 +187,49 @@ mod tests {
     const BLUE: Color = Color([0, 0, 255, 255]);
     const RED: Color = Color([255, 0, 0, 255]);
     const BLACK: Color = Color([0, 0, 0, 255]);
+
+    struct Face(Mask<'static>);
+
+    impl Masks for Face {
+        fn mask(&mut self, id: u32, quarter_x: u8) -> Result<Mask<'_>> {
+            assert_eq!((id, quarter_x), (9, 3));
+            Ok(self.0)
+        }
+    }
+
+    #[test]
+    fn clipped_masks_blend_coverage_and_foreground_opacity_in_order() -> Result<()> {
+        let pixels = [const { Cell::new([255; 3]) }; 4];
+        let mut raster = Raster { pixels: &pixels, width: 2, height: 2, scale: 1, budget: 28 };
+        raster.draw(&square(0., 0., 2.), BLUE, &[Border::default(); 4])?;
+        let mut face = Face(Mask {
+            left: 0, top: -2, width: 4, height: 3,
+            coverage: &[255, 255, 255, 255, 255, 255, 128, 255, 255, 0, 255, 255],
+        });
+        let red = PositionedGlyph { id: 9, x: -0.3, y: 0.75, color: RED };
+        let darken = PositionedGlyph { color: Color([0, 0, 0, 128]), ..red };
+        raster.text(&[red, darken], Some(&mut face))?;
+        assert_eq!(pixels[0].get(), [127, 0, 0]);
+        assert_eq!(pixels[1].get(), [96, 0, 95]);
+        assert_eq!(pixels[2].get(), [0, 0, 255]);
+        assert_eq!(pixels[3].get(), [127, 0, 0]);
+        assert_eq!(raster.budget, 0);
+        assert_eq!(raster.text(&[red], Some(&mut face)), Err(Limit));
+        Ok(())
+    }
+
+    #[test]
+    fn text_requires_scale_one_and_a_complete_mask() {
+        let pixels = [Cell::new([255; 3])];
+        let mut raster = Raster { pixels: &pixels, width: 1, height: 1, scale: 1, budget: 8 };
+        let glyphs = [PositionedGlyph { id: 9, x: 0.75, y: 0., color: BLACK }];
+        let mut face = Face(Mask { left: 0, top: 0, width: 2, height: 1, coverage: &[255] });
+        assert_eq!(raster.text(&glyphs, None), Err(Unsupported("glyph masks")));
+        assert_eq!(raster.text(&glyphs, Some(&mut face)), Err(Limit));
+        raster.scale = 2;
+        assert_eq!(raster.text(&glyphs, Some(&mut face)), Err(Unsupported("scaled text")));
+        assert_eq!(pixels[0].get(), [255; 3]);
+    }
 
     fn square(x: f64, y: f64, size: f64) -> LayoutBox {
         LayoutBox { node: 1, x, y, width: size, height: size }
