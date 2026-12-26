@@ -97,11 +97,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=6).contains(&tag) {
+        if !(1..=8).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=8).contains(&tag) {
+        if !(1..=9).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -127,7 +127,7 @@ fn decoded_paths_are_bounded_by_utf8_bytes_and_never_decoded_twice() {
     let mut path = format!("/a{}", "é".repeat((MAX_PATH - 2) / 2));
     let request = commit(&path, MAX_HTML as u32);
     let packet = request.encode().unwrap();
-    assert_eq!(packet.len(), MAX_PACKET);
+    assert_eq!(packet.len(), 13 + 4 + 2 + MAX_PATH);
     assert_eq!(ToPage::decode(&packet), Ok(request));
     path.push('a');
     assert_eq!(commit(&path, 0).encode(), Err(Error::InvalidPath));
@@ -383,9 +383,168 @@ fn thrown_primitives_keep_the_return_value_representation() {
         let thrown = FromPage::Thrown { id, value };
         let returned = FromPage::Evaluated { id, value };
         let packet = thrown.encode().unwrap();
-        assert_eq!(FromPage::decode(&packet), Ok(thrown));
+        assert_eq!(FromPage::decode(&packet).unwrap(), thrown);
         assert_eq!(&packet[13..], &returned.encode().unwrap()[13..]);
         assert_eq!(thrown.attachment_len(), returned.attachment_len());
         assert_eq!(thrown.validate_reply(&ToPage::Evaluate { id, bytes: 2 }), Ok(()));
     }
+}
+
+fn fetch(serial: NonZeroU32, reference: &str) -> FromPage {
+    FromPage::Fetch { id: ID, serial, destination: Destination::ClassicScript, reference: reference.into() }
+}
+
+#[test]
+fn parser_exchange_packets_and_closed_codes() {
+    let id = ID;
+    let serial = NonZeroU32::new(0xfedc_ba98).unwrap();
+    for (destination, code) in [(Destination::Style, 1), (Destination::ClassicScript, 2)] {
+        let request = FromPage::Fetch { id, serial, destination, reference: "é".into() };
+        let mut packet = b"VP\x01\x02\x09\x01\0\0\0\0\0\0\0\x98\xba\xdc\xfe".to_vec();
+        packet.extend([code, 2, 0, 0xc3, 0xa9]);
+        assert_eq!(request.id(), id);
+        assert_eq!(request.attachment_len(), Ok(None));
+        assert_eq!(request.encode().unwrap(), packet);
+        assert_eq!(FromPage::decode(&packet), Ok(request));
+        assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
+        corruptions(&packet, FromPage::decode);
+        for invalid in [0, 3, 255] {
+            packet[17] = invalid;
+            assert_eq!(FromPage::decode(&packet), Err(Error::UnknownDestination(invalid)));
+        }
+        packet[13..17].fill(0);
+        assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+
+    let success = ToPage::Fetched { id, serial, path: "/a".into(), bytes: 0x010203 };
+    let mut packet = b"VP\x01\x01\x07\x01\0\0\0\0\0\0\0\x98\xba\xdc\xfe\x03\x02\x01\0\x02\0/a".to_vec();
+    assert_eq!(success.encode().unwrap(), packet);
+    assert_eq!(success.id(), id);
+    assert_eq!(success.attachment_len(), Ok(Some(0x010203)));
+    assert_eq!(ToPage::decode(&packet), Ok(success));
+    assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+    corruptions(&packet, ToPage::decode);
+    packet[13..17].fill(0);
+    assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+
+    let mut packet = b"VP\x01\x01\x08\x01\0\0\0\0\0\0\0\x98\xba\xdc\xfe\x01".to_vec();
+    for (reason, code) in [(FetchFailure::Unsupported, 1), (FetchFailure::Resource, 2),
+                           (FetchFailure::Limit, 3), (FetchFailure::Internal, 4)] {
+        packet[17] = code;
+        let reply = ToPage::FetchFailed { id, serial, reason };
+        assert_eq!(reply.id(), id);
+        assert_eq!(reply.attachment_len(), Ok(None));
+        assert_eq!(reply.encode().unwrap(), packet);
+        assert_eq!(ToPage::decode(&packet), Ok(reply));
+        assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+        corruptions(&packet, ToPage::decode);
+    }
+    for code in [0, 5, 255] {
+        packet[17] = code;
+        assert_eq!(ToPage::decode(&packet), Err(Error::UnknownFailure(code)));
+    }
+    packet[13..17].fill(0);
+    assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+}
+
+#[test]
+fn references_are_unresolved_utf8_and_bounded_before_use() {
+    let serial = NonZeroU32::MAX;
+    for reference in ["../lib/%2E.js?x=1#hash", "/a b", &"é".repeat(MAX_REFERENCE / 2)] {
+        let request = fetch(serial, reference);
+        assert_eq!(FromPage::decode(&request.encode().unwrap()), Ok(request));
+    }
+    for reference in ["", "a\0b", "/a\nb", "\u{0080}", &"a".repeat(MAX_REFERENCE + 1)] {
+        assert_eq!(fetch(serial, reference).encode(), Err(Error::InvalidReference));
+        let mut packet = fetch(serial, "x").encode().unwrap();
+        packet.truncate(18);
+        packet.extend((reference.len() as u16).to_le_bytes());
+        packet.extend(reference.as_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidReference));
+    }
+    let mut packet = fetch(serial, "x").encode().unwrap();
+    packet[20] = 0xff;
+    assert_eq!(FromPage::decode(&packet), Err(Error::InvalidUtf8));
+    packet[18..20].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert_eq!(FromPage::decode(&packet), Err(Error::Truncated));
+}
+
+#[test]
+fn resource_success_requires_an_exact_sealed_body_and_a_decoded_path() {
+    let response = |path: &str, bytes| ToPage::Fetched {
+        id: ID, serial: NonZeroU32::MIN, path: path.into(), bytes,
+    };
+    let path = format!("/{}", "a".repeat(MAX_PATH - 1));
+    for bytes in [0, MAX_RESOURCE as u32] {
+        let reply = response(&path, bytes);
+        let packet = reply.encode().unwrap();
+        assert_eq!(packet.len(), MAX_PACKET);
+        assert_eq!(reply.attachment_len(), Ok(Some(bytes as usize)));
+        assert_eq!(ToPage::decode(&packet), Ok(reply));
+    }
+    for bytes in [MAX_RESOURCE as u32 + 1, u32::MAX] {
+        assert_eq!(response("/a", bytes).encode(), Err(Error::AttachmentTooLarge));
+        let mut packet = response("/a", 0).encode().unwrap();
+        packet[17..21].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::AttachmentTooLarge));
+    }
+    assert_eq!(response("/a/../b", 0).encode(), Err(Error::InvalidPath));
+    assert_eq!(response(&(path + "x"), 0).encode(), Err(Error::InvalidPath));
+    let mut packet = response("/a", 0).encode().unwrap();
+    packet[23] = b'.';
+    assert_eq!(ToPage::decode(&packet), Err(Error::InvalidPath));
+    packet[23] = 0xff;
+    assert_eq!(ToPage::decode(&packet), Err(Error::InvalidUtf8));
+    packet[21..23].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert_eq!(ToPage::decode(&packet), Err(Error::Truncated));
+}
+
+#[test]
+fn one_fetch_at_a_time_never_finishes_the_commit() {
+    let id = ID;
+    let serial = NonZeroU32::MIN;
+    let next = serial.checked_add(1).unwrap();
+    let pending = commit("/doc", 44);
+    let request = fetch(serial, "main.js");
+    let second = fetch(next, "more.js");
+    let stale = ToPage::Commit { id: NonZeroU64::MAX, path: "/old".into(), bytes: 0 };
+    let loaded = FromPage::Loaded { id, bytes: 22 };
+    let failed = FromPage::Failed { id, reason: Failure::Resource };
+    let wrong = Err(Error::UnexpectedReply);
+    assert_eq!(request.validate_fetch(&pending, serial), Ok(()));
+    assert_eq!(request.validate_fetch(&pending, next), wrong);
+    assert_eq!(second.validate_fetch(&pending, serial), wrong);
+    assert_eq!(request.validate_fetch(&stale, serial), wrong);
+    assert_eq!(loaded.validate_fetch(&pending, serial), wrong);
+    assert_eq!(failed.validate_fetch(&pending, serial), wrong);
+    assert_eq!(request.validate_reply(&pending), wrong);
+    assert_eq!(pending.validate_fetch_reply(&request), wrong);
+    for other in [
+        ToPage::Title { id }, ToPage::Serialize { id }, ToPage::Render { id, width: 1, height: 1 },
+        ToPage::Evaluate { id, bytes: 0 }, ToPage::Stop { id },
+    ] {
+        assert_eq!(request.validate_fetch(&other, serial), wrong);
+        assert_eq!(request.validate_reply(&other), wrong);
+        assert_eq!(other.validate_fetch_reply(&request), wrong);
+    }
+    for response in [
+        ToPage::Fetched { id, serial, path: "/main.js".into(), bytes: 7 },
+        ToPage::FetchFailed { id, serial, reason: FetchFailure::Unsupported },
+    ] {
+        assert_eq!(response.validate_fetch_reply(&request), Ok(()));
+        assert_eq!(response.validate_fetch_reply(&second), wrong);
+        let stale_request = FromPage::Fetch {
+            id: NonZeroU64::MAX, serial, destination: Destination::Style, reference: "x".into(),
+        };
+        assert_eq!(response.validate_fetch_reply(&stale_request), wrong);
+        assert_eq!(response.validate_fetch_reply(&loaded), wrong);
+        assert_eq!(response.validate_fetch_reply(&failed), wrong);
+        assert_eq!(request.validate_fetch(&response, serial), wrong);
+        assert_eq!(loaded.validate_reply(&response), wrong);
+        assert_eq!(failed.validate_reply(&response), wrong);
+    }
+    assert_eq!(second.validate_fetch(&pending, next), Ok(()));
+    assert_eq!(loaded.validate_reply(&pending), Ok(()));
+    assert_eq!(loaded.validate_reply(&stale), wrong);
+    assert_eq!(failed.validate_reply(&stale), wrong);
 }
