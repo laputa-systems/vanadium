@@ -1,5 +1,6 @@
 //! Partial port of V8 src/interpreter/interpreter-generator.cc: missing generators, classes and async execution.
-//! Partial port of V8 src/execution/frames.cc: interpreted activations only.
+//! Partial port of V8 src/execution/frames.cc: interpreted activations only, without stack walking.
+//! Partial port of V8 src/ic/ic.cc: no polymorphic handlers or lexical binding caches.
 
 #[path = "objects/execute.rs"]
 mod objects;
@@ -67,6 +68,7 @@ use functions::{closure, enter};
 pub use modules::evaluate_module;
 pub use functions::compile_function;
 
+/// Supply the runtime entry points, using the engine's dynamic function parser.
 pub fn hooks(compile_function: js_runtime::Builtin) -> js_runtime::Hooks {
     js_runtime::Hooks {
         call: functions::invoke,

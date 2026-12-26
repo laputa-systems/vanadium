@@ -1,4 +1,19 @@
-//! Partial port of V8 src/interpreter/bytecodes.h: accumulator and register operations.
+//! Partial port of V8 src/interpreter/bytecodes.h: missing suspension and class initialization bytecodes.
+//!
+//! Compile and run an already parsed script on the current context's register stack.
+//!
+//! ```
+//! use js_parser::{ErrorKind, Goal, parse};
+//! use js_runtime::Context;
+//! let cx = Context::new(4 << 20, false)?;
+//! let source: &[u16] = &[49, 43, 50];
+//! let program = parse(source, Goal::Script, 48,
+//!     |_, _| Err(ErrorKind::Unsupported("regexp")), || Ok(()))
+//!     .map_err(|_| cx.syntax_error("Invalid script"))?;
+//! let result = js_interpreter::evaluate(&cx, &program, cx.utf16(source)?)?;
+//! assert_eq!(result.as_number(), Some(3.));
+//! # Ok::<(), js_runtime::Throw>(())
+//! ```
 
 mod compile;
 mod execute;
@@ -105,6 +120,10 @@ struct Code {
 
 cell! { struct Bytecode { code: Shared<Code>, constants: List, names: List<js_runtime::Key>, parameters: List<js_runtime::Key>, source: Value } }
 
+/// Compile a script using its original source for function text.
+///
+/// # Errors
+/// Propagates exceptions and stops from compilation or execution.
 pub fn evaluate(cx: &Context, program: &js_parser::Program, source: Value) -> JsResult<Value> {
     let bytecode = compile::compile(cx, program, source)?;
     execute::run(cx, bytecode)

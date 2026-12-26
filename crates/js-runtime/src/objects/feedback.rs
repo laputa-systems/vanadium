@@ -1,4 +1,5 @@
-//! Partial port of V8 src/objects/feedback-vector.h: monomorphic named data accesses.
+//! Partial port of V8 src/objects/feedback-vector.h: monomorphic named data accesses only.
+//! Partial port of V8 src/ic/ic.cc: no polymorphic handlers or lexical binding caches.
 
 use crate::{Context, Function, Gc, JsResult, Key, Object, PrimitiveWrapper, Shape, Value, cell};
 

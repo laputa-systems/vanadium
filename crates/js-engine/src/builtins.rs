@@ -1,4 +1,4 @@
-//! Partial port of V8 src/init/bootstrapper.cc: standard constructors and namespace tables.
+//! Partial port of V8 src/init/bootstrapper.cc: missing generator and async function prototypes.
 
 use js_runtime::*;
 
@@ -110,7 +110,8 @@ pub(super) fn initialize(cx: &Context) -> JsResult<()> {
     cx.set_intrinsic(Intrinsic::ArrayIteratorPrototype, iterator)?;
     cx.defer(iterator, js_builtins_array::ITERATOR)?;
     let proxy = cx.get(cx.global(), cx.key("Proxy")?)?;
-    proxy.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(true);
+    proxy.downcast::<Function>().and_then(Gc::borrow)
+        .expect("the installed Proxy constructor is a live function").constructible.set(true);
     cx.set_intrinsic(Intrinsic::Proxy, proxy)?;
     cx.defer(proxy, js_builtins_proxy::PROXY)
 }
