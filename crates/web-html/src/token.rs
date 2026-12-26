@@ -187,8 +187,8 @@ pub(super) fn next(input: &mut &str) -> Result<Token> {
     Ok(Token::Start(Element { tag, attributes }))
 }
 
-/// In raw text only an appropriate closing tag ends the element.
-pub(super) fn raw(input: &mut &str, tag: &str) -> Result<String> {
+/// In raw text and RCDATA only an appropriate closing tag ends the element.
+fn raw_text<'a>(input: &mut &'a str, tag: &str) -> Result<&'a str> {
     for (i, _) in input.match_indices("</") {
         let tail = &input[i + 2..];
         if !tail.get(..tag.len()).is_some_and(|name| name.eq_ignore_ascii_case(tag)) { continue; }
@@ -198,10 +198,17 @@ pub(super) fn raw(input: &mut &str, tag: &str) -> Result<String> {
         let text = &input[..i];
         *input = end.strip_prefix('>').or_else(|| end.strip_prefix("/>"))
             .ok_or(Unsupported("raw text closing tag"))?;
-        return Ok(if tag == "title" { references(text, ReferenceContext::Text) } else { text.into() });
+        return Ok(text);
     }
-    let text = std::mem::take(input);
-    Ok(if tag == "title" { references(text, ReferenceContext::Text) } else { text.into() })
+    Ok(std::mem::take(input))
+}
+
+pub(super) fn raw(input: &mut &str, tag: &str) -> Result<String> {
+    let text = raw_text(input, tag)?;
+    if tag == "style" { return Ok(text.into()); }
+    let mut decoded = references(text, ReferenceContext::Text);
+    if tag == "textarea" && decoded.starts_with('\n') { decoded.remove(0); }
+    Ok(decoded)
 }
 
 #[test]

@@ -1,5 +1,5 @@
-//! The open body elements follow the tree's parent links. Scope searches
-//! are iterative, and only the paragraph needs a shortcut on the block path.
+//! The open body elements follow the tree's parent links. Cache the active
+//! paragraph in button scope and track the parser's separate form pointer.
 
 use super::implied;
 use web_dom::{Data, Result, Tree};
@@ -7,7 +7,7 @@ use web_dom::Error::{Limit, Unsupported};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    Block, Heading, Paragraph, Item, Description, Pre, Rule, Break, Formatting, Inline,
+    Block, Heading, Paragraph, Item, Description, Pre, Rule, Leaf, Formatting, Inline, Form, Button,
 }
 
 fn kind(tag: &str) -> Result<Kind> {
@@ -19,7 +19,9 @@ fn kind(tag: &str) -> Result<Kind> {
         "dt" | "dd" => Description,
         "pre" | "listing" => Pre,
         "hr" => Rule,
-        "br" | "wbr" => Break,
+        "br" | "wbr" | "input" | "textarea" => Leaf,
+        "form" => Form,
+        "button" => Button,
         "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "search"
             | "nav" | "address" | "blockquote" | "figure" | "figcaption" | "hgroup"
             | "ol" | "ul" | "menu" | "dl" | "center" | "dir" => Block,
@@ -29,8 +31,8 @@ fn kind(tag: &str) -> Result<Kind> {
         // foreign content and replaced elements out of the generic case.
         "html" | "head" | "body" | "base" | "link" | "meta" | "title" | "script" | "style"
             | "noscript" | "template" | "slot" | "svg" | "math" | "table" | "caption" | "col"
-            | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th" | "form" | "button"
-            | "input" | "textarea" | "fieldset" | "legend" | "select" | "selectedcontent"
+            | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th"
+            | "fieldset" | "legend" | "select" | "selectedcontent"
             | "option" | "optgroup" | "datalist" | "output" | "meter" | "progress" | "details"
             | "summary" | "dialog" | "img" | "image" | "picture" | "source" | "track" | "audio"
             | "video" | "canvas" | "map" | "area" | "object" | "embed" | "iframe" | "param"
@@ -44,14 +46,35 @@ fn kind(tag: &str) -> Result<Kind> {
     })
 }
 
+// Popping an ancestor removes the form from the stack but leaves the
+// form element pointer set until a form end tag clears it.
+#[derive(Default)]
+enum FormPointer {
+    #[default]
+    Empty,
+    Open(usize),
+    Popped,
+}
+
+struct ButtonScope {
+    number: usize,
+    outer_paragraph: Option<usize>,
+}
+
+pub(super) enum Start { Insert, Ignore }
+
 pub(super) struct Flow {
     paragraph: Option<usize>,
+    button: Option<ButtonScope>,
+    form: FormPointer,
     anchor: bool,
     work: usize,
 }
 
 impl Flow {
-    pub(super) fn new() -> Self { Self { paragraph: None, anchor: false, work: 1 << 20 } }
+    pub(super) fn new() -> Self {
+        Self { paragraph: None, button: None, form: FormPointer::Empty, anchor: false, work: 1 << 20 }
+    }
 
     fn find(&mut self, tree: &Tree<'_>, tag: &str, start: bool) -> Result<Option<usize>> {
         use Kind::*;
@@ -76,6 +99,7 @@ impl Flow {
                 && !matches!(name, "div" | "address" | "p") { break; }
             if target == Item && matches!(name, "ol" | "ul") { break; }
             if matches!(target, Inline | Formatting) && special {
+                if tag == "label" { break; }
                 return Err(Unsupported("misnested phrasing content"));
             }
             i = node.parent().filter(|&parent| parent < i).ok_or(Limit)?;
@@ -94,18 +118,27 @@ impl Flow {
             tree.close()?;
         }
         if tree.current() != target { return Err(Limit); }
+        if matches!(self.form, FormPointer::Open(i) if i >= target) { self.form = FormPointer::Popped; }
+        if let Some(button) = self.button.take_if(|button| button.number >= target) {
+            self.paragraph = button.outer_paragraph;
+        }
         if self.paragraph.is_some_and(|p| p >= target) { self.paragraph = None; }
         tree.close()
     }
 
-    pub(super) fn start(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<()> {
+    pub(super) fn start(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<Start> {
         use Kind::*;
         let incoming = kind(tag)?;
+        if incoming == Form && !matches!(self.form, FormPointer::Empty) { return Ok(Start::Ignore); }
+        if incoming == Button {
+            if let Some(button) = &self.button { self.close(tree, button.number)?; }
+            self.button = Some(ButtonScope { number: tree.count(), outer_paragraph: self.paragraph.take() });
+        }
         if matches!(incoming, Item | Description) || (tag == "a" && self.anchor) {
             if let Some(target) = self.find(tree, tag, true)? { self.close(tree, target)?; }
         }
         if tag == "a" { self.anchor = true; }
-        if !matches!(incoming, Formatting | Inline | Break) {
+        if !matches!(incoming, Formatting | Inline | Leaf | Button) {
             if let Some(p) = self.paragraph { self.close(tree, p)?; }
             if incoming == Heading {
                 let data = tree.node(tree.current())?.data();
@@ -115,17 +148,37 @@ impl Flow {
                 }
             }
             if incoming == Paragraph { self.paragraph = Some(tree.count()); }
+            if incoming == Form { self.form = FormPointer::Open(tree.count()); }
         }
-        Ok(())
+        Ok(Start::Insert)
     }
 
     pub(super) fn end(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<()> {
+        if tag == "form" {
+            let FormPointer::Open(form) = std::mem::take(&mut self.form) else { return Ok(()) };
+            while tree.current() != form {
+                let data = tree.node(tree.current())?.data();
+                let Data::Element(element) = &*data else { return Err(Limit) };
+                if !matches!(kind(&element.tag)?, Kind::Paragraph | Kind::Item | Kind::Description) {
+                    return Err(Unsupported("form removal below open descendants"));
+                }
+                self.close(tree, tree.current())?;
+            }
+            return self.close(tree, form);
+        }
+        if tag == "button" {
+            let Some(button) = &self.button else { return Ok(()) };
+            return self.close(tree, button.number);
+        }
         if tag == "p" {
             if let Some(p) = self.paragraph { return self.close(tree, p); }
             implied(tree, "p")?;
             return tree.close();
         }
-        let target = self.find(tree, tag, false)?.ok_or(Unsupported("mismatched closing tag"))?;
+        let Some(target) = self.find(tree, tag, false)? else {
+            if tag == "label" { return Ok(()); }
+            return Err(Unsupported("mismatched closing tag"));
+        };
         if tag == "a" { self.anchor = false; }
         self.close(tree, target)
     }
@@ -139,10 +192,14 @@ mod tests {
 
     fn check(source: &str, body: &str) {
         let cx = Context::new(8 << 20, true).unwrap();
-        let tree = parse(&cx, source.as_bytes()).unwrap();
+        check_in(&cx, source, body);
+    }
+
+    fn check_in(cx: &Context, source: &str, body: &str) {
+        let tree = parse(cx, source.as_bytes()).unwrap();
         let expected = format!("<html><head></head><body>{body}</body></html>");
         assert_eq!(serialize(&tree).unwrap(), expected);
-        let again = parse(&cx, expected.as_bytes()).unwrap();
+        let again = parse(cx, expected.as_bytes()).unwrap();
         assert_eq!(serialize(&again).unwrap(), expected);
     }
 
@@ -176,11 +233,58 @@ mod tests {
     }
 
     #[test]
+    fn controls_keep_their_attributes_and_input_is_void() {
+        check(concat!("<p>before<FORM action='/find?a&amp;b' METHOD=post><label for=q>Find</label>",
+            "<input id=q name=query value='&quot;&amp;&lt;' disabled /></input>",
+            "<label><input type=checkbox checked>Include</label><button type=submit>Go</button></form>after"),
+            concat!(r#"<p>before</p><form action="/find?a&amp;b" method="post"><label for="q">Find</label>"#,
+                r#"<input id="q" name="query" value="&quot;&amp;&lt;" disabled="">"#,
+                r#"<label><input type="checkbox" checked="">Include</label><button type="submit">Go</button></form>after"#));
+    }
+
+    #[test]
+    fn form_pointer_outlives_pops_and_ignored_tags_do_not_close_paragraphs() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source, body| check_in(&cx, source, body);
+        check("<form>", "<form></form>");
+        check("<form><p>A<form id=ignored>B</form>C</form><form>D", "<form><p>AB</p></form>C<form>D</form>");
+        check("<div><form id=old></div><form id=ignored>A</form><form>B",
+            "<div><form id=\"old\"></form></div>A<form>B</form>");
+        check("<form><ul><li>A</ul><dl><dt>B</dl><p>C</form>",
+            "<form><ul><li>A</li></ul><dl><dt>B</dt></dl><p>C</p></form>");
+    }
+
+    #[test]
+    fn button_scope_hides_then_restores_the_outer_paragraph() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source, body| check_in(&cx, source, body);
+        check("<label><button></label>go</button>x</label></label>", "<label><button>go</button>x</label>");
+        check("<p>a<button>b<div>c</div><button>d</button>e</button><div>f",
+            "<p>a<button>b<div>c</div></button><button>d</button>e</p><div>f</div>");
+        check("<p>one<button><p>two</button>three</p>", "<p>one<button><p>two</p></button>three</p>");
+        check("<p>one<button></p>two</button>three</p>", "<p>one<button><p></p>two</button>three</p>");
+    }
+
+    #[test]
+    fn textarea_uses_rcdata_through_the_appropriate_end_tag_or_eof() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source, body| check_in(&cx, source, body);
+        check("<textarea>", "<textarea></textarea>");
+        check("<textarea>&#10;a&amp;b\r\n<script>x</script></textareaX></TEXTAREA ><input>",
+            "<textarea>a&amp;b\n&lt;script&gt;x&lt;/script&gt;&lt;/textareaX&gt;</textarea><input>");
+        check("<textarea>\r\n</textarea><textarea>&amp;copy;&lt;x&gt;",
+            "<textarea></textarea><textarea>&amp;copy;&lt;x&gt;</textarea>");
+        let tree = parse(&cx, b"<textarea>\r\n\nvalue").unwrap();
+        assert_eq!(serialize(&tree).unwrap(), "<html><head></head><body><textarea>\nvalue</textarea></body></html>");
+    }
+
+    #[test]
     fn generic_elements_cannot_bypass_active_content_or_other_insertion_modes() {
         let cx = Context::new(8 << 20, false).unwrap();
         for source in ["<span onclick=x>", "<script>x</script>", "<img src=x>", "<iframe src=x>",
-            "<svg></svg>", "<textarea>", "<table>", "<template>", "<form>", "<b><i>x</b></i>",
-            "<p><strong>x<p>y", "<div></aside>"] {
+            "<svg></svg>", "<select>", "<table>", "<template>", "<fieldset>", "<b><i>x</b></i>",
+            "<p><strong>x<p>y", "<div></aside>", "<form onsubmit=x>", "<input type=ImAgE src=x>",
+            "<input onchange=x>", "<form><div></form>", "<button><b>x<button>y"] {
             assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported(_))), "{source}");
         }
     }

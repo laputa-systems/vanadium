@@ -18,7 +18,7 @@ use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, MAX_NODES, Result, Tree};
 
 fn space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') }
-fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr") }
+fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr" | "input") }
 fn metadata(tag: &str) -> bool { matches!(tag, "title" | "style" | "meta" | "link" | "script") }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -237,7 +237,9 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                         // the stack. Following whitespace uses the current node.
                         mode = if tag == "body" { AfterBody } else { AfterHtml };
                     }
-                    "wbr" | "hr" if mode == Body => {}
+                    "wbr" | "hr" | "input" | "textarea" if mode == Body => {}
+                    "form" | "button" | "input" | "textarea" | "label"
+                        if matches!(mode, BeforeHtml | BeforeHead | Head | AfterHead) => {}
                     _ if mode == Body => flow.end(&mut tree, &tag)?,
                     _ => return Err(Unsupported("HTML closing tag").into()),
                 }
@@ -278,7 +280,12 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     }
                     "script" if matches!(mode, Head | AfterHead | Body) => external = script::classic(&element)?,
                     "title" | "style" | "link" if matches!(mode, Head | AfterHead | Body) => {}
-                    _ if mode == Body => flow.start(&mut tree, &tag)?,
+                    "input" if element.attr("type").is_some_and(|value| value.eq_ignore_ascii_case("image")) => {
+                        return Err(Unsupported("image input").into());
+                    }
+                    _ if mode == Body => {
+                        if let flow::Start::Ignore = flow.start(&mut tree, &tag)? { continue; }
+                    }
                     _ => return Err(Unsupported("HTML element or insertion mode").into()),
                 }
                 tree.append(Data::Element(element))?;
@@ -303,7 +310,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                         tree.checkpoint()?;
                         run(&tree, ParseEvent::Script(source))?;
                     }
-                } else if matches!(tag.as_str(), "style" | "title") {
+                } else if matches!(tag.as_str(), "style" | "title" | "textarea") {
                     let text = token::raw(&mut input, &tag)?;
                     if !text.is_empty() { tree.append(Data::Text(text))?; }
                     tree.close()?;
@@ -416,6 +423,56 @@ fn implied_closures_reach_the_node_budget_without_truncation() {
     }
     source.push_str("x");
     assert!(matches!(parse(&cx, source.as_bytes()), Err(Limit)));
+}
+
+#[test]
+fn scripts_see_only_controls_inserted_so_far() {
+    let cx = Context::new(8 << 20, true).unwrap();
+    let html = concat!("<form><input name=q value='a&amp;b'><textarea>&#10;<script>text</script></textarea>",
+        "<script>first</script><button>Go</button><script>second</script></form>");
+    let mut calls = 0;
+    let tree = parse_with_scripts(&cx, html.as_bytes(), |tree, script| -> Result<()> {
+        cx.heap().collect();
+        let form = tree.current();
+        assert!(current_is(tree, "form")?);
+        assert_eq!(tree.node(form)?.end(), tree.count());
+        let mut children = tree.nodes().children(form)?;
+        let (number, input) = children.next().unwrap()?;
+        assert_eq!(input.end(), number + 1);
+        let Data::Element(element) = &*input.data() else { unreachable!() };
+        assert_eq!(element.tag, "input");
+        if calls == 0 {
+            assert_eq!(script, "first");
+            assert_eq!(element.attr("value"), Some("a&b"));
+            input.update_attribute("value", Some("changed"), web_dom::ATTRIBUTE_BUDGET)?;
+        } else {
+            assert_eq!(script, "second");
+            assert_eq!(element.attr("value"), Some("changed"));
+        }
+        let (number, area) = children.next().unwrap()?;
+        assert!(matches!(&*area.data(), Data::Element(e) if e.tag == "textarea"));
+        assert_eq!(area.end(), number + 2);
+        assert!(matches!(&*tree.node(number + 1)?.data(), Data::Text(t) if t == "<script>text</script>"));
+        assert!(matches!(&*children.next().unwrap()?.1.data(), Data::Element(e) if e.tag == "script"));
+        if calls == 1 {
+            assert!(matches!(&*children.next().unwrap()?.1.data(), Data::Element(e) if e.tag == "button"));
+            assert!(matches!(&*children.next().unwrap()?.1.data(), Data::Element(e) if e.tag == "script"));
+        }
+        assert!(children.next().is_none());
+        calls += 1;
+        Ok(())
+    }).unwrap();
+    assert_eq!(calls, 2);
+    assert!(serialize(&tree).unwrap().contains("<input name=\"q\" value=\"changed\"><textarea>&lt;script&gt;text&lt;/script&gt;</textarea>"));
+}
+
+#[test]
+fn inputs_consume_exactly_one_node_each() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let mut html = format!("<form>{}", "<input>".repeat(MAX_NODES - 5));
+    assert_eq!(parse(&cx, html.as_bytes()).unwrap().count(), MAX_NODES);
+    html.push_str("<input>");
+    assert!(matches!(parse(&cx, html.as_bytes()), Err(Limit)));
 }
 
 #[test]

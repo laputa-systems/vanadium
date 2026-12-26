@@ -15,6 +15,7 @@ web-execute
 web-fetch-messages
 web-first-page
 web-flow
+web-form-markup
 web-inspection
 web-interrupt
 web-lengths
