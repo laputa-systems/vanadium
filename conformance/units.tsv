@@ -117,6 +117,15 @@ web-scroll-messages	expert	web-fragment-queries	crates/web-protocol/src/lib.rs c
 web-scroll-paint	expert	web-scroll-extent web-ink	crates/web-paint crates/web-page/tests/scroll.rs	-	-
 web-page-scroll	expert	web-window-events web-scroll-paint web-scroll-messages	crates/web-page/src/live.rs crates/web-page/src/live/input.rs crates/web-page/src/live/scroll.rs crates/web-page/tests/scroll.rs crates/web-page/tests/input.rs	-	-
 web-request-abort	expert	web-window-events web-async-messages web-fragment-queries	crates/web-page/src/window/request.rs crates/web-page/src/live.rs crates/web-page/tests/requests.rs crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/request.rs crates/web-protocol/src/tests.rs	-	-
+web-inline-fit	expert	web-scroll-extent web-font-advance	crates/web-layout/src/lines.rs crates/web-page/tests/lines.rs	-	-
+web-content-quads	expert	web-inline-fit web-fragment-queries	crates/web-layout crates/web-page/tests/lines.rs	-	-
+web-selector-siblings	expert	web-selector-functions	crates/web-css/src/selector.rs crates/web-css/src/syntax.rs crates/web-page/tests/selectors.rs	-	-
+web-system-colors	expert	web-color-lab	crates/web-css/src/color.rs	-	-
+web-feature-queries	expert	web-selector-functions web-system-colors web-styles	crates/web-css/src/lib.rs crates/web-css/src/syntax.rs crates/web-css/src/supports.rs	-	-
+web-heap-usage	expert	web-document-counts web-scroll-messages	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs	-	-
+web-navigator	expert	web-window-events web-request-abort	crates/web-page/src/scripts.rs crates/web-page/src/window.rs crates/web-page/src/window/navigator.rs crates/web-page/src/live.rs crates/web-page/src/lib.rs crates/web-page/tests/navigator.rs	-	-
+web-identity-messages	expert	web-navigator web-heap-usage	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/identity.rs	-	-
+web-quad-messages	expert	web-content-quads web-identity-messages web-page-scroll	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/boxes.rs crates/web-page/src/live/input.rs crates/web-page/tests/input.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-
