@@ -1,0 +1,13 @@
+[package]
+name = "web-dom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Document trees in the script heap"
+
+[dependencies]
+js-engine = { path = "../js-engine" }
+
+[lints]
+workspace = true
