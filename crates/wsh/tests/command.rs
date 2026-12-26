@@ -10,6 +10,8 @@ fn offline_help_and_version() {
     assert!(help.status.success());
     assert!(help.stderr.is_empty());
     let text = std::str::from_utf8(&help.stdout).unwrap();
+    assert!(text.contains("re-raises SIGINT") && text.contains("130"));
+    assert!(text.contains("second Ctrl-C forces exit") && text.contains("Discard partial output"));
     let mut lines = text.lines();
     for section in ["Usage", "Required exactly once", "Output modes", "Offline commands", "Examples", "Exit status"] {
         assert!(lines.any(|line| line.starts_with(section)), "{section} in {text}");

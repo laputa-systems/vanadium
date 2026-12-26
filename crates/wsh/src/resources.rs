@@ -29,10 +29,18 @@ impl Files {
     }
 
     pub fn read(&mut self, path: &str) -> Result<Vec<u8>, Error> {
+        crate::checkpoint()?;
         let file = self.regular_file(path).map_err(|_| Error::Unavailable(path.to_owned()))?;
         let limit = MAX_FILE.min(self.bytes_left);
         let mut bytes = Vec::new();
-        file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| Error::Unavailable(path.to_owned()))?;
+        let mut input = file.take(limit + 1);
+        let mut chunk = [0; 8192];
+        loop {
+            crate::checkpoint()?;
+            let count = input.read(&mut chunk).map_err(|_| Error::Unavailable(path.to_owned()))?;
+            if count == 0 { break; }
+            bytes.extend_from_slice(&chunk[..count]);
+        }
         if bytes.len() as u64 > limit { return Err(Error::Failed("resource size limit")); }
         self.bytes_left -= bytes.len() as u64;
         Ok(bytes)
