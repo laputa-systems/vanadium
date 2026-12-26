@@ -76,8 +76,8 @@ impl Heap {
     }
 
     pub fn weak<T: Trace>(&self, target: Gc<T>) -> Weak<T> {
-        self.keep(target.into());
-        Weak(self.alloc(WeakSlot(Cell::new(Some((target.into(), Value::undefined()))))), PhantomData)
+        let pair = self.keep::<T>(target.into()).map(|gc| (gc.into(), Value::undefined()));
+        Weak(self.alloc(WeakSlot(Cell::new(pair))), PhantomData)
     }
 
     pub fn weak_table<K, V>(&self) -> WeakTable<K, V> {
@@ -215,9 +215,7 @@ unsafe impl<T: 'static> Trace for Weak<T> {
 impl<T: Trace> Weak<T> {
     pub fn get(self, heap: &Heap) -> Option<Gc<T>> {
         let (target, _) = self.0.borrow()?.0.get()?;
-        let gc = target.downcast()?;
-        heap.keep(target);
-        Some(gc)
+        heap.keep(target)
     }
 }
 

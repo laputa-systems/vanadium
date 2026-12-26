@@ -39,6 +39,7 @@ pub(crate) struct Allocation {
     pub charge: usize,
     block: Rc<Block>,
     pub marked: Cell<bool>,
+    pub kept: Cell<bool>,
     pub matches: fn(TypeId) -> bool,
     trace: unsafe fn(NonNull<u8>, &mut Tracer<'_>),
     destroy: unsafe fn(NonNull<u8>),
@@ -108,6 +109,7 @@ impl Arena {
             charge,
             block,
             marked: Cell::new(false),
+            kept: Cell::new(false),
             matches: T::matches,
             // SAFETY: these callbacks are private and paired with the T above.
             trace: |p, t| unsafe { p.cast::<T>().as_ref().trace(t) },

@@ -151,6 +151,57 @@ fn exact_roots_and_frame_reuse() {
 }
 
 #[test]
+fn packed_local_needs_a_lease() {
+    #[repr(C, packed)]
+    struct Packed { pad: u8, object: Gc<u32> }
+    #[repr(align(8))]
+    struct Root(Packed);
+
+    #[inline(never)]
+    fn create(heap: &Heap, root: &mut Root) -> Lease<u32> {
+        let object = heap.alloc(7u32);
+        root.0.object = object;
+        object.borrow().unwrap()
+    }
+
+    #[inline(never)]
+    fn collect(heap: &Heap) {
+        black_box([0usize; 8192]);
+        heap.collect();
+    }
+
+    let heap = Heap::new(1024, false);
+    let mut root = Root(Packed { pad: 0, object: heap.alloc(5) });
+    let lease = create(&heap, black_box(&mut root));
+    collect(&heap);
+    heap.collect_with(&(), false);
+    let object = black_box(root).0.object;
+    assert_eq!(*object.borrow().unwrap(), 7);
+    drop(lease);
+    heap.collect_with(&(), false);
+    assert!(object.borrow().is_none());
+}
+
+#[test]
+fn repeated_weak_reads_keep_one_target_until_job_end() {
+    let heap = Heap::new(1024, false);
+    let target = heap.alloc(8u32);
+    let weak = heap.weak(target);
+    heap.end_job();
+    let used = heap.used();
+    for _ in 0..100_000 { black_box(weak.get(&heap).unwrap()); }
+    assert_eq!(heap.used(), used);
+    assert!(!heap.limit_pending());
+    assert!(collector::lookup::<u32>(target.address).unwrap().kept.get());
+    heap.collect_with(&weak, false);
+    assert!(target.borrow().is_some());
+    heap.end_job();
+    assert!(!collector::lookup::<u32>(target.address).unwrap().kept.get());
+    heap.collect_with(&weak, false);
+    assert!(weak.get(&heap).is_none());
+}
+
+#[test]
 fn weak_until_end_job() {
     let heap = heap();
     let target = heap.alloc(8u64);

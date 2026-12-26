@@ -42,7 +42,6 @@ struct Inner {
     registers: Registers,
     embedder: Cell<Value>,
     jobs: OnceCell<List<Value>>,
-    kept: RefCell<Vec<Value>>,
     limit: usize,
     next_gc: Cell<usize>,
     pending: Cell<bool>,
@@ -65,7 +64,6 @@ impl Heap {
                 registers: Registers::new(),
                 embedder: Cell::new(Value::undefined()),
                 jobs: OnceCell::new(),
-                kept: RefCell::default(),
                 limit,
                 next_gc: Cell::new(limit.min(1024 * 1024)),
                 pending: Cell::new(false),
@@ -80,8 +78,19 @@ impl Heap {
     pub fn jobs(&self) -> List<Value> { *self.0.jobs.get_or_init(|| self.list()) }
     pub fn set_embedder(&self, value: Value) { self.0.embedder.set(value); }
     pub fn embedder(&self) -> Value { self.0.embedder.get() }
-    pub fn end_job(&self) { self.0.kept.borrow_mut().clear(); }
-    pub(crate) fn keep(&self, value: Value) { self.0.kept.borrow_mut().push(value); }
+    pub fn end_job(&self) {
+        for record in self.0.arena.borrow().records.values() { record.kept.set(false); }
+    }
+
+    pub(crate) fn keep<T: Trace>(&self, target: Value) -> Option<Gc<T>> {
+        let address = target.address()?;
+        let arena = self.0.arena.borrow();
+        let record = arena.records.get(&address)?;
+        if !(record.matches)(TypeId::of::<T>()) { return None; }
+        record.kept.set(true);
+        Some(Gc::new(address))
+    }
+
     pub fn limit_pending(&self) -> bool { self.0.pending.get() }
     pub fn take_limit(&self) -> bool { self.0.pending.replace(false) }
     pub fn used(&self) -> usize { self.0.arena.borrow().used }
@@ -136,11 +145,10 @@ impl Heap {
         };
         if scan { stack::scan(self.0.top, |word| tracer.candidate(word)); }
         for (&address, record) in &arena.records {
-            if Rc::strong_count(record) > 1 { tracer.mark(address); }
+            if record.kept.get() || Rc::strong_count(record) > 1 { tracer.mark(address); }
         }
         extra.trace(&mut tracer);
         self.embedder().trace(&mut tracer);
-        for value in self.0.kept.borrow().iter() { value.trace(&mut tracer); }
         if let Some(jobs) = self.0.jobs.get() { jobs.trace(&mut tracer); }
         let registers = self.registers();
         for slot in &registers.slots[..registers.top.get()] { slot.get().trace(&mut tracer); }
