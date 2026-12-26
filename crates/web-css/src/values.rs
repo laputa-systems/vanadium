@@ -25,12 +25,21 @@ impl Length {
     }
 }
 
-pub(super) fn length(text: &str, auto: bool, negative: bool) -> Result<Length> {
+#[derive(Clone, Copy)]
+pub(super) enum LengthKind {
+    Size,
+    Margin,
+    Padding,
+}
+
+pub(super) fn length(text: &str, kind: LengthKind) -> Result<Length> {
     let error = Unsupported("CSS length");
-    if text == "auto" && auto { return Ok(Length::Auto); }
+    if text == "auto" && matches!(kind, LengthKind::Size | LengthKind::Margin) {
+        return Ok(Length::Auto);
+    }
     let number = text.strip_suffix("px").or_else(|| text.strip_suffix('%')).unwrap_or(text);
     let n = number.parse::<f64>().map_err(|_| error)?;
-    if !n.is_finite() || n.abs() > 1_000_000. || (!negative && n < 0.) || number.ends_with('.') {
+    if !n.is_finite() || n.abs() > 1_000_000. || (n < 0. && !matches!(kind, LengthKind::Margin)) || number.ends_with('.') {
         return Err(error);
     }
     if text.ends_with('%') {

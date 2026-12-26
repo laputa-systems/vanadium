@@ -289,7 +289,7 @@ fn function(name: &str, args: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Buf, Cascade, Element, Styles, declarations};
+    use crate::{Buf, Cascade, Element, Source, Styles, declarations};
 
     fn check(input: &str, expected: [u8; 4]) {
         assert_eq!(parse(input), Ok(Color(expected)), "{input}");
@@ -383,7 +383,7 @@ mod tests {
         styles.add(b"div {background: rgb(/* red */0\t, 51, 255/* blue */)}")?;
         let element = Element { tag: "div".into(), attributes: Buf::new() };
         let mut cascade = Cascade::user_agent(&element);
-        cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), false, [0, 0, 1]);
+        cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
         assert_eq!(cascade.style.background, Color([0, 51, 255, 255]));
         assert!(styles.add(b"div {background: rgb(1/**/2,0,0)}").is_err());
         Ok(())
@@ -395,12 +395,12 @@ mod tests {
         styles.add(b"div {background: PaleTurquoise; background-color: HSL(240DEG 100% 50%) !important}")?;
         let element = Element { tag: "div".into(), attributes: Buf::new() };
         let mut cascade = Cascade::user_agent(&element);
-        cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), false, [0, 0, 1]);
+        cascade.apply(styles.rules.as_slice()[0].declarations.as_slice(), Source::Sheet([0, 0, 1]));
         let inline = declarations("background: RGBA(255, 0, 0, 50%)")?;
-        cascade.apply(inline.as_slice(), true, [0; 3]);
+        cascade.apply(inline.as_slice(), Source::Inline);
         assert_eq!(cascade.style.background, Color([0, 0, 255, 255]));
         let inline = declarations("background: HWB(0 0% 0% / .5) !important")?;
-        cascade.apply(inline.as_slice(), true, [0; 3]);
+        cascade.apply(inline.as_slice(), Source::Inline);
         assert_eq!(cascade.style.background, Color([255, 0, 0, 128]));
         Ok(())
     }
