@@ -17,16 +17,21 @@ use js_engine::{
 use web_css::SelectorQuery;
 use web_dom::{ATTRIBUTE_BUDGET, Data, Index, MAX_ATTRIBUTE_NAME, Node, Tree};
 
+mod events;
 mod exception;
 mod lists;
 mod nodes;
 
-cell! { struct Document: Object {
+pub use events::{MouseInput, MouseKind, complete, dispatch_mouse};
+
+cell! { struct EventTarget: Object { first: Option<Gc<events::Listener>> } }
+cell! { struct Document: EventTarget {
     index: Gc<Index>, element_prototype: Value, text_prototype: Value, comment_prototype: Value,
     doctype_prototype: Value, list_prototype: Value, child_nodes: Value,
-    exception_prototype: Value, attribute_budget: usize
+    exception_prototype: Value, attribute_budget: usize,
+    event_prototype: Value, mouse_prototype: Value, complete: bool
 } }
-cell! { struct ChildNode: Object { document: Gc<Document>, number: usize, child_nodes: Value } }
+cell! { struct ChildNode: EventTarget { document: Gc<Document>, number: usize, child_nodes: Value } }
 cell! { struct Element: ChildNode {} }
 cell! { struct CharacterData: ChildNode {} }
 cell! { struct DocumentType: ChildNode {} }
@@ -48,6 +53,7 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
     cx.install(document, &[
         constant(Symbol::ToStringTag, "HTMLDocument"),
         accessor("title", Some(title), Some(document_mutation)).attributes(PROPERTY),
+        getter("readyState", events::ready_state).attributes(PROPERTY),
         getter("documentElement", |cx, args| find_tag(cx, args, "html")).attributes(PROPERTY),
         getter("head", |cx, args| find_tag(cx, args, "head")).attributes(PROPERTY),
         getter("firstElementChild", |cx, args| document_child(cx, args, Child::First)).attributes(PROPERTY),
@@ -85,10 +91,11 @@ pub fn install(cx: &Context, tree: &Tree<'_>) -> JsResult<()> {
         method("matches", 1, |cx, args| element_query(cx, args, Query::Matches)).attributes(Attributes::ORDINARY),
         method("closest", 1, |cx, args| element_query(cx, args, Query::Closest)).attributes(Attributes::ORDINARY),
     ])?;
-    let base = cx.object_base(document, None)?;
+    let base = EventTarget::new(cx.object_base(document, None)?, None);
     let exception = exception::install(cx)?;
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
-        interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception, ATTRIBUTE_BUDGET))?.into();
+        interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception, ATTRIBUTE_BUDGET,
+        interfaces.event, interfaces.mouse, false))?.into();
     if !cx.define_property(cx.global(), cx.key("document")?, Descriptor::data(wrapper, Attributes::ENUMERABLE))? {
         return Err(cx.type_error("Cannot redefine property: document"));
     }
@@ -142,7 +149,7 @@ fn wrap(cx: &Context, document: Gc<Document>, number: Option<usize>) -> JsResult
     if !existing.same_bits(Value::undefined()) { return Ok(existing); }
     let owner = document.borrow().expect("the window traces its document");
     let child = |prototype| -> JsResult<_> {
-        Ok(ChildNode::new(cx.object_base(prototype, None)?, document, number, Value::undefined()))
+        Ok(ChildNode::new(EventTarget::new(cx.object_base(prototype, None)?, None), document, number, Value::undefined()))
     };
     let wrapper = match &*node.data() {
         Data::Document => document.into(),

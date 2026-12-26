@@ -1,0 +1,190 @@
+//! DOM §2.7 and §2.9. The host supplies a hit-tested node in the current document.
+
+use js_engine::{Args, Attributes, Buf, Context, Field, Gc, JsResult, Object, Symbol, Value,
+    cell, constant, getter, method, unsupported_method};
+use web_dom::Data;
+use super::{Document, EventTarget, document_receiver, index, node, nodes, wrap};
+
+mod interfaces;
+mod listeners;
+pub(super) use listeners::Listener;
+
+/// Mouse events accepted from the page loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseKind { Move, Down, Up, Click, DoubleClick }
+
+impl MouseKind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Move => "mousemove",
+            Self::Down => "mousedown",
+            Self::Up => "mouseup",
+            Self::Click => "click",
+            Self::DoubleClick => "dblclick",
+        }
+    }
+}
+
+/// Mouse state in viewport CSS pixels. The host supplies the changed button,
+/// pressed-button mask and click count using UI Events conventions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MouseInput {
+    pub kind: MouseKind,
+    pub client_x: i32,
+    pub client_y: i32,
+    pub button: i16,
+    pub buttons: u16,
+    pub detail: i32,
+}
+
+cell! { struct Event: Object {
+    name: Value, target: Value, current: Value, phase: u8, bubbles: bool, cancelable: bool, composed: bool,
+    canceled: bool, stopped: bool, immediate: bool, passive: bool
+} }
+enum HostEvent { ReadyStateChange, Mouse(MouseKind) }
+
+impl Event {
+    fn for_dispatch(cx: &Context, document: &Document, target: Value, kind: HostEvent) -> JsResult<Self> {
+        let (name, prototype) = match kind {
+            HostEvent::ReadyStateChange => ("readystatechange", document.event_prototype.get()),
+            HostEvent::Mouse(kind) => (kind.name(), document.mouse_prototype.get()),
+        };
+        let mouse = matches!(kind, HostEvent::Mouse(_));
+        Ok(Self {
+            base: cx.object_base(prototype, None)?,
+            name: Field::new(cx.string(name)?),
+            target: Field::new(target),
+            current: Field::new(Value::null()),
+            phase: Field::new(0),
+            bubbles: Field::new(mouse),
+            cancelable: Field::new(mouse),
+            composed: Field::new(mouse),
+            canceled: Field::new(false),
+            stopped: Field::new(false),
+            immediate: Field::new(false),
+            passive: Field::new(false),
+        })
+    }
+}
+
+cell! { struct MouseEvent: Event {
+    view: Value, client_x: i32, client_y: i32, button: i16, buttons: u16, detail: i32
+} }
+
+const TARGET: &[js_engine::Entry] = &[
+    constant(Symbol::ToStringTag, "EventTarget"),
+    method("addEventListener", 2, listeners::add).attributes(Attributes::ORDINARY),
+    method("removeEventListener", 2, listeners::remove).attributes(Attributes::ORDINARY),
+    unsupported_method("dispatchEvent", 1, "script event dispatch").attributes(Attributes::ORDINARY),
+];
+
+pub(super) fn install(cx: &Context) -> JsResult<(nodes::Interface, Value, Value)> {
+    let target = nodes::interface(cx, "EventTarget", None, interfaces::construct)?;
+    cx.defer(target.prototype, TARGET)?;
+    let (event, mouse) = interfaces::install(cx)?;
+    Ok((target, event, mouse))
+}
+
+fn current_document(cx: &Context) -> JsResult<Gc<Document>> {
+    cx.poll()?;
+    let value = cx.own_property(cx.global(), cx.key("document")?)?.and_then(|d| d.value)
+        .ok_or_else(|| cx.type_error("No document in this realm"))?;
+    document_receiver(cx, value)
+}
+
+pub(super) fn ready_state(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let document = document_receiver(cx, args.this())?.borrow().expect("the receiver is rooted");
+    cx.string(if document.complete.get() { "complete" } else { "loading" })
+}
+
+/// Mark the current realm's document complete after parsing. The first
+/// transition delivers readystatechange. The page loop owns job checkpoints.
+///
+/// # Errors
+/// Fails without an installed document or if execution stops.
+pub fn complete(cx: &Context) -> JsResult<()> {
+    let handle = current_document(cx)?;
+    let document = handle.borrow().expect("the global traces the document");
+    if document.complete.get() { return Ok(()); }
+    let event = Event::for_dispatch(cx, &document, handle.into(), HostEvent::ReadyStateChange)?;
+    let event = cx.heap().try_alloc(event)?;
+    document.complete.set(true);
+    dispatch(cx, handle, &[], event)?;
+    Ok(())
+}
+
+/// Dispatch trusted input to an element by insertion number in the current
+/// realm's document. Returns true unless canceled. Call from the page loop,
+/// which performs the job checkpoint and any default action.
+///
+/// # Errors
+/// Fails without a document, for invalid or non-element targets, or on an
+/// engine stop. A listener's ordinary exception ends just that callback.
+pub fn dispatch_mouse(cx: &Context, target: usize, input: MouseInput) -> JsResult<bool> {
+    let handle = current_document(cx)?;
+    let tree = index(handle);
+    if target >= tree.count() || !matches!(&*node(&tree, target).data(), Data::Element(_)) {
+        return Err(cx.range_error("Expected a document element as mouse target"));
+    }
+    let mut path = Buf::new();
+    let mut cursor = target;
+    while cursor != 0 {
+        cx.poll()?;
+        cursor = node(&tree, cursor).parent().filter(|&p| p < cursor)
+            .ok_or_else(|| cx.range_error("Invalid DOM parent"))?;
+        path.push(cursor);
+    }
+    let document = handle.borrow().expect("the global traces the document");
+    let receiver = wrap(cx, handle, Some(target))?;
+    let base = Event::for_dispatch(cx, &document, receiver, HostEvent::Mouse(input.kind))?;
+    let event = cx.heap().try_alloc(MouseEvent::new(base, cx.global_this(), input.client_x,
+        input.client_y, input.button, input.buttons, input.detail))?;
+    dispatch(cx, handle, path.as_slice(), event.upcast())
+}
+
+enum Invocation { Capture, TargetCapture, TargetBubble, Bubble }
+
+impl Invocation {
+    fn phase(&self) -> u8 {
+        match self {
+            Self::Capture => 1,
+            Self::TargetCapture | Self::TargetBubble => 2,
+            Self::Bubble => 3,
+        }
+    }
+}
+
+fn dispatch(cx: &Context, document: Gc<Document>, path: &[usize], handle: Gc<Event>) -> JsResult<bool> {
+    let event = handle.borrow().expect("the newly allocated event is live");
+    let value = Value::from(handle);
+    cx.install(value, &[getter("isTrusted", interfaces::trusted).attributes(Attributes::ENUMERABLE)])?;
+    let tree = index(document);
+    let invoke = |target, invocation: Invocation| {
+        cx.poll()?;
+        if event.stopped.get() || Value::undefined().same_bits(target) { return Ok(()); }
+        event.phase.set(invocation.phase());
+        event.current.set(target);
+        listeners::invoke(cx, &event, value, matches!(invocation, Invocation::Capture | Invocation::TargetCapture))
+    };
+    let deliver = || -> JsResult<()> {
+        for &number in path.iter().rev() {
+            invoke(node(&tree, number).wrapper(), Invocation::Capture)?;
+        }
+        invoke(event.target.get(), Invocation::TargetCapture)?;
+        invoke(event.target.get(), Invocation::TargetBubble)?;
+        if event.bubbles.get() {
+            for &number in path {
+                invoke(node(&tree, number).wrapper(), Invocation::Bubble)?;
+            }
+        }
+        cx.poll()
+    };
+    let result = deliver();
+    event.phase.set(0);
+    event.current.set(Value::null());
+    event.passive.set(false);
+    event.stopped.set(false);
+    event.immediate.set(false);
+    result?;
+    Ok(!event.canceled.get())
+}

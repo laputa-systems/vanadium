@@ -1,0 +1,216 @@
+use js_engine::{Buf, Context, Goal, Stop, Value, evaluate, initialize_standard};
+use web_api_dom::{MouseInput, MouseKind, complete, dispatch_mouse, install};
+
+const ITEM: usize = 4;
+
+fn input(kind: MouseKind) -> MouseInput {
+    MouseInput { kind, client_x: -12, client_y: 47, button: 0, buttons: 0, detail: 2 }
+}
+
+fn page(stress: bool) -> Context {
+    let cx = Context::new(32 << 20, stress).unwrap();
+    initialize_standard(&cx).unwrap();
+    let tree = web_html::parse(&cx, b"<div id=item>text</div>").unwrap();
+    install(&cx, &tree).unwrap();
+    cx
+}
+
+fn check(cx: &Context, source: &str) {
+    let mut units = Buf::new();
+    for unit in source.encode_utf16() { units.push(unit); }
+    let value = evaluate(cx, units.as_slice(), Goal::Script).unwrap();
+    assert_eq!(value.as_bool(), Some(true), "{source}");
+}
+
+#[test]
+fn parser_script_in_a_second_realm_receives_trusted_input_on_the_same_tree() {
+    let cx = page(false);
+    let realm = cx.new_realm().unwrap();
+    cx.in_realm(realm, || {
+        initialize_standard(&cx)?;
+        let html = br#"<div id=item>text</div><script>
+            let item = document.getElementById('item'), seen = '', saved;
+            let ready = document.readyState;
+            document.readyState = 'complete';
+            document.addEventListener('readystatechange', function(e) {
+                if (e.isTrusted && !e.bubbles && !e.cancelable && e.target === document &&
+                    e.currentTarget === this && this.readyState === 'complete') ready += '!';
+            });
+            function record(e) {
+                if (e.target === item && e.currentTarget === this)
+                    seen += this.nodeName + e.eventPhase;
+            }
+            document.addEventListener('click', record, true);
+            document.body.addEventListener('click', record, true);
+            item.addEventListener('click', function(event) {
+                record.call(this, event);
+                saved = event;
+                this.id = 'changed';
+                event.preventDefault();
+            });
+            item.addEventListener('click', record, true);
+            document.body.addEventListener('click', record);
+            document.addEventListener('click', record);
+            ready === 'loading' && document.readyState === 'loading'
+        </script>"#;
+        let tree = web_html::parse_with_scripts::<web_dom::Error>(&cx, html, |tree, source| {
+            install(&cx, tree).unwrap();
+            check(&cx, source);
+            Ok(())
+        }).unwrap();
+        complete(&cx)?;
+        complete(&cx)?;
+        check(&cx, "ready === 'loading!' && document.readyState === 'complete' &&
+            item instanceof EventTarget && document instanceof EventTarget");
+        cx.heap().collect();
+        assert!(!dispatch_mouse(&cx, ITEM, input(MouseKind::Click))?);
+        assert!(web_html::serialize(&tree).unwrap().contains("id=\"changed\""));
+        check(&cx, "seen === '#document1BODY1DIV2DIV2BODY3#document3' &&
+            saved.isTrusted && saved instanceof Event && saved instanceof MouseEvent &&
+            saved.type === 'click' && saved.clientX === -12 && saved.clientY === 47 &&
+            saved.button === 0 && saved.buttons === 0 && saved.detail === 2 &&
+            saved.bubbles && saved.composed && saved.cancelable && saved.defaultPrevented &&
+            saved.currentTarget === null && saved.eventPhase === Event.NONE &&
+            saved.target === document.getElementById('changed')");
+        Ok(())
+    }).unwrap();
+    check(&cx, "document.readyState === 'loading' && document.getElementById('item') !== null");
+}
+
+#[test]
+fn snapshots_keep_closures_and_skip_removed_registrations_under_collection() {
+    let cx = page(true);
+    check(&cx, "let item = document.getElementById('item'), log = '';
+        function late() { log += 'L'; }
+        function removeMe() { log += 'R'; }
+        function first() {
+            log += 'F';
+            item.removeEventListener('click', removeMe);
+            item.addEventListener('click', removeMe);
+            item.addEventListener('click', late);
+            document.addEventListener('click', late);
+        }
+        item.addEventListener('click', first, {once: true});
+        item.addEventListener('click', removeMe);
+        item.addEventListener('click', first);
+        item.addEventListener('click', function() {
+            item.addEventListener('click', function() { log += 'B'; }, {once: true});
+        }, {capture: true, once: true});
+        (function(s) {
+            item.addEventListener('click', function(e) { log += s; e.preventDefault(); }, {passive: true});
+        })('P');
+        true");
+    cx.heap().collect();
+    assert!(dispatch_mouse(&cx, ITEM, input(MouseKind::Click)).unwrap());
+    check(&cx, "log === 'FPBL'");
+    cx.heap().collect();
+    assert!(dispatch_mouse(&cx, ITEM, input(MouseKind::Click)).unwrap());
+    check(&cx, "log === 'FPBLPRLL'");
+}
+
+#[test]
+fn propagation_exceptions_and_object_receivers() {
+    let cx = page(false);
+    check(&cx, "let item = document.getElementById('item'), log = '';
+        let obj = {handleEvent(e) { if (this === obj) log += e.type; }};
+        document.addEventListener('mousedown', obj);
+        document.addEventListener('mousedown', function(e) { e.stopPropagation(); throw 2; }, true);
+        document.addEventListener('mousedown', obj, true);
+        item.addEventListener('mousedown', obj);
+        item.addEventListener('mouseup', function(e) { log += e.type; e.stopImmediatePropagation(); });
+        item.addEventListener('mouseup', obj);
+        document.addEventListener('mouseup', obj);
+        item.addEventListener('mousemove', obj);
+        item.addEventListener('mousemove', obj, true);
+        item.removeEventListener('mousemove', obj, {capture: true});
+        true");
+    for kind in [MouseKind::Down, MouseKind::Up, MouseKind::Move] {
+        assert!(dispatch_mouse(&cx, ITEM, input(kind)).unwrap());
+    }
+    check(&cx, "log === 'mousedownmouseupmousemove'");
+}
+
+#[test]
+fn stop_cleanup_prevents_further_callbacks_and_allows_a_later_dispatch() {
+    let cx = page(false);
+    cx.define(cx.global(), cx.key("interrupt").unwrap(), cx.native_function(|cx, _| {
+        cx.termination_flag().request();
+        Ok(Value::undefined())
+    }, &[]).unwrap()).unwrap();
+    check(&cx, "let saved, calls = 0;
+        document.addEventListener('click', function(e) { saved = e; interrupt(); }, {once:true});
+        document.addEventListener('click', function() { calls++; }); true");
+    cx.termination_flag().request();
+    assert!(dispatch_mouse(&cx, ITEM, input(MouseKind::Click)).is_err());
+    assert_eq!(cx.take_stop(), Some(Stop::Terminated));
+    check(&cx, "saved === undefined && calls === 0");
+    assert!(dispatch_mouse(&cx, ITEM, input(MouseKind::Click)).is_err());
+    assert_eq!(cx.take_stop(), Some(Stop::Terminated));
+    check(&cx, "saved.currentTarget === null && saved.eventPhase === 0 && calls === 0");
+    assert!(dispatch_mouse(&cx, ITEM, input(MouseKind::Click)).unwrap());
+    check(&cx, "calls === 1");
+}
+
+#[test]
+fn full_depth_traversal_is_iterative_and_bad_indices_are_rejected() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    initialize_standard(&cx).unwrap();
+    let mut tree = web_dom::Tree::new(&cx).unwrap();
+    for _ in 1..web_dom::MAX_NODES {
+        tree.append(web_dom::Data::Element(web_dom::Element { tag: "div".into(), attributes: Buf::new() })).unwrap();
+    }
+    tree.checkpoint().unwrap();
+    install(&cx, &tree).unwrap();
+    check(&cx, "let total = 0;
+        document.addEventListener('click', function(e) { total += e.eventPhase; }, true);
+        document.addEventListener('click', function(e) { total += e.eventPhase; }); true");
+    for bad in [0, tree.count(), usize::MAX] {
+        dispatch_mouse(&cx, bad, input(MouseKind::Click)).unwrap_err().exception().unwrap();
+    }
+    assert!(dispatch_mouse(&cx, tree.count() - 1, input(MouseKind::Click)).unwrap());
+    check(&cx, "total === 4");
+}
+
+#[test]
+fn listener_conversion_and_delivery_do_not_trust_script_property_lookups() {
+    let cx = page(false);
+    check(&cx, "let item = document.getElementById('item'), saved, order = '', errors = 0;
+        try { item.addEventListener('click', 0); } catch (e) { if (e instanceof TypeError) errors++; }
+        try { item.addEventListener('click'); } catch (e) { if (e instanceof TypeError) errors++; }
+        try { item.addEventListener.call({}, 'click', null); } catch (e) { if (e instanceof TypeError) errors++; }
+        try { Event.prototype.preventDefault.call(item); } catch (e) { if (e instanceof TypeError) errors++; }
+        let options = {
+            get capture() { order += 'c'; return true; },
+            get once() { order += 'o'; return true; },
+            get passive() { order += 'p'; return false; },
+            get signal() { order += 's'; }
+        };
+        function callback(e) { saved = e; e.returnValue = false; }
+        item.addEventListener('dblclick', callback, options);
+        item.removeEventListener('dblclick', null, options);
+        Object.defineProperty(document, 'getElementById', {get() { throw 1; }});
+        Object.defineProperty(item, 'parentNode', {get() { throw 1; }});
+        document = {};
+        MouseEvent = undefined;
+        errors === 4 && order === 'copsc'");
+    dispatch_mouse(&cx, ITEM + 1, input(MouseKind::Click)).unwrap_err().exception().unwrap();
+    assert!(!dispatch_mouse(&cx, ITEM, input(MouseKind::DoubleClick)).unwrap());
+    check(&cx, "saved.type === 'dblclick' && saved.detail === 2 && saved.target === item &&
+        saved.defaultPrevented && !saved.returnValue && saved.view === globalThis");
+    assert!(dispatch_mouse(&cx, ITEM, input(MouseKind::DoubleClick)).unwrap());
+}
+
+#[test]
+fn unimplemented_dispatch_and_signal_options_are_stops() {
+    let cx = page(false);
+    for (script, feature) in [
+        ("document.dispatchEvent({})", "script event dispatch"),
+        ("new Event('click')", "script event construction"),
+        ("document.addEventListener('click', function() {}, {signal: {}})", "AbortSignal event listener"),
+    ] {
+        let mut units = Buf::new();
+        for unit in script.encode_utf16() { units.push(unit); }
+        assert!(evaluate(&cx, units.as_slice(), Goal::Script).is_err());
+        assert_eq!(cx.take_stop(), Some(Stop::Unsupported(feature)));
+    }
+}

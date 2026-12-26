@@ -7,6 +7,8 @@ use super::{CharacterData, ChildNode, Document, DocumentType, Element, PROPERTY,
     document_receiver, index, node, parent_number, wrap};
 
 pub(super) struct Prototypes {
+    pub event: Value,
+    pub mouse: Value,
     pub document: Value,
     pub element: Value,
     pub text: Value,
@@ -15,9 +17,9 @@ pub(super) struct Prototypes {
     pub list: Value,
 }
 
-struct Interface {
-    prototype: Value,
-    constructor: Value,
+pub(super) struct Interface {
+    pub prototype: Value,
+    pub constructor: Value,
 }
 
 pub(super) fn define(cx: &Context, object: Value, key: &str, value: Value, attributes: Attributes) -> JsResult<()> {
@@ -36,7 +38,7 @@ fn detached(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     Err(cx.unsupported("detached DOM nodes"))
 }
 
-fn interface(cx: &Context, name: &'static str, parent: Option<&Interface>, create: Builtin) -> JsResult<Interface> {
+pub(super) fn interface(cx: &Context, name: &'static str, parent: Option<&Interface>, create: Builtin) -> JsResult<Interface> {
     let constructor = cx.native_function(create, &[])?;
     constructor.downcast::<Function>().and_then(Gc::borrow).expect("native function").constructible.set(true);
     cx.name_function(constructor, name, 0)?;
@@ -97,7 +99,8 @@ const CHARACTER_DATA: &[js_engine::Entry] = &[
 ];
 
 pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
-    let base = interface(cx, "Node", None, illegal)?;
+    let (target, event, mouse) = super::events::install(cx)?;
+    let base = interface(cx, "Node", Some(&target), illegal)?;
     for (i, key) in [
         "ELEMENT_NODE", "ATTRIBUTE_NODE", "TEXT_NODE", "CDATA_SECTION_NODE", "ENTITY_REFERENCE_NODE",
         "ENTITY_NODE", "PROCESSING_INSTRUCTION_NODE", "COMMENT_NODE", "DOCUMENT_NODE", "DOCUMENT_TYPE_NODE",
@@ -120,7 +123,7 @@ pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
     cx.install(comment, &[constant(Symbol::ToStringTag, "Comment")])?;
     let list = interface(cx, "NodeList", None, illegal)?.prototype;
     super::lists::install(cx, list)?;
-    Ok(Prototypes { document, element, text, comment, doctype, list })
+    Ok(Prototypes { event, mouse, document, element, text, comment, doctype, list })
 }
 
 pub(super) fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, usize)> {
