@@ -2,7 +2,7 @@
 
 ## Status
 
-**2026-12-26: the harness (H1) and the [architecture contract](architecture.md) (H2) are done. No engine code exists.** H3 starts when the owner accepts the contract.
+**2026-12-26: the harness (H1) and the [architecture contract](architecture.md) (H2) are done, and the owner accepted the contract on 2026-12-26. No engine code exists yet.** H3 is next.
 
 The product, its scope and the reasons are in Manganese's roadmap, under "Campaign: native engine". This page covers the engine only.
 
@@ -20,6 +20,7 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 
 ## Decisions
 
+- The product is one static x86-64 executable, with Forge as compiler and Crabc as C library in the end. LLVM and static musl are the start. Manganese's roadmap has the conditions under "Shipping form". So `vsh` stays static, and only `js-heap` may ask the C library for anything unusual, such as where the stack starts.
 - The engine replaces both V8 and Blink. It has no V8 C++ API.
 - JavaScript follows V8 15.6.75.27, the version in the Hydrogen oracle. DOM, CSS and layout will follow the standards, graded by the web-platform-tests that Hydrogen passes.
 - Interpreter only. A compiler is considered when measured sites need one.
@@ -31,10 +32,10 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 | Step | Result | Stops for owner |
 |---|---|---|
 | H1 | Harness, pinned sources, tables and controls | done |
-| H2 | Architecture contract, reviewed by a second strong agent | Yes: accept it |
+| H2 | Architecture contract, reviewed by a second strong agent | accepted |
 | H3 | [The core](#h3-the-core), by strong agents | |
 | H4 | Dry run of the worker loop, then [a pilot](#h4-the-pilot) with four worker lanes on 12 builtin units | Only after a second failure |
-| H5 | Every admitted test262 case; add V8's mjsunit as a second suite | |
+| H5 | Every admitted test262 case; add V8's mjsunit as a second suite; run test262 once with `vsh` linked to Crabc | |
 | H6 | Intl for en-US, then Wasm | |
 
 The pilot passes when 8 of 12 units land, no landed case is later lost, the coordinator edits no worker code and review finds no gamed result. Otherwise fix the briefs or the crate borders and repeat once. After a second failure, stop for the owner. If it passes, go on.
@@ -53,7 +54,7 @@ Expert units, one agent each, at most four at a time:
 Requirements beyond the units' own acceptance:
 
 - **First script early.** Get `print(1 + 2)` through all layers before any layer is complete. Then a function call, then an exception.
-- **Heap review.** Stack scanning in optimized Rust is a question of memory safety, not only of correctness. Before H4, a second expert who did not write it reads all of `js-heap` and tries to break its safe interface. Each item below gets a test in debug and optimized builds. The tests of the stack scan must fail when it is off:
+- **Heap review.** Stack scanning in optimized Rust is a question of memory safety, not only of correctness. Before H4, a second expert who did not write it reads all of `js-heap` and tries to break its safe interface. Each item below gets a test in debug and optimized builds, with LLVM and with Forge, because each places values differently. (An early Forge miscompiled copies between overlapping `Cell`s, which this heap is full of. Its roadmap says that is fixed.) The tests of the stack scan must fail when it is off:
   - a container held only by a local variable; a pointer to the end of a cell; a value kept as `f64`; references in the frame of the caller of `Context::new`
   - characters borrowed while allocating, and allocation during a callback that re-enters the same object
   - a freed cell whose place is used again by another type
@@ -62,7 +63,7 @@ Requirements beyond the units' own acceptance:
 
   If the scan misses a case, add an explicit scoped root there and state the rule in the contract. If that is not enough, stop and correct the contract before any worker starts.
 - **Stress.** Measure `climb run --gc-stress` and add it to `make unit`, for all of a unit's cases or a sample.
-- **Speed.** Measure the build limits below on Threadripper, with stock rustc and with Forge.
+- **Speed.** Measure the build limits below on Threadripper, with stock rustc and with Forge. Forge is not installed there yet; its repository has the fleet's `setup/`.
 
 H3 is done when `make next` offers the 12 pilot units and the build limits hold.
 
