@@ -71,7 +71,7 @@ fn descriptor_invariants_and_reentrant_receiver() -> JsResult<()> {
     assert_eq!(cx.get(object, key)?.as_number(), Some(42.));
     assert!(!cx.delete(parent, key)?);
     assert!(!cx.set_prototype(parent, object)?);
-    assert!(!cx.define_property(parent, key, Descriptor::data(Value::null(), true, true, true))?);
+    assert!(!cx.define_property(parent, key, Descriptor::data(Value::null(), Attributes::ORDINARY))?);
     assert!(cx.delete(object, key)?);
     assert!(cx.prevent_extensions(object)?);
     assert!(!cx.define_property(object, key, Descriptor::default())?);
@@ -87,9 +87,9 @@ fn array_length_and_key_order() -> JsResult<()> {
     cx.define(a, cx.key("01")?, Value::number(11.))?;
     cx.define(a, cx.key("4294967294")?, Value::number(1.))?;
     assert_eq!(cx.get(a, cx.key("length")?)?.as_number(), Some(u32::MAX as f64));
-    assert!(cx.define_property(a, cx.key("2")?, Descriptor::data(Value::null(), true, true, false))?);
+    assert!(cx.define_property(a, cx.key("2")?, Descriptor::data(Value::null(), Attributes::VARIABLE))?);
     let length = cx.key("length")?;
-    assert!(!cx.define_property(a, length, Descriptor::data(Value::number(0.), false, false, false))?);
+    assert!(!cx.define_property(a, length, Descriptor::data(Value::number(0.), Attributes::CONSTANT))?);
     assert_eq!(cx.get(a, length)?.as_number(), Some(3.));
     assert!(!cx.has(a, cx.key("4294967294")?)?);
     assert!(!cx.define_property(a, cx.key("3")?, Descriptor::default())?);
@@ -219,5 +219,49 @@ fn iterator_close_preserves_exception_but_propagates_stop() -> JsResult<()> {
     let stop = cx.iterator(object)?.close_on(&cx, original()).unwrap_err();
     assert!(stop.exception().is_err());
     assert_eq!(cx.take_stop(), Some(Stop::Unsupported("close")));
+    Ok(())
+}
+
+#[test]
+fn deferred_method_keeps_private_metadata_and_attributes() -> JsResult<()> {
+    let cx = stress()?;
+    let target = cx.object()?;
+    const TABLE: &[Entry] = &[unsupported_method("pendingMethod", 1, "pending method")];
+    assert!(cx.defer(Value::null(), TABLE).unwrap_err().exception().is_ok());
+    cx.defer(target, TABLE)?;
+    cx.heap().collect();
+    let method = cx.get(target, cx.key("pendingMethod")?)?;
+    let property = cx.own_property(target, cx.key("pendingMethod")?)?.unwrap();
+    assert_eq!(property.writable, Some(true));
+    assert_eq!(property.enumerable, Some(false));
+    assert_eq!(property.configurable, Some(true));
+    cx.define(method, cx.key("name")?, cx.string("replacement")?)?;
+    cx.heap().collect();
+    assert!(cx.call(method, target, &[Value::null()]).unwrap_err().exception().is_err());
+    assert_eq!(cx.take_stop(), Some(Stop::Unsupported("pending method")));
+    assert!(!format!("{cx:?}").contains("replacement"));
+    Ok(())
+}
+
+#[test]
+fn private_shapes_and_sparse_elements_survive_collection() -> JsResult<()> {
+    let cx = stress()?;
+    let array = cx.array()?;
+    for i in 0..36 {
+        let key = cx.key(&format!("field{i}"))?;
+        cx.define(array, key, Value::number(i as f64))?;
+    }
+    let last = cx.key("field35")?;
+    assert!(cx.delete(array, cx.key("field17")?)?);
+    cx.define(array, cx.key("9")?, cx.string("nine")?)?;
+    cx.define(array, cx.key("2")?, cx.string("two")?)?;
+    cx.heap().collect();
+    assert_eq!(cx.get(array, last)?.as_number(), Some(35.));
+    assert_eq!(cx.get(array, cx.key("length")?)?.as_number(), Some(10.));
+    assert!(cx.strict_equals(cx.get(array, cx.key("2")?)?, cx.string("two")?));
+    assert!(cx.set_prototype(array, cx.object()?)?);
+    cx.set(array, cx.key("length")?, Value::number(4.))?;
+    assert!(!cx.has(array, cx.key("9")?)?);
+    assert_eq!(cx.own_keys(array)?.len(), 37);
     Ok(())
 }

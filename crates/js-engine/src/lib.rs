@@ -1,0 +1,347 @@
+//! Create a realm, evaluate UTF-16 sources, and drain its jobs explicitly.
+//!
+//! ```
+//! use js_engine::{Context, Goal, evaluate, initialize};
+//! let cx = Context::new(4 << 20, false)?;
+//! initialize(&cx)?;
+//! let result = evaluate(&cx, &[49, 43, 50], Goal::Script)?;
+//! assert_eq!(result.as_number(), Some(3.));
+//! cx.run_jobs()?;
+//! # Ok::<(), js_engine::Throw>(())
+//! ```
+//!
+//! A native object can belong to a separate realm and keep traced children.
+//!
+//! ```
+//! use js_engine::{Context, Intrinsic, List, Object, Value, cell, initialize};
+//! cell! { struct Element: Object { children: List, text: Value } }
+//! let cx = Context::new(8 << 20, true)?;
+//! let page = cx.new_realm()?;
+//! cx.in_realm(page, || {
+//!     initialize(&cx)?;
+//!     let base = cx.object_base(cx.intrinsic(Intrinsic::ObjectPrototype), None)?;
+//!     let node = Element::new(base, cx.list(), cx.string("page")?);
+//!     let root = cx.heap().try_alloc(node)?;
+//!     cx.define(cx.global(), cx.key("document")?, root.into())?;
+//!     cx.heap().collect();
+//!     let value = cx.get(cx.global(), cx.key("document")?)?;
+//!     assert!(value.downcast::<Element>().is_some());
+//!     Ok(())
+//! })?;
+//! # Ok::<(), js_engine::Throw>(())
+//! ```
+
+mod builtins;
+
+#[doc(inline)]
+pub use js_parser::Goal;
+#[doc(inline)]
+pub use js_runtime::{
+    Args, Array, ArrayBuffer, Attributes, BigInt, BoundFunction, Buf, Builtin, Bytes, Compilation,
+    Constructor, Context, DataView, Date, Derived, Descriptor, ElementType, Entry, EntryKey, EntryValue,
+    Field, Flat, Function, FunctionDetails, Gc, Generator, Heap, Hint, Hooks, Host, Intrinsic, IteratorRecord,
+    JsError, JsResult, JsString, JsSymbol, Key, Lease, Limit, List, MAX_STRING_LENGTH, Map, ModuleNamespace,
+    ModuleRequest, Object, ObjectKind, Plain, PrimitiveWrapper, Promise, Proxy, Realm, RegExp, Rejection,
+    Registers, Set, Shared, Slots, Stop, Symbol, TerminationFlag, Throw, Trace, Tracer, TypedArray, Value,
+    Weak, WeakTable, ZoneInterval, accessor, alias, cell, constant, constructor, getter, method, unsupported_method,
+};
+
+fn print(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let text = cx.to_string(args.get(0))?;
+    cx.with_str(text, |s| cx.host().console(cx, s))??;
+    Ok(Value::undefined())
+}
+
+/// Populate the current realm with its intrinsic tables and interpreter hooks.
+///
+/// # Errors
+/// Returns the first abrupt completion during setup.
+pub fn initialize(cx: &Context) -> JsResult<()> {
+    builtins::initialize(cx)?;
+    cx.set_hooks(js_interpreter::hooks(|cx, args| {
+        js_interpreter::compile_function(cx, args, |source| parse(cx, source, Goal::Script))
+    }));
+    for (name, value) in [("undefined", Value::undefined()), ("NaN", Value::number(f64::NAN)), ("Infinity", Value::number(f64::INFINITY))] {
+        cx.define_property(cx.global(), cx.key(name)?, Descriptor::data(value, Attributes::CONSTANT))?;
+    }
+    cx.define_property(cx.global(), cx.key("globalThis")?, Descriptor::data(cx.global_this(), Attributes::METHOD))?;
+    cx.install(cx.global(), &[method("print", 1, print)])
+}
+
+/// An abrupt completion tagged with the stage at which it occurred.
+#[derive(Debug)]
+pub enum EvaluationError { Parse(Throw), Runtime(Throw) }
+
+impl std::fmt::Display for EvaluationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Parse(error) => write!(f, "parse: {error}"),
+            Self::Runtime(error) => write!(f, "runtime: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EvaluationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self { Self::Parse(error) | Self::Runtime(error) => Some(error) }
+    }
+}
+
+impl From<EvaluationError> for Throw {
+    fn from(value: EvaluationError) -> Self {
+        match value { EvaluationError::Parse(error) | EvaluationError::Runtime(error) => error }
+    }
+}
+
+fn parse(cx: &Context, source: &[u16], goal: Goal) -> JsResult<js_parser::Program> {
+    use js_parser::ErrorKind;
+    cx.poll()?;
+    let parsed = js_parser::parse(source, goal, 48,
+        |pattern, flags| js_regexp::Regex::compile(pattern, flags, 32, || cx.poll()).map(|_| ()).map_err(|e| match e {
+            js_regexp::Error::Syntax { reason, .. } => ErrorKind::Syntax(reason.as_str()),
+            js_regexp::Error::Unsupported(feature) => ErrorKind::Unsupported(feature.as_str()),
+            js_regexp::Error::Limit(_) => ErrorKind::Limit,
+            js_regexp::Error::Stop(_) => ErrorKind::Stopped,
+        }),
+        || cx.poll().map_err(|_| ErrorKind::Stopped));
+    parsed.map_err(|error| match error.kind {
+        ErrorKind::Unsupported(name) => cx.unsupported(name),
+        ErrorKind::Syntax(message) => cx.syntax_error(message),
+        ErrorKind::Limit => cx.range_error("Maximum call stack size exceeded"),
+        ErrorKind::Stopped => cx.poll().expect_err("both parser callbacks stop only on a pending stop"),
+    })
+}
+
+/// Run one source in the current realm. The host controls the next job checkpoint.
+///
+/// # Errors
+/// Preserves the phase of an exception or uncatchable stop. At the outermost
+/// boundary check [`Context::take_stop`] before describing any exception.
+pub fn evaluate(cx: &Context, source: &[u16], goal: Goal) -> Result<Value, EvaluationError> {
+    let program = parse(cx, source, goal).map_err(EvaluationError::Parse)?;
+    let run = || {
+        cx.poll()?;
+        let source = cx.utf16(source)?;
+        let value = if goal == Goal::Module {
+            js_interpreter::evaluate_module(cx, &program, source)?
+        } else {
+            js_interpreter::evaluate(cx, &program, source)?
+        };
+        cx.poll()?;
+        Ok(value)
+    };
+    run().map_err(EvaluationError::Runtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn script(cx: &Context, text: &str) -> JsResult<Value> {
+        let mut source = Buf::new();
+        for c in text.encode_utf16() { source.push(c); }
+        evaluate(cx, source.as_slice(), Goal::Script).map_err(Throw::from)
+    }
+
+    #[test]
+    fn host_clock_policy_and_jobs_are_explicit() -> JsResult<()> {
+        struct Page;
+        impl Host for Page {
+            fn now(&self, _: &Context) -> JsResult<i128> { Ok(123_456_789) }
+            fn may_compile_strings(&self, _: &Context, _: Compilation, _: Value) -> JsResult<bool> { Ok(false) }
+            fn job_queued(&self, cx: &Context) { cx.set_state(Value::number(1.)); }
+        }
+        let cx = Context::with_host(4 << 20, true, &Page)?;
+        initialize(&cx)?;
+        assert_eq!(script(&cx, "Date.now()")?.as_number(), Some(123.));
+        assert_eq!(script(&cx, "eval(42)")?.as_number(), Some(42.));
+        assert_eq!(script(&cx, "try { eval('0') } catch (e) { e instanceof EvalError }")?.as_bool(), Some(true));
+        cx.enqueue_job(|cx, _| { cx.set_state(Value::number(2.)); Ok(Value::undefined()) }, &[])?;
+        assert_eq!(cx.state().as_number(), Some(1.));
+        cx.run_jobs()?;
+        assert_eq!(cx.state().as_number(), Some(2.));
+        assert!(cx.host().random_seed(&cx).unwrap_err().exception().is_err());
+        assert_eq!(cx.take_stop(), Some(Stop::Unsupported("host random seed")));
+        Ok(())
+    }
+
+    #[test]
+    fn distinguish_parse_failures_runtime_exceptions_and_stops() -> JsResult<()> {
+        let cx = Context::new(4 << 20, false)?;
+        initialize(&cx)?;
+        let run = |text: &str| {
+            let mut source = Buf::new();
+            for c in text.encode_utf16() { source.push(c); }
+            evaluate(&cx, source.as_slice(), Goal::Script)
+        };
+        assert!(matches!(run("var ;"), Err(EvaluationError::Parse(_))));
+        assert!(matches!(run("throw 'bad'"), Err(EvaluationError::Runtime(_))));
+        cx.set_hooks(Hooks { eval: |cx, _| Err(cx.unsupported("evaluation disabled")), ..cx.hooks() });
+        let failure = run("try { eval('') } catch (e) {}").unwrap_err();
+        assert!(Throw::from(failure).exception().is_err());
+        assert_eq!(cx.take_stop(), Some(Stop::Unsupported("evaluation disabled")));
+        assert_eq!(run("1 + 1")?.as_number(), Some(2.));
+        Ok(())
+    }
+
+    #[test]
+    fn console_calls_and_exceptions_share_one_realm() -> JsResult<()> {
+        struct Recorder;
+        impl Host for Recorder {
+            fn console(&self, cx: &Context, units: &[u16]) -> JsResult<()> {
+                cx.set_state(cx.utf16(units)?);
+                Ok(())
+            }
+        }
+        let cx = Context::with_host(4 << 20, true, &Recorder)?;
+        initialize(&cx)?;
+        script(&cx, "print(1 + 2)")?;
+        assert!(cx.strict_equals(cx.state(), cx.string("3")?));
+        script(&cx, "function add(a, b) { return a + b; }")?;
+        assert_eq!(script(&cx, "add(4, 5)")?.as_number(), Some(9.));
+        let error = script(&cx, "function fail() { throw 'boom'; } fail()").unwrap_err();
+        assert!(cx.strict_equals(error.exception()?, cx.string("boom")?));
+        script(&cx, "try { fail() } catch (e) { print(e) }")?;
+        assert!(cx.strict_equals(cx.state(), cx.string("boom")?));
+        assert_eq!(cx.heap().registers().top(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn spread_observes_iterator_effects_and_holes() -> JsResult<()> {
+        let cx = Context::new(4 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "var a = [,...[,2],,3]; a.length === 5 && !(0 in a) && (1 in a) && !(3 in a)",
+            "function args(a,b,c) { return this.x + a + b + c } ({x: 4, args}).args(1,...[2],3) === 10",
+            "var i = [1].values(); i.next().value === 1 && i.next().done && [...i].length === 0",
+            "var it = { [Symbol.iterator]() { return this }, next() { throw 8 } }; \
+             try { [...it] } catch (e) { e === 8 }",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+
+    #[test]
+    fn parameter_slots_preserve_shadowing_and_captures() -> JsResult<()> {
+        let cx = Context::new(4 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "function duplicate(x, x) { return x } duplicate(1) === undefined && duplicate(1, 2) === 2",
+            "function select(a,b) { return b } select(1, 2, 3) === 2 && select(1) === undefined",
+            "function shared(a,b) { a.x = 4; a = {}; return b.x } var obj0 = {}; shared(obj0, obj0) === 4",
+            "function reordered(a,b) { return select(b,a) } reordered('first', 'second') === 'first'",
+            "function counted(a) { return arguments.length + arguments[1] } counted(0, 3) === 5",
+            "function increment(n) { n++; return n } increment(3) === 4",
+            "function capture(x) { return function() { return ++x } } var next = capture(1); next() === 2 && next() === 3",
+            "function scope(x) { { let x = 2; if (x !== 2) throw 0 } return x } scope(1) === 1",
+            "function type(x) { return typeof x } type('s') === 'string' && type() === 'undefined'",
+            "function construct(x) { return x } var obj = {}; new construct(obj) === obj",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn global_reads_follow_descriptors_and_lexical_shadowing() -> JsResult<()> {
+        let cx = Context::new(8 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "function probe() { return typeof item } probe() === 'undefined'",
+            "globalThis.item = 1; function read() { return item } probe() === 'number' && read() === 1",
+            "item = 2; globalThis.more = 3; read() === 2",
+            "Object.defineProperty(globalThis, 'item', {get() { return ++more }, configurable: true}); read() === 4 && read() === 5",
+            "delete globalThis.item; Object.prototype.item = 6; read() === 6",
+            "globalThis.item = 7; read() === 7",
+            "function shadow() { let item = 8; return function() { return item } } shadow()() === 8 && read() === 7",
+            "var raised = false; try { read() } catch (e) { raised = e instanceof ReferenceError } let item = 9; raised && read() === 9",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn regexp_exec_updates_state_and_obeys_overrides() -> JsResult<()> {
+        let cx = Context::new(4 << 20, true)?;
+        initialize(&cx)?;
+        for source in [
+            "var p = /(?<a>x)|(?<a>y)/g; var m = p.exec(' zy '); m.index === 2 && m.groups.a === 'y' && m[1] === undefined",
+            "p.lastIndex === 3 && !p.test(' zy ') && p.lastIndex === 0",
+            "p.exec = function(text) { return text === '3' ? {} : null }; p.test(3) && !p.test(4)",
+            "p.exec = function() { return 0 }; try { p.test('') } catch (e) { e instanceof TypeError }",
+            "'abc'.slice(-2, -1) === 'b' && 'abc'.slice(2, 1) === ''",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_prototypes_and_module_hooks_are_installed() -> JsResult<()> {
+        let cx = Context::new(8 << 20, false)?;
+        initialize(&cx)?;
+        cx.set_hooks(Hooks {
+            resume: |_, args| Ok(args.callee()),
+            import: |_, args| Ok(args.get(0)),
+            evaluate_module: |_, args| Ok(args.get(0)),
+            capture_stack: |_, args| Ok(args.get(0)),
+            ..cx.hooks()
+        });
+        for source in [
+            "var desc = Object.getOwnPropertyDescriptor; var d = desc(Iterator.prototype, 'constructor'); \
+             d.configurable && !d.enumerable && d.get() === Iterator && d.set.length === 1",
+            "var t = Object.getPrototypeOf(Uint8Array.prototype); var lengthDesc = desc(t, 'length'); \
+             lengthDesc.configurable && !lengthDesc.enumerable && typeof lengthDesc.get === 'function'",
+            "t.toString === Array.prototype.toString",
+            "Temporal.Now[Symbol.toStringTag] === 'Temporal.Now' && Temporal.Now.plainDateISO.length === 0",
+            "function rest() { return [...arguments] } rest(2, 3)[1] === 3",
+            "function strict() { 'use strict'; return arguments.callee } try { strict() } catch(e) { e instanceof TypeError }",
+            "Error.captureStackTrace(true)",
+            "import('source') === 'source'",
+        ] {
+            assert_eq!(script(&cx, source)?.as_bool(), Some(true), "{source}");
+        }
+        let module = evaluate(&cx, &[49], Goal::Module)?;
+        assert!(cx.strict_equals(module, cx.string("1")?));
+        for (function, proto, next) in [
+            (Intrinsic::GeneratorFunctionPrototype, Intrinsic::GeneratorPrototype, Intrinsic::GeneratorNext),
+            (Intrinsic::AsyncGeneratorFunctionPrototype, Intrinsic::AsyncGeneratorPrototype, Intrinsic::AsyncGeneratorNext),
+        ] {
+            assert!(cx.get(cx.intrinsic(function), cx.key("prototype")?)?.same_bits(cx.intrinsic(proto)));
+            let method = cx.get(cx.intrinsic(proto), cx.key("next")?)?;
+            assert!(cx.call(method, cx.intrinsic(proto), &[])?.same_bits(cx.intrinsic(next)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_calls_capture_environment_only_for_intrinsic_eval() -> JsResult<()> {
+        let cx = Context::new(4 << 20, false)?;
+        initialize(&cx)?;
+        cx.set_hooks(Hooks {
+            eval: |_, args| Ok(Value::bool(!args.captured(0).same_bits(Value::undefined()))),
+            compile_function: |_, args| Ok(args.get(0)),
+            ..cx.hooks()
+        });
+        for (source, expected) in [
+            ("eval('')", true),
+            ("(0, eval)('')", false),
+            ("function local(eval) { return eval('') } local(function() { return false; })", false),
+            ("Function(true)", true),
+            ("function ret() { try { return 1; } finally { return 2; } } ret() === 2", true),
+            ("var n = 0; for (;;) { try { if (!n) continue; break; } finally { n++; } } n === 2", true),
+            ("try { try { throw 3; } finally { n++; } } catch (e) { n === e; }", true),
+            ("var o = { x: true, getX() { return this.x } }; (o?.getX)?.()", true),
+            ("delete o?.x && !('x' in o)", true),
+            ("function literal() { return /foo/g; } literal() !== literal()", true),
+        ] {
+            let result = script(&cx, source)?;
+            assert_eq!(result.as_bool(), Some(expected), "{source}");
+        }
+        Ok(())
+    }
+}

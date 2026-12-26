@@ -1,7 +1,7 @@
 //! Partial port of V8 src/execution/messages.cc: native exceptions without formatting stack frames.
 //! Partial port of V8 src/execution/stack-guard.cc: stack and termination checks.
 
-use crate::{Context, Descriptor, Intrinsic, JsError, Limit, TerminationFlag, Value};
+use crate::{Attributes, Context, Descriptor, Intrinsic, JsError, Limit, TerminationFlag, Value};
 
 pub type JsResult<T> = Result<T, Throw>;
 
@@ -73,9 +73,9 @@ impl Context {
         let value = self.heap.try_alloc(JsError::new(self.object_base(proto, None)?, name, message, Value::undefined()))?;
         let error = Value::from(value);
         if self.intrinsic(prototype).same_bits(Value::undefined()) {
-            self.define_property(error, self.key("name")?, Descriptor::data(name, true, false, true))?;
+            self.define_property(error, self.key("name")?, Descriptor::data(name, Attributes::METHOD))?;
         }
-        self.define_property(error, self.key("message")?, Descriptor::data(message, true, false, true))?;
+        self.define_property(error, self.key("message")?, Descriptor::data(message, Attributes::METHOD))?;
         Ok(error)
     }
 

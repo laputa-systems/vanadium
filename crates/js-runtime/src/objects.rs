@@ -3,7 +3,7 @@
 
 mod storage;
 mod feedback;
-use crate::{Array, Context, Gc, Intrinsic, JsResult, JsString, Key, Lease, Limit, List, Object, PrimitiveWrapper, Shared, Value};
+use crate::{Attributes, Array, Context, Gc, Intrinsic, JsResult, JsString, Key, Lease, List, Object, PrimitiveWrapper, Shape, Shared, Value};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Descriptor {
@@ -42,6 +42,10 @@ pub struct ObjectKind {
 }
 
 impl Object {
+    fn layout(&self) -> Lease<Shape> {
+        self.shape.get().borrow().expect("the object lease traces its shape")
+    }
+
     fn methods(&self) -> ObjectKind { self.kind.get().map(|kind| **kind.get()).unwrap_or_default() }
     fn invalidate(&self) { self.validity.set(None); }
 }
@@ -60,7 +64,7 @@ impl Context {
         if !proto.same_bits(Value::null()) && proto.downcast::<Object>().is_none() {
             return Err(self.type_error("Object prototype may only be an Object or null"));
         }
-        Ok(Object::new(self.empty_shape(proto)?, self.list(), self.heap.list_of(), true, kind.map(Shared::new), None))
+        Ok(Object::new(self.empty_shape(proto)?, self.list(), self.heap.list_of(), true, kind.map(Shared::new), None, None))
     }
 
     pub fn object_with_prototype(&self, proto: Value) -> JsResult<Value> {
@@ -72,22 +76,22 @@ impl Context {
     pub fn array(&self) -> JsResult<Value> {
         let base = self.object_base(self.intrinsic_or_object(Intrinsic::ArrayPrototype), None)?;
         let array = self.heap.try_alloc(Array::new(base))?;
-        self.write(&array.borrow().ok_or(Limit)?.base, self.key("length")?,
-            Descriptor::data(Value::number(0.), true, false, false))?;
+        self.write(&array.borrow().expect("a freshly allocated array is live").base, self.key("length")?,
+            Descriptor::data(Value::number(0.), Attributes::WRITABLE))?;
         Ok(array.into())
     }
 
     pub fn prototype(&self, value: Value) -> JsResult<Value> {
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().prototype { self.check_stack()?; return method(self, value); }
-        Ok(object.shape.get().borrow().ok_or(Limit)?.prototype.get())
+        Ok(object.layout().prototype.get())
     }
 
     pub fn set_prototype(&self, value: Value, proto: Value) -> JsResult<bool> {
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().set_prototype { self.check_stack()?; return method(self, value, proto); }
         if !proto.same_bits(Value::null()) && proto.downcast::<Object>().is_none() { return Ok(false); }
-        let shape = object.shape.get().borrow().ok_or(Limit)?;
+        let shape = object.layout();
         if shape.prototype.get().same_bits(proto) { return Ok(true); }
         if !object.extensible.get() { return Ok(false); }
         let mut current = proto;
@@ -96,7 +100,7 @@ impl Context {
             if value.same_bits(current) { return Ok(false); }
             let next = self.require_object(current)?;
             if next.methods().prototype.is_some() { break; }
-            current = next.shape.get().borrow().ok_or(Limit)?.prototype.get();
+            current = next.layout().prototype.get();
         }
         self.change_prototype(&object, proto)?;
         Ok(true)
@@ -109,6 +113,7 @@ impl Context {
     }
 
     pub fn prevent_extensions(&self, value: Value) -> JsResult<bool> {
+        self.materialize(value)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().prevent_extensions { self.check_stack()?; return method(self, value); }
         object.extensible.set(false);
@@ -120,15 +125,16 @@ impl Context {
         let Some(string) = value.downcast::<JsString>().and_then(Gc::borrow) else { return Ok(None); };
         if let Some(index) = key.as_index() {
             if let Some(unit) = self.with_str(value, |s| s.get(index as usize).copied())? {
-                return Ok(Some(Descriptor::data(self.utf16(&[unit])?, false, true, false)));
+                return Ok(Some(Descriptor::data(self.utf16(&[unit])?, Attributes::ENUMERABLE)));
             }
         } else if key == self.key("length")? {
-            return Ok(Some(Descriptor::data(Value::number(string.length.get() as f64), false, false, false)));
+            return Ok(Some(Descriptor::data(Value::number(string.length.get() as f64), Attributes::CONSTANT)));
         }
         Ok(None)
     }
 
     pub fn own_property(&self, value: Value, key: Key) -> JsResult<Option<Descriptor>> {
+        self.materialize(value)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().own_property { self.check_stack()?; return method(self, value, key); }
         if let Some(wrapper) = value.downcast::<PrimitiveWrapper>().and_then(Gc::borrow)
@@ -205,18 +211,19 @@ impl Context {
         let desc = if let Some(old) = self.own_property(receiver, key)? {
             if old.writable != Some(true) { return Ok(false); }
             Descriptor { value: Some(new), ..Descriptor::default() }
-        } else { Descriptor::data(new, true, true, true) };
+        } else { Descriptor::data(new, Attributes::ORDINARY) };
         self.define_property(receiver, key, desc)
     }
 
     pub fn define(&self, value: Value, key: Key, new: Value) -> JsResult<()> {
-        if !self.define_property(value, key, Descriptor::data(new, true, true, true))? {
+        if !self.define_property(value, key, Descriptor::data(new, Attributes::ORDINARY))? {
             return Err(self.type_error("Cannot redefine property"));
         }
         Ok(())
     }
 
     pub fn define_property(&self, value: Value, key: Key, mut desc: Descriptor) -> JsResult<bool> {
+        self.materialize(value)?;
         desc.validate(self)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().define_property {
@@ -237,7 +244,7 @@ impl Context {
                 desc.value = Some(Value::number(new as f64));
                 shrink = Some(new);
             } else if let Some(index) = key.as_index() {
-                let mut old = self.read(&object, length)?.ok_or(Limit)?;
+                let mut old = self.read(&object, length)?.ok_or_else(|| self.type_error("Invalid array receiver"))?;
                 if old.value.and_then(Value::as_number).is_some_and(|n| index as f64 >= n) {
                     if old.writable != Some(true) { return Ok(false); }
                     old.value = Some(Value::number(index as f64 + 1.));
@@ -267,6 +274,7 @@ impl Context {
     }
 
     pub fn own_keys(&self, value: Value) -> JsResult<List<Key>> {
+        self.materialize(value)?;
         let object = self.require_object(value)?;
         if let Some(method) = object.methods().own_keys { self.check_stack()?; return method(self, value); }
         let keys = self.heap.list_of();
@@ -275,21 +283,21 @@ impl Context {
         if let Some(ref text) = string {
             for index in 0..text.length.get() {
                 self.poll()?;
-                keys.push(&self.heap, Key::index(index as u32).ok_or(Limit)?)?;
+                keys.push(&self.heap, Key::index(index as u32).expect("string lengths are less than the maximum array index"))?;
             }
         }
         let elements = object.elements.get();
         for i in 0..elements.len() {
             self.poll()?;
-            let index = elements.get(i).and_then(Gc::borrow).ok_or(Limit)?.index.get();
-            keys.push(&self.heap, Key::index(index).ok_or(Limit)?)?;
+            let index = elements.get(i).and_then(Gc::borrow).expect("an in-range element is traced by its object").index.get();
+            keys.push(&self.heap, Key::index(index).expect("elements are stored only under valid array indices"))?;
         }
         if string.is_some() { keys.push(&self.heap, self.key("length")?)?; }
-        let names = object.shape.get().borrow().ok_or(Limit)?.keys.get();
+        let names = object.layout().keys.get();
         for symbols in [false, true] {
             for i in 0..names.len() {
                 self.poll()?;
-                let key = names.get(i).ok_or(Limit)?;
+                let key = names.get(i).expect("the leased object traces an unchanged key list");
                 if key.as_name().and_then(Value::downcast::<crate::JsSymbol>).is_some() == symbols {
                     keys.push(&self.heap, key)?;
                 }

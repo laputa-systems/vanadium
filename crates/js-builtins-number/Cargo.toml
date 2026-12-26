@@ -1,0 +1,15 @@
+[package]
+name = "js-builtins-number"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+js-heap = { path = "../js-heap" }
+js-numbers = { path = "../js-numbers" }
+js-regexp = { path = "../js-regexp" }
+js-runtime = { path = "../js-runtime" }
+
+[lints]
+workspace = true

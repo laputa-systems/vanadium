@@ -55,11 +55,12 @@ pub enum Intrinsic {
     PlainMonthDay, PlainMonthDayPrototype,
     PlainYearMonth, PlainYearMonthPrototype,
     ZonedDateTime, ZonedDateTimePrototype,
-    Proxy, Math, Json, Reflect, Temporal, Eval, ThrowTypeError,
+    Proxy, Math, Json, Reflect, Temporal, TemporalNow, Eval, ParseInt, ParseFloat, ThrowTypeError,
     ArrayIteratorPrototype, StringIteratorPrototype, MapIteratorPrototype, SetIteratorPrototype,
     RegExpStringIteratorPrototype, IteratorHelperPrototype, WrapForValidIteratorPrototype,
     AsyncIteratorPrototype, AsyncFromSyncIteratorPrototype, AsyncGeneratorPrototype, GeneratorPrototype,
-    ArrayPrototypeValues, ArrayPrototypeEntries, ArrayPrototypeKeys, ObjectPrototypeToString,
+    ArrayPrototypeValues, ArrayPrototypeEntries, ArrayPrototypeKeys, ArrayPrototypeToString, ObjectPrototypeToString,
+    GeneratorNext, GeneratorReturn, GeneratorThrow, AsyncGeneratorNext, AsyncGeneratorReturn, AsyncGeneratorThrow,
     PromisePrototypeThen, PromiseResolve, StringPrototypeIterator,
 }
 

@@ -11,8 +11,39 @@ fn bigint(v: Value) -> Option<Shared<js_numbers::BigInt>> {
 }
 
 impl Context {
+    pub fn instance_of(&self, value: Value, target: Value) -> JsResult<bool> {
+        if target.downcast::<Object>().is_none() { return Err(self.type_error("Right-hand side of 'instanceof' is not an object")); }
+        let method = self.get(target, self.well_known(Symbol::HasInstance)?)?;
+        if !method.same_bits(Value::undefined()) && !method.same_bits(Value::null()) {
+            return Ok(self.to_boolean(self.call(method, target, &[value])?));
+        }
+        if !self.is_callable(target) { return Err(self.type_error("Right-hand side of 'instanceof' is not callable")); }
+        self.ordinary_has_instance(target, value)
+    }
+
+    pub fn ordinary_has_instance(&self, target: Value, mut value: Value) -> JsResult<bool> {
+        if !self.is_callable(target) || value.downcast::<Object>().is_none() { return Ok(false); }
+        if let Some(bound) = target.downcast::<crate::Function>().and_then(Gc::borrow)
+            .and_then(|f| f.data.get().downcast::<crate::BoundFunction>()).and_then(Gc::borrow) {
+            self.check_stack()?;
+            return self.instance_of(value, bound.target.get());
+        }
+        let proto = self.get(target, self.key("prototype")?)?;
+        if proto.downcast::<Object>().is_none() { return Err(self.type_error("Function has non-object prototype in instanceof check")); }
+        loop {
+            self.poll()?;
+            value = self.prototype(value)?;
+            if value.same_bits(Value::null()) { return Ok(false); }
+            if value.same_bits(proto) { return Ok(true); }
+        }
+    }
+
+    pub fn is_undetectable(&self, value: Value) -> bool {
+        value.downcast::<crate::Function>().and_then(Gc::borrow).and_then(|f| f.details.get().borrow()).is_some_and(|d| d.undetectable.get())
+    }
+
     pub fn type_of(&self, value: Value) -> &'static str {
-        if value.same_bits(Value::undefined()) { "undefined" }
+        if value.same_bits(Value::undefined()) || self.is_undetectable(value) { "undefined" }
         else if value.as_bool().is_some() { "boolean" }
         else if value.as_number().is_some() { "number" }
         else if value.downcast::<JsString>().is_some() { "string" }
@@ -27,7 +58,7 @@ impl Context {
         if let Some(n) = value.as_number() { return n != 0. && !n.is_nan(); }
         if let Some(s) = value.downcast::<JsString>().and_then(Gc::borrow) { return s.length.get() != 0; }
         if let Some(n) = bigint(value) { return !n.get().is_zero(); }
-        !value.same_bits(Value::undefined()) && !value.same_bits(Value::null()) && !value.same_bits(Value::hole())
+        !value.same_bits(Value::undefined()) && !value.same_bits(Value::null()) && !value.same_bits(Value::hole()) && !self.is_undetectable(value)
     }
 
     pub fn to_primitive(&self, value: Value, hint: Hint) -> JsResult<Value> {
@@ -63,6 +94,15 @@ impl Context {
 
     pub fn to_integer_or_infinity(&self, value: Value) -> JsResult<f64> {
         Ok(js_numbers::to_integer_or_infinity(self.to_number(value)?))
+    }
+
+    /// Normalize a possibly negative position relative to the end of a sequence.
+    ///
+    /// # Errors
+    /// Propagates abrupt completions from numeric conversion.
+    pub fn relative_index(&self, index: Value, length: usize) -> JsResult<usize> {
+        let n = self.to_integer_or_infinity(index)?;
+        Ok(if n < 0. { length.saturating_sub((-n) as usize) } else { (n as usize).min(length) })
     }
 
     pub fn to_length(&self, value: Value) -> JsResult<usize> {
@@ -149,6 +189,10 @@ impl Context {
         Ok(self.intrinsic_or_object(proto))
     }
 
+    pub fn unwrap_primitive(&self, value: Value) -> Value {
+        value.downcast::<PrimitiveWrapper>().and_then(Gc::borrow).map_or(value, |w| w.value.get())
+    }
+
     pub fn to_object(&self, value: Value) -> JsResult<Value> {
         if value.downcast::<Object>().is_some() { return Ok(value); }
         let base = self.object_base(self.primitive_prototype(value)?, None)?;
@@ -228,5 +272,24 @@ impl IteratorRecord {
             if result.is_ok() { return Err(error); }
         }
         result
+    }
+}
+
+impl Context {
+    pub fn regexp_literal(&self, source: Value, flags: Value) -> JsResult<Value> {
+        use js_regexp::{Error, Regex};
+        self.check_stack()?;
+        let compiled = self.with_str(source, |pattern| self.with_str(flags, |flags| {
+            Regex::compile(pattern, flags, 32, || self.poll())
+        }))??.map_err(|error| match error {
+            Error::Syntax { reason, .. } => self.syntax_error(reason.as_str()),
+            Error::Unsupported(feature) => self.unsupported(feature.as_str()),
+            Error::Limit(limit) => self.unsupported(limit.as_str()),
+            Error::Stop(stop) => stop,
+        })?;
+        let base = self.object_base(self.intrinsic_or_object(Intrinsic::RegExpPrototype), None)?;
+        let regexp = self.heap().try_alloc(crate::RegExp::new(base, source, flags, Shared::new(compiled)))?.into();
+        self.define_property(regexp, self.key("lastIndex")?, Descriptor::data(Value::number(0.), crate::Attributes::WRITABLE))?;
+        Ok(regexp)
     }
 }

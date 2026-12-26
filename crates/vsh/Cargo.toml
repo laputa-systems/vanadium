@@ -8,3 +8,6 @@ description = "The engine's command-line shell"
 
 [lints]
 workspace = true
+
+[dependencies]
+js-engine = { path = "../js-engine" }

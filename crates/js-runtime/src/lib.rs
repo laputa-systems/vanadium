@@ -16,6 +16,7 @@
 
 mod builtins;
 mod calls;
+mod host;
 mod errors;
 mod strings;
 mod objects;
@@ -34,7 +35,9 @@ pub use builtins::{
     constructor, getter, method, unsupported_method,
 };
 #[doc(inline)]
-pub use calls::{Args, Builtin, Console, Hooks};
+pub use calls::{Args, Builtin, Hooks};
+#[doc(inline)]
+pub use host::{Compilation, Host, ModuleRequest, Rejection, ZoneInterval};
 #[doc(inline)]
 pub use errors::{JsResult, Stop, Throw};
 #[doc(inline)]
@@ -57,7 +60,7 @@ cell! { pub struct Realm {
 } }
 
 cell! { struct Roots {
-    realm: Gc<Realm>, embedder: Value, names: List<Weak<JsString>>,
+    realm: Gc<Realm>, embedder: Value, names: List<Option<List<Weak<JsString>>>>,
     symbols: Slots, shapes: List<Weak<Shape>>
 } }
 
@@ -65,12 +68,21 @@ pub struct Context {
     heap: Heap,
     roots: Lease<Roots>,
     hooks: Cell<Hooks>,
-    console: Cell<Option<Console>>,
+    host: &'static dyn Host,
     termination: TerminationFlag,
     pending: Cell<Option<Stop>>,
     depth: Cell<usize>,
     job_head: Cell<usize>,
     draining: Cell<bool>,
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("depth", &self.depth.get())
+            .field("pending", &self.pending.get())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Context {
@@ -84,12 +96,23 @@ impl Context {
     /// # Panics
     /// Panics if this thread already created a heap or its stack bounds are unavailable.
     pub fn new(limit: usize, stress: bool) -> JsResult<Self> {
+        Self::with_host(limit, stress, &host::Detached)
+    }
+
+    /// Create an agent with embedder services and a private traced state root.
+    ///
+    /// # Errors
+    /// Returns a stop when the initial realm exceeds the heap limit.
+    ///
+    /// # Panics
+    /// As for [`Context::new`], a thread needs a known stack and no existing heap.
+    pub fn with_host(limit: usize, stress: bool, host: &'static dyn Host) -> JsResult<Self> {
         let heap = Heap::new(limit, stress);
         let realm = heap.try_alloc(Realm::new(Value::undefined(), Value::undefined(), heap.list(), Value::undefined()))?;
         let roots = heap.try_alloc(Roots::new(realm, Value::undefined(), heap.list_of(), heap.list(), heap.list_of()))?;
         let cx = Self {
-            roots: roots.borrow().ok_or(Limit)?, heap,
-            hooks: Cell::default(), console: Cell::new(None), termination: TerminationFlag::new(),
+            roots: roots.borrow().expect("freshly allocated context roots are live"), heap,
+            hooks: Cell::default(), host, termination: TerminationFlag::new(),
             pending: Cell::new(None), depth: Cell::new(0),
             job_head: Cell::new(0), draining: Cell::new(false),
         };
@@ -100,7 +123,7 @@ impl Context {
     fn initialize_realm(&self) -> JsResult<()> {
         self.set_intrinsic(Intrinsic::ObjectPrototype, self.object_with_prototype(Value::null())?)?;
         let global = self.object()?;
-        let realm = self.realm().borrow().ok_or(Limit)?;
+        let realm = self.realm().borrow().expect("the context roots trace the active realm");
         realm.global.set(global);
         realm.global_this.set(global);
         self.poll()
@@ -114,8 +137,8 @@ impl Context {
 
     pub fn in_realm<T>(&self, realm: Gc<Realm>, run: impl FnOnce() -> JsResult<T>) -> JsResult<T> {
         let previous = self.realm();
-        let _pin = previous.borrow().ok_or(Limit)?;
-        let _next = realm.borrow().ok_or(Limit)?;
+        let _pin = previous.borrow().expect("the context roots trace the active realm");
+        let _next = realm.borrow().ok_or_else(|| self.type_error("Realm expected"))?;
         self.roots.realm.set(realm);
         let result = run();
         self.roots.realm.set(previous);
@@ -132,17 +155,13 @@ impl Context {
     pub fn set_state(&self, value: Value) { self.roots.embedder.set(value); }
     pub fn set_hooks(&self, hooks: Hooks) { self.hooks.set(hooks); }
     pub fn hooks(&self) -> Hooks { self.hooks.get() }
-    pub fn set_console(&self, output: fn(&Context, &[u16])) { self.console.set(Some(output)); }
-    pub fn console(&self, text: &[u16]) {
-        if let Some(output) = self.console.get() { output(self, text); }
-    }
 
     pub fn intrinsic(&self, id: Intrinsic) -> Value {
         self.realm().borrow().and_then(|r| r.intrinsics.get().get(id as usize)).unwrap_or(Value::undefined())
     }
 
     pub fn set_intrinsic(&self, id: Intrinsic, value: Value) -> JsResult<()> {
-        self.store_at(self.realm().borrow().ok_or(Limit)?.intrinsics.get(), id as usize, value)
+        self.store_at(self.realm().borrow().expect("the context roots trace the active realm").intrinsics.get(), id as usize, value)
     }
 
     fn store_at(&self, slots: Slots, index: usize, value: Value) -> JsResult<()> {

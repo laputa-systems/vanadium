@@ -2,10 +2,9 @@
 //! Partial port of V8 src/execution/execution.cc: native and interpreted function dispatch.
 //! Partial port of V8 src/execution/microtask-queue.cc: explicit job checkpoints.
 
-use crate::{Context, Function, FunctionDetails, Gc, Intrinsic, JsResult, Limit, List, Registers, Shared, Slots, Value};
+use crate::{Context, Function, FunctionDetails, Gc, Intrinsic, JsResult, List, Registers, Shared, Slots, Value};
 
 pub type Builtin = fn(&Context, Args<'_>) -> JsResult<Value>;
-pub type Console = fn(&Context, &[u16]);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hooks {
@@ -63,7 +62,7 @@ impl Context {
         }
         let proto = self.intrinsic_or_object(Intrinsic::FunctionPrototype);
         let data = if native.is_none() { slots.get(0).unwrap_or(Value::undefined()) } else { Value::undefined() };
-        let details = self.heap.try_alloc(FunctionDetails::new(slots, source, start, end, None))?;
+        let details = self.heap.try_alloc(FunctionDetails::new(slots, source, start, end, false, None))?;
         let f = Function::new(self.object_base(proto, None)?, self.realm(), native.map(Shared::new),
             data, native.is_none(), self.list(), details);
         Ok(self.heap.try_alloc(f)?.into())
@@ -118,11 +117,11 @@ impl Context {
         let result = self.in_realm(f.realm.get(), || {
             for i in 0..count {
                 self.poll()?;
-                registers.set(start + 3 + i, get(i).ok_or(Limit)?);
+                registers.set(start + 3 + i, get(i).expect("argument count comes from the unchanged source list"));
             }
             let entry = if let Some(native) = f.native.get() { *native.get() }
                 else if constructing { self.hooks.get().construct } else { self.hooks.get().call };
-            let captures = f.details.get().borrow().ok_or(Limit)?.captures.get();
+            let captures = f.details.get().borrow().expect("the function lease traces its details").captures.get();
             entry(self, Args { registers, start, count, captures })
         });
         registers.truncate(start);
@@ -132,7 +131,8 @@ impl Context {
 
     pub fn enqueue_job(&self, job: Builtin, captures: &[Value]) -> JsResult<()> {
         self.heap.jobs().push(&self.heap, self.native_function(job, captures)?)?;
-        Ok(())
+        self.host().job_queued(self);
+        self.poll()
     }
 
     pub fn run_jobs(&self) -> JsResult<()> {

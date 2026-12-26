@@ -1,6 +1,7 @@
-//! Partial port of V8 src/objects/feedback-vector.h: monomorphic named data accesses.
+//! Partial port of V8 src/objects/feedback-vector.h: monomorphic named data accesses only.
+//! Partial port of V8 src/ic/ic.cc: no polymorphic handlers or lexical binding caches.
 
-use crate::{Context, Function, Gc, JsResult, Key, Limit, Object, PrimitiveWrapper, Shape, Value, cell};
+use crate::{Context, Function, Gc, JsResult, Key, Object, PrimitiveWrapper, Shape, Value, cell};
 
 cell! { struct Access {
     key: Key, shape: Gc<Shape>, slot: usize, writable: bool,
@@ -28,31 +29,52 @@ impl Context {
         if key.as_index().is_some() || site > u16::MAX as usize { return Ok(()); }
         let Some(object) = receiver.downcast::<Object>().and_then(Gc::borrow) else { return Ok(()); };
         if object.kind.get().is_some() || receiver.downcast::<PrimitiveWrapper>().is_some() { return Ok(()); }
-        let shape = object.shape.get().borrow().ok_or(Limit)?;
-        if shape.dictionary.get() { return Ok(()); }
+        let shape = object.layout();
         let own = self.slot_index(&shape, key)?;
         let (slot, desc, prototype, validity) = if let Some(index) = own {
             (index, self.read(&object, key)?, None, None)
         } else {
+            // Dictionary keys can be appended in place. An existing own slot
+            // survives appends, but a prototype lookup may be shadowed.
+            if shape.dictionary.get() { return Ok(()); }
             let proto = shape.prototype.get();
             let Some(parent) = proto.downcast::<Object>().and_then(Gc::borrow) else { return Ok(()); };
             if parent.kind.get().is_some() || proto.downcast::<PrimitiveWrapper>().is_some() { return Ok(()); }
-            let layout = parent.shape.get().borrow().ok_or(Limit)?;
+            let layout = parent.layout();
             let Some(index) = self.slot_index(&layout, key)? else { return Ok(()); };
             if parent.validity.get().is_none() { parent.validity.set(Some(self.heap.try_alloc(true)?)); }
             (index, self.read(&parent, key)?, Some(proto), parent.validity.get())
         };
         let Some(desc) = desc.filter(|d| d.is_data()) else { return Ok(()); };
-        let f = function.borrow().ok_or(Limit)?;
+        let Some(f) = function.borrow() else { return Ok(()); };
         let entry = Access::new(key, object.shape.get(), slot * 2, desc.writable == Some(true), prototype, validity);
         self.store_at(f.feedback.get(), site, self.heap.try_alloc(entry)?.into())
+    }
+
+    /// Look up a global binding, distinguishing an absent name from undefined.
+    ///
+    /// # Errors
+    /// Preserves accessor exceptions and abrupt completion of property checks.
+    pub fn global_binding(&self, function: Option<Gc<Function>>, site: usize, key: Key) -> JsResult<Option<Value>> {
+        self.poll()?;
+        let global = self.global();
+        if let Some(f) = function
+            && let Some(hit) = self.feedback(f, site, global, key).and_then(Gc::borrow)
+            && hit.prototype.get().is_none()
+            && let Some(value) = self.require_object(global)?.slots.get().get(hit.slot.get()) {
+            return Ok(Some(value));
+        }
+        if !self.has(global, key)? { return Ok(None); }
+        let result = self.get(global, key)?;
+        if let Some(f) = function { self.record_access(f, site, global, key)?; }
+        Ok(Some(result))
     }
 
     pub fn get_cached(&self, function: Gc<Function>, site: usize, receiver: Value, key: Key) -> JsResult<Value> {
         self.poll()?;
         if let Some(hit) = self.feedback(function, site, receiver, key).and_then(Gc::borrow) {
             let source = hit.prototype.get().unwrap_or(receiver);
-            return self.require_object(source)?.slots.get().get(hit.slot.get()).ok_or_else(|| Limit.into());
+            if let Some(value) = self.require_object(source)?.slots.get().get(hit.slot.get()) { return Ok(value); }
         }
         let result = self.get(receiver, key)?;
         self.record_access(function, site, receiver, key)?;
