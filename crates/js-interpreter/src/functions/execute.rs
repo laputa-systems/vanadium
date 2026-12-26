@@ -9,6 +9,13 @@ pub(super) fn closure(cx: &Context, compiled: Value, environment: Gc<Environment
     let body = bytecode.borrow().ok_or(Limit)?;
     let code = body.code.get().get();
     let function = cx.script_function(body.source.get(), code.start, code.end, data.into())?;
+    if code.named_expression {
+        let bindings = cx.object_with_prototype(Value::null())?;
+        cx.define_property(bindings, cx.key(&code.name)?, Descriptor::data(function, false, false, false))?;
+        let outer = environment.borrow().ok_or(Limit)?;
+        let named = Environment::new(Some(environment), bindings, outer.receiver.get(), outer.variables.get(), true);
+        data.borrow().ok_or(Limit)?.environment.set(cx.heap().try_alloc(named)?);
+    }
     let constructible = !code.arrow && !code.method;
     function.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(constructible);
     cx.name_function(function, &code.name, body.parameters.get().len() as u32)?;
@@ -50,9 +57,12 @@ pub(super) fn enter(cx: &Context, parent: Option<Gc<Frame>>, callee: Value, this
             cx.poll()?;
             cx.define(arguments, Key::index(i as u32).ok_or(Limit)?, args.get(i).ok_or(Limit)?)?;
         }
+        if !code.strict {
+            cx.define_property(arguments, cx.key("callee")?, Descriptor::data(callee, true, false, true))?;
+        }
         cx.define(bindings, cx.key("arguments")?, arguments)?;
     }
-    let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver))?;
+    let environment = cx.heap().try_alloc(Environment::new(Some(captures.environment.get()), bindings, receiver, bindings, false))?;
     let base = cx.heap().registers().push_frame(code.registers.max(1))
         .ok_or_else(|| cx.range_error("Maximum call stack size exceeded"))?;
     Ok(cx.heap().try_alloc(Frame::new(captures.code.get(), environment, parent, base, 0, callee, constructing))?)

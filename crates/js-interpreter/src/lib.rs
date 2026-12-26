@@ -46,6 +46,7 @@ enum Instruction {
     Declare(usize),
     EnterScope,
     Variable(usize),
+    CopyBlockFunction(usize),
     Lexical(usize),
     Initialize(usize, bool),
     InferName(usize),
@@ -79,6 +80,8 @@ struct Code {
     arrow: bool,
     method: bool,
     arguments: bool,
+    named_expression: bool,
+    block_functions: Buf<usize>,
 }
 
 cell! { struct Bytecode { code: Shared<Code>, constants: List, parameters: List, source: Value } }

@@ -180,6 +180,10 @@ impl Context {
         Ok(self.intrinsic_or_object(proto))
     }
 
+    pub fn unwrap_primitive(&self, value: Value) -> Value {
+        value.downcast::<PrimitiveWrapper>().and_then(Gc::borrow).map_or(value, |w| w.value.get())
+    }
+
     pub fn to_object(&self, value: Value) -> JsResult<Value> {
         if value.downcast::<Object>().is_some() { return Ok(value); }
         let base = self.object_base(self.primitive_prototype(value)?, None)?;

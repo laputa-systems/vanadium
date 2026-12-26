@@ -103,6 +103,9 @@ pub(super) fn initialize(cx: &Context) -> JsResult<()> {
     ] {
         cx.install(cx.global(), globals)?;
     }
+    for (id, key) in [(Intrinsic::ParseInt, "parseInt"), (Intrinsic::ParseFloat, "parseFloat"), (Intrinsic::Eval, "eval")] {
+        cx.set_intrinsic(id, cx.get(cx.global(), cx.key(key)?)?)?;
+    }
     let proxy = cx.get(cx.global(), cx.key("Proxy")?)?;
     proxy.downcast::<Function>().and_then(Gc::borrow).ok_or(Limit)?.constructible.set(true);
     cx.set_intrinsic(Intrinsic::Proxy, proxy)?;

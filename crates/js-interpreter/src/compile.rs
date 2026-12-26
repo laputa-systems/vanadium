@@ -34,10 +34,12 @@ fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id
     let mut code = Code {
         instructions: Buf::new(), handlers: Buf::new(), registers: 0, name: String::new(), strict: program.strict,
         start: 0, end: 0, arrow: false, method: false, arguments: false,
+        named_expression: false, block_functions: Buf::new(),
     };
     let parameters = cx.list();
     let body = if let Some((id, f)) = function {
         code.name = f.name.clone().unwrap_or_default();
+        code.named_expression = !f.declaration && f.name.is_some();
         code.strict = f.strict;
         code.start = program.node(id).start as u32;
         code.end = program.node(id).end as u32;
@@ -49,8 +51,9 @@ fn generate(cx: &Context, program: &Program, source: Value, function: Option<(Id
         }
         &f.body
     } else { &program.body };
-    let mut compiler = Compiler { cx, program, code, source, constants: cx.list(), next: 0, exit: None, resume: None, chain: None };
-    compiler.bindings(function.map_or(0, |(_, f)| f.scope), true)?;
+    let scope = function.map_or(0, |(_, f)| f.scope);
+    let mut compiler = Compiler { cx, program, code, source, scope, constants: cx.list(), next: 0, exit: None, resume: None, chain: None };
+    compiler.bindings(scope, true)?;
     compiler.body(body)?;
     if function.is_some() { compiler.emit(Constant(compiler.pool(Value::undefined())?)); }
     compiler.emit(End);
@@ -64,6 +67,7 @@ struct Compiler<'a> {
     source: Value,
     constants: List,
     next: usize,
+    scope: usize,
     exit: Option<usize>,
     resume: Option<usize>,
     chain: Option<usize>,
@@ -124,6 +128,24 @@ impl Compiler<'_> {
         Ok(())
     }
 
+    fn annex_function(&mut self, id: Id, f: &js_parser::Function) -> JsResult<()> {
+        let mut scope = self.program.node(id).scope;
+        if scope == self.scope || self.code.strict || f.flavor != js_parser::Flavor::Normal { return Ok(()); }
+        let name = f.name.as_deref().ok_or(js_runtime::Limit)?;
+        while scope != self.scope {
+            self.cx.poll()?;
+            scope = self.program.scopes.get(scope).and_then(|s| s.parent).ok_or(js_runtime::Limit)?;
+            let parent = self.program.scopes.get(scope).ok_or(js_runtime::Limit)?;
+            if matches!(parent.bindings.get(name), Some(Binding::Let | Binding::Const | Binding::Parameter)) {
+                return Ok(());
+            }
+        }
+        let key = self.pool(self.cx.string(name)?)?;
+        self.code.block_functions.push(key);
+        self.emit(CopyBlockFunction(key));
+        Ok(())
+    }
+
     fn body(&mut self, body: &[Id]) -> JsResult<()> {
         for &id in body {
             self.cx.poll()?;
@@ -134,7 +156,9 @@ impl Compiler<'_> {
         }
         for &id in body {
             self.cx.poll()?;
-            if !matches!(&self.program.node(id).kind, Kind::Function(f) if f.declaration) { self.visit(id)?; }
+            if let Kind::Function(f) = &self.program.node(id).kind && f.declaration {
+                self.annex_function(id, f)?;
+            } else { self.visit(id)?; }
         }
         Ok(())
     }
@@ -163,6 +187,9 @@ impl Compiler<'_> {
                     if f.flavor.is_async() { self.asynchronous(id); } else { self.generators(id); }
                 } else {
                     let compiled = generate(cx, self.program, self.source, Some((id, f)))?;
+                    if f.arrow && compiled.borrow().ok_or(js_runtime::Limit)?.code.get().get().arguments {
+                        self.code.arguments = true;
+                    }
                     self.emit(Closure(self.pool(compiled.into())?));
                 }
             }
@@ -317,6 +344,7 @@ impl Compiler<'_> {
             },
             Kind::Unary(op, value) => {
                 if *op == Op::TypeOf && let Kind::Identifier(name) = &self.program.node(*value).kind {
+                    self.code.arguments |= name == "arguments";
                     self.emit(LoadOrUndefined(self.pool(cx.string(name)?)?));
                 } else { self.visit(*value)?; }
                 self.emit(Unary(*op));

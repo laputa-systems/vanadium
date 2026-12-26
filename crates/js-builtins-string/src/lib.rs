@@ -61,7 +61,7 @@ const STRING_PROTOTYPE: &[Entry] = &[
     unsupported_method("substring", 2, "String.prototype.substring"),
     unsupported_method("sup", 0, "String.prototype.sup"),
     unsupported_method("startsWith", 1, "String.prototype.startsWith"),
-    unsupported_method("toString", 0, "String.prototype.toString"),
+    method("toString", 0, this_string),
     unsupported_method("toWellFormed", 0, "String.prototype.toWellFormed"),
     unsupported_method("trim", 0, "String.prototype.trim"),
     unsupported_method("trimStart", 0, "String.prototype.trimStart"),
@@ -72,7 +72,7 @@ const STRING_PROTOTYPE: &[Entry] = &[
     unsupported_method("toLocaleUpperCase", 0, "String.prototype.toLocaleUpperCase"),
     unsupported_method("toLowerCase", 0, "String.prototype.toLowerCase"),
     unsupported_method("toUpperCase", 0, "String.prototype.toUpperCase"),
-    unsupported_method("valueOf", 0, "String.prototype.valueOf"),
+    method("valueOf", 0, this_string),
     unsupported_method("", 0, "String.prototype.Symbol.iterator").symbol(Symbol::Iterator),
 ];
 
@@ -95,4 +95,10 @@ fn index_of(cx: &Context, args: Args<'_>) -> JsResult<Value> {
         }
         Ok(Value::number(-1.))
     }))??
+}
+
+fn this_string(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+    let text = cx.unwrap_primitive(args.this());
+    if text.downcast::<JsString>().is_none() { return Err(cx.type_error("String expected")); }
+    Ok(text)
 }

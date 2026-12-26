@@ -34,8 +34,7 @@ pub const SYMBOL: Constructor = constructor("Symbol", 0, construct,
     SYMBOL_STATICS, SYMBOL_PROTOTYPE);
 
 fn unwrap(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let value = args.this().downcast::<PrimitiveWrapper>().and_then(Gc::borrow)
-        .map_or(args.this(), |w| w.value.get());
+    let value = cx.unwrap_primitive(args.this());
     if value.downcast::<JsSymbol>().is_none() { return Err(cx.type_error("Symbol expected")); }
     Ok(value)
 }

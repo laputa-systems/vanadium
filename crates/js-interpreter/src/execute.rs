@@ -27,7 +27,7 @@ use super::{Bytecode, Instruction::*};
 use js_runtime::{Context, Descriptor, Function, Gc, JsResult, Key, Lease, Limit, Object, Value, cell};
 
 cell! { struct Environment {
-    parent: Option<Gc<Environment>>, bindings: Value, receiver: Value
+    parent: Option<Gc<Environment>>, bindings: Value, receiver: Value, variables: Value, named: bool
 } }
 cell! { struct Captures { code: Gc<Bytecode>, environment: Gc<Environment> } }
 cell! { struct Frame {
@@ -35,11 +35,11 @@ cell! { struct Frame {
     base: usize, pc: usize, callee: Value, constructing: bool
 } }
 
-fn resolve(cx: &Context, mut scope: Gc<Environment>, key: Key) -> JsResult<Option<Value>> {
+fn resolve(cx: &Context, mut scope: Gc<Environment>, key: Key) -> JsResult<Option<(Value, bool)>> {
     loop {
         cx.poll()?;
         let env = scope.borrow().ok_or(Limit)?;
-        if cx.has(env.bindings.get(), key)? { return Ok(Some(env.bindings.get())); }
+        if cx.has(env.bindings.get(), key)? { return Ok(Some((env.bindings.get(), env.named.get()))); }
         let Some(parent) = env.parent.get() else { return Ok(None); };
         scope = parent;
     }
@@ -53,9 +53,9 @@ pub(super) fn run(cx: &Context, bytecode: Gc<Bytecode>) -> JsResult<Value> {
     let realm = cx.realm().borrow().ok_or(Limit)?;
     let env = if let Some(lexical) = realm.state.get().downcast::<Environment>() { lexical }
         else {
-            let global = cx.heap().try_alloc(Environment::new(None, cx.global(), cx.global_this()))?;
+            let global = cx.heap().try_alloc(Environment::new(None, cx.global(), cx.global_this(), cx.global(), false))?;
             let bindings = cx.object_with_prototype(Value::null())?;
-            let lexical = cx.heap().try_alloc(Environment::new(Some(global), bindings, cx.global_this()))?;
+            let lexical = cx.heap().try_alloc(Environment::new(Some(global), bindings, cx.global_this(), cx.global(), false))?;
             realm.state.set(lexical.into());
             lexical
         };
@@ -118,6 +118,16 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
     let registers = cx.heap().registers();
     let base = frame.base.get();
     let constant = |i| body.constants.get().get(i).ok_or(Limit);
+    if frame.pc.get() == 0 && !code.block_functions.as_slice().is_empty() {
+        let variables = frame.environment.get().borrow().ok_or(Limit)?.variables.get();
+        for &i in code.block_functions.as_slice() {
+            cx.poll()?;
+            let key = cx.to_property_key(constant(i)?)?;
+            if cx.own_property(variables, key)?.is_none() && cx.is_extensible(variables)? {
+                cx.define_property(variables, key, Descriptor::data(Value::undefined(), true, true, false))?;
+            }
+        }
+    }
     loop {
         let env = frame.environment.get();
         cx.poll()?;
@@ -129,7 +139,7 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             Load(i) | LoadOrUndefined(i) => {
                 let key = cx.to_property_key(constant(i)?)?;
                 acc = match resolve(cx, env, key)? {
-                    Some(object) => {
+                    Some((object, _)) => {
                         let value = cx.get(object, key)?;
                         if value.same_bits(Value::hole()) { return Err(cx.reference_error("Cannot access before initialization")); }
                         value
@@ -140,16 +150,16 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             }
             Set(i) => {
                 let key = cx.to_property_key(constant(i)?)?;
-                let object = match resolve(cx, env, key)? {
+                let (object, named) = match resolve(cx, env, key)? {
                     Some(object) => object,
                     None if code.strict => return Err(cx.reference_error("is not defined")),
-                    None => cx.global(),
+                    None => (cx.global(), false),
                 };
                 let global = object.same_bits(cx.global());
                 if !global && cx.get(object, key)?.same_bits(Value::hole()) {
                     return Err(cx.reference_error("Cannot access before initialization"));
                 }
-                if !cx.set_with_receiver(object, key, acc, object)? && (code.strict || !global) {
+                if !cx.set_with_receiver(object, key, acc, object)? && (code.strict || (!global && !named)) {
                     return Err(cx.type_error("Cannot assign to read only property"));
                 }
             }
@@ -176,6 +186,9 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             ToKey => acc = cx.key_value(cx.to_property_key(acc)?)?,
             Get(i) => {
                 let receiver = registers.get(base + i);
+                if receiver.same_bits(Value::null()) || receiver.same_bits(Value::undefined()) {
+                    return Err(cx.type_error("Cannot read properties of null or undefined"));
+                }
                 let key = cx.to_property_key(acc)?;
                 acc = if let Some(f) = frame.callee.get().downcast::<Function>() {
                     cx.get_cached(f, pc, receiver, key)?
@@ -215,14 +228,14 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
                     let key = keys.get(i).ok_or(Limit)?;
                     cx.define_property(bindings, key, cx.own_property(source, key)?.ok_or(Limit)?)?;
                 }
-                frame.environment.set(cx.heap().try_alloc(Environment::new(old.parent.get(), bindings, old.receiver.get()))?);
+                frame.environment.set(cx.heap().try_alloc(Environment::new(old.parent.get(), bindings, old.receiver.get(), old.variables.get(), false))?);
             }
             SaveEnvironment(i) => { registers.set(base + i, env.into()); }
             Catch(_) | EnterScope => {
                 let bindings = cx.object_with_prototype(Value::null())?;
                 if let Catch(Some(i)) = instruction { cx.define(bindings, cx.to_property_key(constant(i)?)?, acc)?; }
                 let receiver = env.borrow().ok_or(Limit)?.receiver.get();
-                frame.environment.set(cx.heap().try_alloc(Environment::new(Some(env), bindings, receiver))?);
+                frame.environment.set(cx.heap().try_alloc(Environment::new(Some(env), bindings, receiver, env.borrow().ok_or(Limit)?.variables.get(), false))?);
             }
             ExitScope => frame.environment.set(env.borrow().ok_or(Limit)?.parent.get().ok_or(Limit)?),
             Numeric => acc = operators::numeric(cx, acc)?,
@@ -233,6 +246,13 @@ fn execute(cx: &Context, current: Gc<Frame>, frame: &Lease<Frame>, mut acc: Valu
             Save(i) => { registers.set(base + i, acc); }
             This => acc = env.borrow().ok_or(Limit)?.receiver.get(),
             Closure(i) => acc = closure(cx, constant(i)?, env)?,
+            CopyBlockFunction(i) => {
+                let env = env.borrow().ok_or(Limit)?;
+                let key = cx.to_property_key(constant(i)?)?;
+                let variables = env.variables.get();
+                let function = cx.get(env.bindings.get(), key)?;
+                cx.set_with_receiver(variables, key, function, variables)?;
+            }
             Variable(i) | Declare(i) => {
                 let key = cx.to_property_key(constant(i)?)?;
                 let global = Value::from(env).same_bits(cx.realm().borrow().ok_or(Limit)?.state.get());

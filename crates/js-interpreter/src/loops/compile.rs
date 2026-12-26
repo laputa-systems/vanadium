@@ -45,6 +45,7 @@ impl Compiler<'_> {
             Kind::Identifier(name) => Set(self.pool(self.cx.string(name)?)?),
             _ => { self.emit(Unsupported("for-in target")); return Ok(()); }
         };
+        if matches!(self.program.node(init).kind, Kind::Declaration(Binding::Var, _)) { self.visit(init)?; }
         let state = self.reserve(1)?;
         self.visit(value)?;
         self.emit(Enumerate);
