@@ -1,7 +1,7 @@
-//! Intrinsic tables for array.
+//! Partial port of V8 src/objects/objects.cc: primitive conversions, addition, equality, function names and array definitions.
 
 use js_runtime::{
-    Args, Array, Attributes, Constructor, Context, Entry, EntryKey, EntryValue, Gc, Intrinsic,
+    Args, Array, Attributes, Constructor, Context, Entry, EntryKey, EntryValue, Function, Gc, Intrinsic,
     JsResult, Key, Limit, Object, Symbol, Value, cell, constant, constructor, getter, method,
     unsupported_method,
 };
@@ -128,6 +128,14 @@ fn species_create(cx: &Context, object: Value, length: usize) -> JsResult<Value>
     let size = Value::number(length as f64);
     if object.downcast::<Array>().is_some() {
         let mut constructor = cx.get(object, cx.key("constructor")?)?;
+        if let Some(function) = constructor.downcast::<Function>().and_then(Gc::borrow)
+            && function.constructible.get() {
+            let realm = function.realm.get();
+            if !Value::from(cx.realm()).same_bits(realm.into())
+                && cx.in_realm(realm, || Ok(constructor.same_bits(cx.intrinsic(Intrinsic::Array))))? {
+                constructor = Value::undefined();
+            }
+        }
         if constructor.downcast::<Object>().is_some() {
             constructor = cx.get(constructor, cx.well_known(Symbol::Species)?)?;
             if constructor.same_bits(Value::null()) { constructor = Value::undefined(); }
