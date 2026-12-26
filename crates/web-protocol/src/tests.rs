@@ -35,6 +35,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\x00\x03\x00/\xc3\xa9"[..], Some(0x0001_0203)),
         (ToPage::Evaluate { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x04\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::Execute { id, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x0a\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Preload { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x09\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Title { id }, &b"VP\x01\x01\x05\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
@@ -65,6 +67,7 @@ fn version_one_page_packets() {
         (FromPage::Failed { id, reason: Failure::Exception }, &[3, 5][..], None),
         (FromPage::Stopped { id }, &[4][..], None),
         (FromPage::Prepared { id }, &[10][..], None),
+        (FromPage::Executed { id }, &[11][..], None),
         (FromPage::Evaluated { id, value: Primitive::Undefined }, &[5, 1][..], None),
         (FromPage::Evaluated { id, value: Primitive::Null }, &[5, 2][..], None),
         (FromPage::Evaluated { id, value: Primitive::Boolean(false) }, &[5, 3][..], None),
@@ -100,11 +103,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=9).contains(&tag) {
+        if !(1..=10).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=10).contains(&tag) {
+        if !(1..=11).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -282,7 +285,7 @@ fn numbers_preserve_signed_zero_infinities_and_nan_payloads() {
 }
 
 #[test]
-fn only_evaluations_accept_primitive_results_or_script_exceptions() {
+fn evaluation_replies_reject_mismatched_ids_and_operations() {
     let id = ID;
     let request = ToPage::Evaluate { id, bytes: 0 };
     let value = Primitive::Undefined;
@@ -309,7 +312,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let requests = [
         commit("/", 0), ToPage::Render { id, width: 1, height: 1 }, ToPage::Stop { id },
         ToPage::Evaluate { id, bytes: 0 }, ToPage::Title { id }, ToPage::Serialize { id },
-        ToPage::Preload { id, bytes: 0 },
+        ToPage::Preload { id, bytes: 0 }, ToPage::Execute { id, bytes: 0 },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -317,15 +320,23 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Stopped { id }, 2),
         (FromPage::Evaluated { id, value }, 3),
         (FromPage::Thrown { id, value }, 3),
-        (FromPage::Failed { id, reason: Failure::Exception }, 3),
         (FromPage::Title { id, bytes: 0 }, 4),
         (FromPage::Serialized { id, bytes: 0 }, 5),
         (FromPage::Prepared { id }, 6),
+        (FromPage::Executed { id }, 7),
     ] {
         for (i, request) in requests.iter().enumerate() {
             let expected = if i == request_index { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
         }
+    }
+    let exception = FromPage::Failed { id, reason: Failure::Exception };
+    for request in &requests {
+        let expected = match request {
+            ToPage::Evaluate { .. } | ToPage::Execute { .. } => Ok(()),
+            _ => Err(Error::UnexpectedReply),
+        };
+        assert_eq!(exception.validate_reply(request), expected, "{request:?}");
     }
     for request in &requests[4..] {
         for reason in [Failure::Unsupported, Failure::Resource, Failure::Limit, Failure::Internal] {
@@ -527,6 +538,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
     for other in [
         ToPage::Title { id }, ToPage::Serialize { id }, ToPage::Render { id, width: 1, height: 1 },
         ToPage::Evaluate { id, bytes: 0 }, ToPage::Preload { id, bytes: 0 }, ToPage::Stop { id },
+        ToPage::Execute { id, bytes: 0 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -557,35 +569,59 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
 #[test]
 fn preloads_require_one_bounded_utf16_script_and_matching_acknowledgement() {
     assert_eq!((MAX_PRELOADS, MAX_SCRIPT), (128, 1 << 20));
+    check_script_ack(|id, bytes| ToPage::Preload { id, bytes }, FromPage::Prepared { id: ID });
+}
+
+#[test]
+fn execution_discards_completion_values_and_reports_throws_without_handles() {
+    check_script_ack(|id, bytes| ToPage::Execute { id, bytes }, FromPage::Executed { id: ID });
     let id = ID;
-    let prepared = FromPage::Prepared { id };
-    let preload = |bytes| ToPage::Preload { id, bytes };
+    let request = ToPage::Execute { id, bytes: 8 };
+    let ack = FromPage::Executed { id };
+    let exception = FromPage::Failed { id, reason: Failure::Exception };
+    for reply in [ack, exception] {
+        assert_eq!(reply.attachment_len(), Ok(None));
+        assert_eq!(reply.validate_reply(&request), Ok(()));
+        let mut packet = reply.encode().unwrap();
+        packet.extend_from_slice(&1u64.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(Error::TrailingData));
+    }
+    let value = Primitive::String { bytes: 8 };
+    for reply in [FromPage::Evaluated { id, value }, FromPage::Thrown { id, value },
+                  FromPage::Failed { id: NonZeroU64::MAX, reason: Failure::Exception }] {
+        assert_eq!(reply.validate_reply(&request), Err(Error::UnexpectedReply));
+    }
+}
+
+fn check_script_ack(request: fn(NonZeroU64, u32) -> ToPage, ack: FromPage) {
+    let id = ID;
+    let script = |bytes| request(id, bytes);
     for size in [0, MAX_SCRIPT] {
-        let request = preload(size as u32);
+        let request = script(size as u32);
         assert_eq!(request.attachment_len(), Ok(Some(size)));
-        assert_eq!(prepared.validate_reply(&request), Ok(()));
+        assert_eq!(ack.validate_reply(&request), Ok(()));
         assert_eq!(ToPage::decode(&request.encode().unwrap()), Ok(request));
     }
     let bytes = Utf16::Script.encode(&[0xd800, 0, 0xdc00]).unwrap();
-    assert_eq!(preload(6).attachment_len(), Ok(Some(bytes.len())));
+    assert_eq!(script(6).attachment_len(), Ok(Some(bytes.len())));
     for (size, error) in [
         (1, Error::OddUtf16Length), (MAX_SCRIPT as u32 - 1, Error::OddUtf16Length),
         (MAX_SCRIPT as u32 + 2, Error::AttachmentTooLarge), (u32::MAX, Error::AttachmentTooLarge),
     ] {
-        assert_eq!(preload(size).encode(), Err(error));
-        assert_eq!(prepared.validate_reply(&preload(size)), Err(error));
-        let mut packet = preload(0).encode().unwrap();
+        assert_eq!(script(size).encode(), Err(error));
+        assert_eq!(ack.validate_reply(&script(size)), Err(error));
+        let mut packet = script(0).encode().unwrap();
         packet[13..].copy_from_slice(&size.to_le_bytes());
         assert_eq!(ToPage::decode(&packet), Err(error));
     }
     let wrong = Err(Error::UnexpectedReply);
-    assert_eq!(prepared.validate_reply(&ToPage::Preload { id: NonZeroU64::MAX, bytes: 0 }), wrong);
+    assert_eq!(ack.validate_reply(&request(NonZeroU64::MAX, 0)), wrong);
     let serial = NonZeroU32::MIN;
     for response in [
         ToPage::Fetched { id, serial, path: "/script".into(), bytes: 0 },
         ToPage::FetchFailed { id, serial, reason: FetchFailure::Unsupported },
     ] {
-        assert_eq!(prepared.validate_reply(&response), wrong);
-        assert_eq!(response.validate_fetch_reply(&prepared), wrong);
+        assert_eq!(ack.validate_reply(&response), wrong);
+        assert_eq!(response.validate_fetch_reply(&ack), wrong);
     }
 }

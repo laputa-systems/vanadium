@@ -147,8 +147,8 @@ pub enum Failure {
     Resource,
     Limit,
     Internal,
-    /// Evaluation failed without a representable thrown primitive, for example
-    /// a syntax error or a thrown object. Only valid in reply to [ToPage::Evaluate].
+    /// A script threw during [ToPage::Execute], or [ToPage::Evaluate] failed
+    /// without a representable thrown primitive, such as a syntax error or object.
     Exception,
 }
 
@@ -221,6 +221,10 @@ pub enum ToPage {
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
     Evaluate { id: NonZeroU64, bytes: u32 },
+    /// Run a sealed [Utf16::Script] on the current document and discard its
+    /// completion value. A normal return, including an object, requires
+    /// [FromPage::Executed]. Report throws with [Failure::Exception].
+    Execute { id: NonZeroU64, bytes: u32 },
     /// Read the live document title directly, without executing page code.
     Title { id: NonZeroU64 },
     /// Serialize the current document after any script mutations.
@@ -247,6 +251,8 @@ pub enum FromPage {
     Stopped { id: NonZeroU64 },
     /// The script completed with a primitive value.
     Evaluated { id: NonZeroU64, value: Primitive },
+    /// [ToPage::Execute] completed normally. No attachment or object handle.
+    Executed { id: NonZeroU64 },
     /// One sealed [Utf16::String] attachment containing the document title.
     Title { id: NonZeroU64, bytes: u32 },
     /// The script threw a primitive. A string uses one [Utf16::String] attachment.
@@ -286,7 +292,7 @@ impl ToPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Stop { id }
-            | Self::Evaluate { id, .. } | Self::Title { id } | Self::Serialize { id }
+            | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
         }
     }
@@ -306,7 +312,9 @@ impl ToPage {
                 Ok(None)
             }
             Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } => Ok(None),
-            Self::Evaluate { bytes, .. } | Self::Preload { bytes, .. } => Utf16::Script.attachment(*bytes),
+            Self::Evaluate { bytes, .. } | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
+                Utf16::Script.attachment(*bytes)
+            }
             Self::Fetched { path, bytes, .. } => {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
@@ -337,7 +345,7 @@ impl FromPage {
     pub fn id(&self) -> NonZeroU64 {
         match self {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
-            | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Title { id, .. }
+            | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Fetch { id, .. } => *id,
         }
@@ -356,7 +364,7 @@ impl FromPage {
                 Primitive::String { bytes } => Utf16::String.attachment(*bytes),
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
-            Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } => Ok(None),
+            Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. } => Ok(None),
             Self::Fetch { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
@@ -391,6 +399,7 @@ impl FromPage {
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
             (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
             | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })
