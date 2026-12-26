@@ -22,11 +22,14 @@
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
+//! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
+//! u32 x and y. Reveal appends a u32 node. Viewport replies carry u32 client
+//! width and height, content width and height, then x and y in CSS pixels.
 //! Selected carries a u32 element index or zero for no match.
 
 use crate::{
     Destination, Error, Failure, FetchFailure, FromPage, MAX_PACKET,
-    MouseAction, MouseInput, Primitive, RequestState, ToPage,
+    MouseAction, MouseInput, Primitive, RequestState, ToPage, ViewportMetrics,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -59,6 +62,9 @@ const GET_COUNTERS: u8 = 19;
 const HIT_TEST: u8 = 20;
 const GET_RECTS: u8 = 21;
 const CHECK_REQUEST: u8 = 22;
+const GET_VIEWPORT: u8 = 23;
+const SCROLL: u8 = 24;
+const REVEAL: u8 = 25;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -82,6 +88,7 @@ const COUNTERS: u8 = 19;
 const HIT: u8 = 20;
 const RECTS: u8 = 21;
 const REQUEST_STATE: u8 = 22;
+const VIEWPORT: u8 = 23;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -335,6 +342,17 @@ impl ToPage {
                 for value in [width, height, node] { out.extend_from_slice(&value.to_le_bytes()); }
                 out
             }
+            Self::Viewport { id, width, height } => pair(Direction::To, GET_VIEWPORT, *id, *width, *height),
+            Self::Scroll { id, width, height, x, y } => {
+                let mut out = header(Direction::To, SCROLL, *id, 16);
+                for value in [width, height, x, y] { out.extend_from_slice(&value.to_le_bytes()); }
+                out
+            }
+            Self::Reveal { id, width, height, node } => {
+                let mut out = header(Direction::To, REVEAL, *id, 12);
+                for value in [width, height, node] { out.extend_from_slice(&value.to_le_bytes()); }
+                out
+            }
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::TakeRequest { id } => header(Direction::To, TAKE_REQUEST, *id, 0),
             Self::Response { id, serial, status, bytes } => {
@@ -412,6 +430,11 @@ impl ToPage {
             RESPONSE => Self::Response {
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
             },
+            GET_VIEWPORT => Self::Viewport { id, width: reader.number()?, height: reader.number()? },
+            SCROLL => Self::Scroll {
+                id, width: reader.number()?, height: reader.number()?, x: reader.number()?, y: reader.number()?,
+            },
+            REVEAL => Self::Reveal { id, width: reader.number()?, height: reader.number()?, node: reader.number()? },
             CHECK_REQUEST => Self::CheckRequest { id, serial: reader.request_serial()? },
             NETWORK_ERROR => Self::NetworkError { id, serial: reader.request_serial()? },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
@@ -456,6 +479,14 @@ impl FromPage {
             Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
+            Self::Viewport { id, metrics } => {
+                let ViewportMetrics { client_width, client_height, content_width, content_height, x, y } = metrics;
+                let mut out = header(Direction::From, VIEWPORT, id, 24);
+                for value in [client_width, client_height, content_width, content_height, x, y] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out
+            }
             Self::RequestState { id, serial, state } => {
                 let mut out = header(Direction::From, REQUEST_STATE, id, 9);
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -510,6 +541,14 @@ impl FromPage {
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            VIEWPORT => Self::Viewport {
+                id,
+                metrics: ViewportMetrics {
+                    client_width: reader.number()?, client_height: reader.number()?,
+                    content_width: reader.number()?, content_height: reader.number()?,
+                    x: reader.number()?, y: reader.number()?,
+                },
+            },
             REQUEST_STATE => Self::RequestState {
                 id, serial: reader.request_serial()?, state: RequestState::from_code(reader.byte()?)?,
             },

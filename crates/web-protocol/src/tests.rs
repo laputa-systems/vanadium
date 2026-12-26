@@ -33,6 +33,12 @@ fn version_one_browser_packets() {
     let serial = NonZeroU64::new(0x1817_1615_1413_1211).unwrap();
     for (request, packet, size) in [
         (ToPage::TakeRequest { id }, &b"VP\x01\x01\x10\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::Viewport { id, width: 800, height: 600 },
+            &b"VP\x01\x01\x17\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0"[..], None),
+        (ToPage::Scroll { id, width: 800, height: 600, x: 258, y: 515 },
+            &b"VP\x01\x01\x18\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0\x03\x02\0\0"[..], None),
+        (ToPage::Reveal { id, width: 800, height: 600, node: 258 },
+            &b"VP\x01\x01\x19\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0"[..], None),
         (ToPage::CheckRequest { id, serial },
             &b"VP\x01\x01\x16\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18"[..], None),
         (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
@@ -84,6 +90,8 @@ fn version_one_page_packets() {
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::Completed { id }, &[18][..], None),
+        (FromPage::Viewport { id, metrics: metrics([85, 65, 258, 515, 1, 300]) },
+            &[23, 85, 0, 0, 0, 65, 0, 0, 0, 2, 1, 0, 0, 3, 2, 0, 0, 1, 0, 0, 0, 44, 1, 0, 0][..], None),
         (FromPage::RequestState { id, serial, state: RequestState::Live },
             &[22, 1, 2, 3, 4, 5, 6, 7, 8, 1][..], None),
         (FromPage::RequestState { id, serial, state: RequestState::Aborted },
@@ -143,11 +151,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=22).contains(&tag) {
+        if !(1..=25).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=22).contains(&tag) {
+        if !(1..=23).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -368,6 +376,9 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
         ToPage::ClientRects { id, width: 1, height: 1, node: 1 },
         ToPage::CheckRequest { id, serial: ID },
+        ToPage::Viewport { id, width: 1, height: 1 },
+        ToPage::Scroll { id, width: 1, height: 1, x: 1, y: 2 },
+        ToPage::Reveal { id, width: 1, height: 1, node: 1 },
     ];
     for (reply, request_index) in [
         (FromPage::Loaded { id, bytes: 0 }, 0),
@@ -391,13 +402,18 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::ClientRects { id, bytes: 7 }, 18),
         (FromPage::RequestState { id, serial: ID, state: RequestState::Live }, 19),
         (FromPage::RequestState { id, serial: ID, state: RequestState::Aborted }, 19),
+        (FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) }, 20),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
         for (i, request) in requests.iter().enumerate() {
             let outer = matches!((request, &reply), (ToPage::OuterHtml { .. }, FromPage::Serialized { .. }));
             let failed_get = matches!((request, &reply), (ToPage::NetworkError { .. }, FromPage::Completed { .. }));
-            let expected = if i == request_index || outer || failed_get { Ok(()) } else { Err(Error::UnexpectedReply) };
+            let scroll = matches!((request, &reply),
+                (ToPage::Scroll { .. } | ToPage::Reveal { .. }, FromPage::Viewport { .. }));
+            let expected = if i == request_index || outer || failed_get || scroll {
+                Ok(())
+            } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
         }
     }
@@ -426,6 +442,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
                   FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
                   FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
+                  FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -631,6 +648,9 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
         ToPage::ClientRects { id, width: 1, height: 1, node: 1 },
         ToPage::CheckRequest { id, serial: ID },
+        ToPage::Viewport { id, width: 1, height: 1 },
+        ToPage::Scroll { id, width: 1, height: 1, x: 1, y: 2 },
+        ToPage::Reveal { id, width: 1, height: 1, node: 1 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -1145,4 +1165,116 @@ fn checking_a_request_requires_its_own_serial_and_never_completes_it() {
     packet[21] = 2;
     packet[13..21].fill(0);
     assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
+}
+
+fn metrics([client_width, client_height, content_width, content_height, x, y]: [u32; 6]) -> ViewportMetrics {
+    ViewportMetrics { client_width, client_height, content_width, content_height, x, y }
+}
+
+#[test]
+fn viewport_accepts_classic_scrollbars_including_retained_and_empty_clients() {
+    let id = ID;
+    let max = MAX_SCROLL_EXTENT;
+    for (width, height, values) in [
+        (100, 80, [100, 80, 100, 80, 0, 0]),
+        (100, 80, [85, 80, 85, 80, 0, 0]),
+        (100, 80, [85, 80, 85, 120, 0, 40]),
+        (100, 80, [100, 65, 120, 65, 20, 0]),
+        (100, 80, [85, 65, 100, 120, 9, 55]),
+        (10, 4, [0, 0, 100, 100, 100, 100]),
+        (10, 10, [0, 0, 0, 0, 0, 0]),
+        (10, 50, [0, 35, 0, 35, 0, 0]),
+        (15, 15, [0, 0, 100, 100, 0, 0]),
+        (15, 15, [0, 15, 0, 15, 0, 0]),
+        (16, 16, [1, 1, max, max, max - 1, max - 1]),
+        (1024, 2048, [1024, 2048, 1024, 2048, 0, 0]),
+    ] {
+        let metrics = metrics(values);
+        let reply = FromPage::Viewport { id, metrics };
+        for request in [
+            ToPage::Viewport { id, width, height },
+            ToPage::Reveal { id, width, height, node: MAX_NODES as u32 - 1 },
+            ToPage::Scroll { id, width, height, x: metrics.x, y: metrics.y },
+        ] {
+            assert_eq!(reply.validate_reply(&request), Ok(()), "{request:?} {metrics:?}");
+        }
+    }
+}
+
+#[test]
+fn absolute_scroll_correlates_clamped_offsets_to_the_request() {
+    let id = ID;
+    let request = ToPage::Scroll { id, width: 100, height: 80, x: 12, y: MAX_SCROLL_EXTENT };
+    for (x, y, expected) in [(12, 55, Ok(())), (11, 55, Err(Error::UnexpectedReply)),
+                              (12, 54, Err(Error::UnexpectedReply))] {
+        let reply = FromPage::Viewport { id, metrics: metrics([85, 65, 100, 120, x, y]) };
+        assert_eq!(reply.validate_reply(&request), expected, "{request:?} {reply:?}");
+    }
+    let reply = FromPage::Viewport { id, metrics: metrics([85, 65, 100, 120, 15, 7]) };
+    let request = ToPage::Scroll { id, width: 100, height: 80, x: MAX_SCROLL_EXTENT, y: 7 };
+    assert_eq!(reply.validate_reply(&request), Ok(()));
+}
+
+#[test]
+fn viewport_rejects_inconsistent_bars_and_unreserved_overflow() {
+    let id = ID;
+    for (width, height, values) in [
+        (100, 80, [101, 80, 101, 80, 0, 0]),
+        (100, 80, [100, 81, 100, 81, 0, 0]),
+        (100, 80, [84, 80, 84, 80, 0, 0]),
+        (100, 80, [100, 66, 100, 66, 0, 0]),
+        (100, 80, [100, 80, 100, 81, 0, 0]),
+        (100, 80, [100, 80, 101, 80, 0, 0]),
+        (100, 80, [85, 80, 86, 120, 0, 0]),
+        (100, 80, [100, 65, 120, 66, 0, 0]),
+        (10, 50, [0, 50, 0, 50, 0, 0]),
+        (50, 10, [50, 0, 50, 0, 0, 0]),
+    ] {
+        let request = ToPage::Viewport { id, width, height };
+        let reply = FromPage::Viewport { id, metrics: metrics(values) };
+        assert_eq!(reply.validate_reply(&request), Err(Error::UnexpectedReply), "{request:?} {reply:?}");
+    }
+}
+
+#[test]
+fn viewport_fields_are_checked_on_the_wire_and_locally() {
+    let id = ID;
+    let reply = |values| FromPage::Viewport { id, metrics: metrics(values) };
+    let good = [85, 65, 100, 120, 15, 55];
+    for (index, value) in [(0, 101), (1, 121), (2, MAX_SCROLL_EXTENT + 1), (3, u32::MAX),
+                           (4, 16), (5, 56), (4, u32::MAX), (5, u32::MAX)] {
+        let mut packet = reply(good).encode().unwrap();
+        let start = 13 + index * 4;
+        packet[start..start + 4].copy_from_slice(&value.to_le_bytes());
+        let mut bad = good;
+        bad[index] = value;
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidViewport), "{bad:?}");
+        assert_eq!(reply(bad).encode(), Err(Error::InvalidViewport), "{bad:?}");
+    }
+    for request in [
+        ToPage::Viewport { id, width: 100, height: 80 },
+        ToPage::Scroll { id, width: 100, height: 80, x: 0, y: 0 },
+        ToPage::Reveal { id, width: 100, height: 80, node: 1 },
+    ] {
+        for size in [0_u32, u32::MAX] {
+            let mut packet = request.encode().unwrap();
+            packet[13..17].copy_from_slice(&size.to_le_bytes());
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions), "{request:?} width {size}");
+        }
+    }
+    for node in [0, MAX_NODES as u32, u32::MAX] {
+        let reveal = |node| ToPage::Reveal { id, width: 100, height: 80, node };
+        let mut packet = reveal(1).encode().unwrap();
+        packet[21..].copy_from_slice(&node.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidNode), "node {node}");
+        assert_eq!(reveal(node).encode(), Err(Error::InvalidNode), "node {node}");
+    }
+    let scroll = |x, y| ToPage::Scroll { id, width: 100, height: 80, x, y };
+    for (x, y) in [(MAX_SCROLL_EXTENT + 1, 0), (0, u32::MAX)] {
+        let mut packet = scroll(0, 0).encode().unwrap();
+        packet[21..25].copy_from_slice(&x.to_le_bytes());
+        packet[25..].copy_from_slice(&y.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidViewport), "{x},{y}");
+        assert_eq!(scroll(x, y).encode(), Err(Error::InvalidViewport), "{x},{y}");
+    }
 }

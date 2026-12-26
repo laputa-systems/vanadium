@@ -67,6 +67,7 @@
 mod boxes;
 mod input;
 mod request;
+mod scroll;
 mod snapshot;
 mod utf16;
 mod wire;
@@ -80,6 +81,8 @@ pub use boxes::{
 pub use input::{MouseAction, MouseInput};
 #[doc(inline)]
 pub use request::RequestState;
+#[doc(inline)]
+pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 pub use utf16::Utf16;
 
@@ -140,6 +143,7 @@ pub enum Error {
     UnknownPrimitive(u8),
     InvalidDimensions,
     InvalidPixel,
+    InvalidViewport,
     UnknownFailure(u8),
     UnexpectedReply,
 }
@@ -171,6 +175,7 @@ impl fmt::Display for Error {
             Self::UnknownPrimitive(tag) => return write!(f, "unknown primitive tag {tag}"),
             Self::InvalidDimensions => "empty or oversized frame",
             Self::InvalidPixel => "pixel outside viewport",
+            Self::InvalidViewport => "invalid viewport metrics or scroll offset",
             Self::UnknownFailure(code) => return write!(f, "unknown page failure code {code}"),
             Self::UnexpectedReply => "page reply does not match its request",
         })
@@ -263,6 +268,12 @@ pub enum ToPage {
     Render { id: NonZeroU64, width: u32, height: u32 },
     /// Inspect layout at this CSS viewport, subject to the same area limit as rendering.
     Boxes { id: NonZeroU64, width: u32, height: u32 },
+    /// Query the current page offset and extents at this outer CSS viewport.
+    Viewport { id: NonZeroU64, width: u32, height: u32 },
+    /// Scroll to an absolute CSS pixel position, clamped by the page.
+    Scroll { id: NonZeroU64, width: u32, height: u32, x: u32, y: u32 },
+    /// Scroll to reveal an element identified by its nonzero node number.
+    Reveal { id: NonZeroU64, width: u32, height: u32, node: u32 },
     /// Find the element at a CSS pixel inside the specified viewport.
     HitTest { id: NonZeroU64, width: u32, height: u32, x: u32, y: u32 },
     /// Inspect the fragments of one nonzero element at this CSS viewport.
@@ -334,6 +345,8 @@ pub enum FromPage {
     Snapshot { id: NonZeroU64, bytes: u32 },
     /// Sealed attachment of box models in document order. Validate with [`decode_boxes`].
     Boxes { id: NonZeroU64, bytes: u32 },
+    /// Result of [`ToPage::Viewport`], [`ToPage::Scroll`] or [`ToPage::Reveal`].
+    Viewport { id: NonZeroU64, metrics: ViewportMetrics },
     /// An element number or no hit. The browser verifies tree membership.
     HitTest { id: NonZeroU64, node: Option<NonZeroU32> },
     /// One sealed attachment for [`decode_rects`], even for an empty result.
@@ -392,6 +405,7 @@ impl ToPage {
         match self {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
+            | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
             | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
@@ -403,7 +417,7 @@ impl ToPage {
     /// Validate the browser message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid paths, node numbers, attachment lengths, response statuses, frame dimensions and pixels.
+    /// Rejects invalid paths, node numbers, attachment lengths, response statuses, viewport geometry and offsets.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Commit { path, bytes, .. } => {
@@ -415,14 +429,19 @@ impl ToPage {
                 if x >= width || y >= height { return Err(Error::InvalidPixel); }
                 Ok(None)
             }
-            Self::ClientRects { width, height, node, .. } => {
+            Self::Scroll { width, height, x, y, .. } => {
+                frame_bytes(*width, *height)?;
+                if *x > MAX_SCROLL_EXTENT || *y > MAX_SCROLL_EXTENT { return Err(Error::InvalidViewport); }
+                Ok(None)
+            }
+            Self::ClientRects { width, height, node, .. } | Self::Reveal { width, height, node, .. } => {
                 frame_bytes(*width, *height)?;
                 if *node == 0 { return Err(Error::InvalidNode); }
                 validate_node(*node)?;
                 Ok(None)
             }
             Self::Render { width, height, .. } | Self::Boxes { width, height, .. }
-            | Self::Mouse { width, height, .. } => {
+            | Self::Viewport { width, height, .. } | Self::Mouse { width, height, .. } => {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
@@ -477,6 +496,7 @@ impl FromPage {
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
+            | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -485,10 +505,14 @@ impl FromPage {
     /// Validate the page message and report its required attachment, if any.
     ///
     /// # Errors
-    /// Rejects invalid attachment lengths, counters, node numbers, frame dimensions and references.
+    /// Rejects invalid attachment lengths, counters, node numbers, viewport geometry and references.
     pub fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
             Self::Loaded { bytes, .. } | Self::Serialized { bytes, .. } => attachment(*bytes, MAX_DOM),
+            Self::Viewport { metrics, .. } => {
+                metrics.validate()?;
+                Ok(None)
+            }
             Self::ClientRects { bytes, .. } => {
                 let len = usize::try_from(*bytes).map_err(|_| Error::AttachmentTooLarge)?;
                 boxes::rect_count(len)?;
@@ -564,7 +588,14 @@ impl FromPage {
                 if node.is_none_or(|n| n.get() > *scope) => Ok(()),
             (ToPage::CheckRequest { serial, .. }, Self::RequestState { serial: echoed, .. })
                 if serial == echoed => Ok(()),
-            (ToPage::CheckRequest { .. }, Self::Failed { .. })
+            (ToPage::Viewport { width, height, .. } | ToPage::Reveal { width, height, .. },
+                Self::Viewport { metrics, .. }) => metrics.check_viewport(*width, *height),
+            (ToPage::Scroll { width, height, x, y, .. }, Self::Viewport { metrics, .. }) => {
+                metrics.check_viewport(*width, *height)?;
+                metrics.check_scroll(*x, *y)
+            }
+            (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
+            | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
