@@ -1,12 +1,14 @@
 #!/bin/sh
 # Protocol fixture. The control uses fresh ASCII hex names on each invocation.
 set -eu
+[ "$#" -ge 3 ] || exit 2
 case $1 in --root=*) root=${1#--root=} ;; *) exit 2 ;; esac
 case $2 in --document=*) page=${2#--document=} ;; *) exit 2 ;; esac
 if [ "$3" = --dump=pixels ]; then
 	[ "$#" -eq 4 ] || exit 2
 	case $4 in --font=/*/wpt-font.ttf) face=${4#--font=} ;; *) exit 2 ;; esac
-	[ "$(cat "$face")" = 'WPT default face' ] || exit 2
+	contents=$(cat "$face")
+	[ "$contents" = 'WPT default face' ] || exit 2
 	[ -f "$root/$page" ] || exit 1
 	width=1
 	case $page in
