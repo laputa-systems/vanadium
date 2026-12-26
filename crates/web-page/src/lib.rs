@@ -1,0 +1,103 @@
+//! A single page receives its input and publishes one complete answer through the embedder.
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Viewport {
+    pub width: u32,
+    pub height: u32,
+    pub scale: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Request { Dom, Layout, Pixels, Run }
+
+#[derive(Clone, Copy, Debug)]
+pub struct Document<'a> {
+    /// Decoded origin-relative path with a leading slash.
+    pub path: &'a str,
+    pub bytes: &'a [u8],
+    pub viewport: Viewport,
+    pub request: Request,
+}
+
+#[derive(Debug)]
+pub struct Resource<T> {
+    /// Use this decoded path as the base of nested requests.
+    pub path: String,
+    pub source: Source<T>,
+}
+
+#[derive(Debug)]
+pub enum Source<T> {
+    Bytes(T),
+    /// Run with a private lexical `publish(label, number, text)` binding.
+    /// Keep this binding off the page global.
+    HostScript(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutBox {
+    pub node: u64,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Answer<'a> {
+    Dom(&'a str),
+    /// Viewport-relative CSS coordinates, in tree order.
+    Layout(&'a [LayoutBox]),
+    /// Straight RGBA over white at the requested dimensions, in row-major order.
+    Pixels(&'a [u8]),
+    Completed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Error {
+    Unavailable(String),
+    Failed(&'static str),
+    Unsupported(&'static str),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(path) => write!(f, "unavailable resource {path:?}"),
+            Self::Failed(reason) => f.write_str(reason),
+            Self::Unsupported(name) => write!(f, "unsupported {name}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The embedder owns all resource bytes and result sinks.
+pub trait Host {
+    type Bytes: AsRef<[u8]>;
+
+    /// # Errors
+    /// Returns an error for unavailable or denied resources.
+    fn load(&mut self, base: &str, reference: &str) -> Result<Resource<Self::Bytes>, Error>;
+
+    /// Forward a host script message, preserving lone UTF-16 surrogates.
+    /// The script binding rejects wrong types and numbers outside the exact u32 range.
+    /// # Errors
+    /// Returns an error if the host rejects the message.
+    fn publish(&mut self, label: &str, number: u32, text: &[u16]) -> Result<(), Error>;
+
+    /// Deliver the requested answer once, after evaluation is complete.
+    /// # Errors
+    /// The host can reject malformed, incomplete or oversized answers.
+    fn present(&mut self, answer: Answer<'_>) -> Result<(), Error>;
+}
+
+/// Evaluate one document, propagating any host failure.
+///
+/// # Errors
+/// Returns [`Error::Unsupported`] until document rendering is available.
+pub fn run(_document: Document<'_>, _host: &mut impl Host) -> Result<(), Error> {
+    Err(Error::Unsupported("page rendering"))
+}

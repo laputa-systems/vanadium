@@ -1,0 +1,226 @@
+use super::*;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use web_page::LayoutBox;
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let parent = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
+        fs::create_dir_all(&parent).unwrap();
+        let path = parent.join(format!("wsh-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&path).unwrap();
+        fs::create_dir_all(path.join("root/pages")).unwrap();
+        fs::create_dir(path.join("root/resources")).unwrap();
+        fs::write(path.join("root/pages/input.html"), b"<p>input</p>").unwrap();
+        fs::write(path.join("root/resources/testharnessreport.js"), b"disk").unwrap();
+        Self(path)
+    }
+
+    fn args(&self, mode: &str) -> Vec<OsString> {
+        vec![
+            format!("--root={}/root", self.0.display()).into(),
+            "--document=pages/input.html".into(),
+            format!("--dump={mode}").into(),
+        ]
+    }
+
+    fn run(&self, mode: &str, provider: impl FnOnce(Document<'_>, &mut Shell) -> Result<(), Error>) -> (u8, Vec<u8>, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = command(self.args(mode), provider, &mut out, &mut err);
+        (code, out, String::from_utf8(err).unwrap())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
+}
+
+#[test]
+fn rendering_formats_and_viewport() {
+    let page = Fixture::new();
+    let dom = "<html><body>λ</body></html>";
+    let output = page.run("dom", |doc, host| {
+        assert_eq!(doc.bytes, b"<p>input</p>");
+        assert_eq!(doc.path, "/pages/input.html");
+        assert_eq!(doc.viewport, Viewport { width: 800, height: 600, scale: 1 });
+        assert_eq!(doc.request, Request::Dom);
+        let script = host.load(doc.path, report::PATH)?;
+        assert!(matches!(script.source, Source::Bytes(bytes) if bytes == b"disk"));
+        host.present(Answer::Dom(dom))
+    });
+    assert_eq!(output, (0, dom.as_bytes().to_vec(), String::new()));
+
+    let output = page.run("layout", |doc, host| {
+        assert_eq!(doc.request, Request::Layout);
+        host.present(Answer::Layout(&[
+            LayoutBox { node: 7, x: -2., y: 0.5, width: 800., height: 600. },
+            LayoutBox { node: 1, x: 10., y: 3., width: 20., height: 0. },
+        ]))
+    });
+    assert_eq!(output, (0, b"7\t-2\t0.5\t800\t600\n1\t10\t3\t20\t0\n".to_vec(), String::new()));
+
+    let mut pixels = vec![255; 800 * 600 * 4];
+    pixels[..4].copy_from_slice(&[10, 20, 30, 255]);
+    let output = page.run("pixels", |doc, host| {
+        assert_eq!(doc.request, Request::Pixels);
+        host.present(Answer::Pixels(&pixels))
+    });
+    assert_eq!(output, (0, pixels, String::new()));
+}
+
+#[test]
+fn invalid_arguments_never_run_page_code() {
+    let valid = Fixture::new().args("dom");
+    let mut cases = Vec::new();
+    for i in 0..valid.len() {
+        let mut args = valid.clone();
+        args.remove(i);
+        cases.push(args);
+        let mut args = valid.clone();
+        args.push(valid[i].clone());
+        cases.push(args);
+    }
+    for extra in ["--script=x", "--expected=x", "other", "--document=second"] {
+        let mut args = valid.clone();
+        args.push(extra.into());
+        cases.push(args);
+    }
+    for (i, invalid) in [(0, "--root="), (1, "--document="), (1, "--document=/absolute"),
+                         (1, "--document=../escape"), (2, "--dump=text"), (2, "--dump=")] {
+        let mut args = valid.clone();
+        args[i] = invalid.into();
+        cases.push(args);
+    }
+    for args in cases {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(command(args, |_, _| panic!("invalid arguments reached provider"), &mut out, &mut err), 2);
+        assert!(out.is_empty());
+        assert!(!err.is_empty());
+    }
+}
+
+#[test]
+fn failures_discard_partial_answers() {
+    let page = Fixture::new();
+    for mode in ["dom", "layout", "pixels", "tests"] {
+        let output = page.run(mode, |_, _| Err(Error::Unsupported("page rendering")));
+        assert_eq!(output, (3, Vec::new(), "wsh: unsupported page rendering\n".into()));
+    }
+    let (code, out, _) = page.run("dom", |_, host| {
+        host.present(Answer::Dom("partial"))?;
+        Err(Error::Failed("evaluation failed"))
+    });
+    assert_eq!((code, out), (1, Vec::new()));
+    assert_eq!(page.run("dom", |_, _| Ok(())).0, 1);
+    assert_eq!(page.run("dom", |_, host| host.present(Answer::Completed)).0, 1);
+    assert_eq!(page.run("dom", |_, host| {
+        host.present(Answer::Dom("first"))?;
+        assert!(host.present(Answer::Dom("second")).is_err());
+        Ok(())
+    }).0, 1);
+    for len in [0, PIXEL_BYTES-1, PIXEL_BYTES+1] {
+        let (code, output, _) = page.run("pixels", |_, host| host.present(Answer::Pixels(&vec![0; len])));
+        assert_eq!((code, output), (1, Vec::new()));
+    }
+    assert_eq!(page.run("dom", |_, host| host.present(Answer::Dom(&"x".repeat(MAX_OUTPUT + 1)))).0, 1);
+    assert_eq!(page.run("layout", |_, host| host.present(Answer::Layout(&[
+        LayoutBox { node: 0, x: f64::NAN, y: 0., width: 1., height: 1. },
+    ]))).0, 1);
+    fs::remove_file(page.0.join("root/pages/input.html")).unwrap();
+    assert_eq!(page.run("dom", |_, _| panic!("missing document reached provider")).0, 1);
+}
+
+#[test]
+fn resources_resolve_relative_to_their_referrer() {
+    let page = Fixture::new();
+    fs::write(page.0.join("root/resources/style one.css"), b"style").unwrap();
+    fs::write(page.0.join("root/resources/font"), b"font").unwrap();
+    symlink("resources", page.0.join("root/static")).unwrap();
+    let output = page.run("dom", |doc, host| {
+        let css = host.load(doc.path, "../resources/style%20one.css?x=1#anchor")?;
+        assert_eq!(css.path, "/resources/style one.css");
+        assert!(matches!(css.source, Source::Bytes(bytes) if bytes == b"style"));
+        for reference in ["./font", "/resources/font", "/static/font"] {
+            let loaded = host.load(&css.path, reference)?;
+            assert!(matches!(loaded.source, Source::Bytes(bytes) if bytes == b"font"));
+        }
+        host.present(Answer::Dom("ok"))
+    });
+    assert_eq!(output, (0, b"ok".to_vec(), String::new()));
+}
+
+#[test]
+fn denied_resources_fail_even_when_provider_ignores_errors() {
+    let page = Fixture::new();
+    fs::write(page.0.join("outside"), b"secret").unwrap();
+    symlink("../../outside", page.0.join("root/pages/bad")).unwrap();
+    symlink("../..", page.0.join("root/pages/link")).unwrap();
+    fs::File::create(page.0.join("root/pages/large")).unwrap().set_len((16 << 20) + 1).unwrap();
+    for url in ["bad", "link/outside", "../../outside", "../%2e%2e/outside", "//host/x",
+                "http://elsewhere/", "data:text/plain,abc", "file:/x", "x%2fy", "x%5cy", "x\\y",
+                "x%00y", "x%zz", "absent", "large", "/resources"] {
+        let (code, bytes, err) = page.run("dom", |doc, host| {
+            assert!(host.load(doc.path, url).is_err(), "{url}");
+            assert!(host.present(Answer::Dom("ignored")).is_err());
+            Ok(())
+        });
+        assert_eq!((code, bytes), (1, Vec::new()), "{url}");
+        assert!(!err.is_empty());
+    }
+    let input = page.0.join("root/pages/input.html");
+    fs::remove_file(&input).unwrap();
+    symlink("../../outside", input).unwrap();
+    assert_eq!(page.run("dom", |_, _| panic!("escaped root")).0, 1);
+}
+
+fn reporter(doc: Document<'_>, host: &mut Shell) -> Result<(), Error> {
+    assert_eq!(doc.request, Request::Run);
+    let resource = host.load(doc.path, "../resources/testharnessreport.js?q")?;
+    let Source::HostScript(source) = resource.source else { panic!("missing injected script") };
+    assert!(source.contains("setup({output: false})"));
+    assert!(source.contains("add_completion_callback"));
+    Ok(())
+}
+
+#[test]
+fn reports_keep_all_statuses_and_utf16_units() {
+    let page = Fixture::new();
+    let result = page.run("tests", |doc, host| {
+        reporter(doc, host)?;
+        host.publish("begin", 3, &[])?;
+        host.publish("case", 0, &[65])?;
+        host.publish("case", 1, &[0xd800, 9, 10, 0xdcfe])?;
+        host.publish("case", 4, &[0xd83d, 0xde00])?;
+        host.publish("done", 2, &[])?;
+        host.present(Answer::Completed)
+    });
+    assert_eq!(result, (0, b"case\t0\t0041\ncase\t1\td8000009000adcfe\ncase\t4\td83dde00\ndone\t2\n".to_vec(), String::new()));
+}
+
+#[test]
+fn missing_duplicate_and_malformed_reports_fail() {
+    let page = Fixture::new();
+    for messages in [
+        vec![],
+        vec![("begin", 1)],
+        vec![("begin", 2), ("case", 0), ("done", 0)],
+        vec![("begin", 2), ("case", 0), ("case", 1), ("done", 0)],
+        vec![("begin", 1), ("case", 5), ("done", 0)],
+        vec![("begin", 0), ("done", 4)],
+        vec![("begin", 0), ("done", 0), ("done", 0)],
+    ] {
+        let (code, output, _) = page.run("tests", |doc, host| {
+            reporter(doc, host)?;
+            for (label, n) in messages {
+                host.publish(label, n, if label == "case" { &[42] } else { &[] })?;
+            }
+            host.present(Answer::Completed)
+        });
+        assert_eq!((code, output), (1, Vec::new()));
+    }
+    assert_eq!(page.run("tests", |_, host| host.publish("begin", 0, &[])).0, 1);
+}

@@ -1,0 +1,13 @@
+[package]
+name = "wsh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Headless local document shell"
+
+[lints]
+workspace = true
+
+[dependencies]
+web-page = { path = "../web-page" }

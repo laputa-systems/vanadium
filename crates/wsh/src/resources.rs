@@ -1,0 +1,130 @@
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use web_page::Error;
+
+const MAX_PATH: usize = 4096;
+const MAX_FILE: u64 = 16 << 20;
+
+pub struct Files {
+    root: File,
+    bytes_left: u64,
+    requests_left: usize,
+}
+
+impl Files {
+    pub fn open(root: &Path) -> Result<Self, Error> {
+        if !cfg!(target_os = "linux") { return Err(Error::Unsupported("local file descriptors")); }
+        let root = open_path(&root.canonicalize().map_err(|_| Error::Failed("cannot resolve root"))?)
+            .map_err(|_| Error::Failed("cannot open root"))?;
+        if !root.metadata().is_ok_and(|m| m.is_dir()) { return Err(Error::Failed("root is not a directory")); }
+        Ok(Self { root, bytes_left: 64 << 20, requests_left: 4096 })
+    }
+
+    pub fn request(&mut self) -> Result<(), Error> {
+        self.requests_left = self.requests_left.checked_sub(1).ok_or(Error::Failed("resource count limit"))?;
+        Ok(())
+    }
+
+    pub fn read(&mut self, path: &str) -> Result<Vec<u8>, Error> {
+        let file = self.regular_file(path).map_err(|_| Error::Unavailable(path.to_owned()))?;
+        let limit = MAX_FILE.min(self.bytes_left);
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes).map_err(|_| Error::Unavailable(path.to_owned()))?;
+        if bytes.len() as u64 > limit { return Err(Error::Failed("resource size limit")); }
+        self.bytes_left -= bytes.len() as u64;
+        Ok(bytes)
+    }
+
+    fn regular_file(&self, path: &str) -> io::Result<File> {
+        let root = descriptor(&self.root);
+        let resolved = fs::canonicalize(root.join(path.trim_start_matches('/')))?;
+        let relative = resolved.strip_prefix(root.canonicalize()?)
+            .map_err(|_| io::ErrorKind::PermissionDenied)?;
+        let mut current = self.root.try_clone()?;
+        for component in relative.iter() {
+            current = open_path(&descriptor(&current).join(component))?;
+            if current.metadata()?.is_symlink() { return Err(io::ErrorKind::PermissionDenied.into()); }
+        }
+        if !current.metadata()?.is_file() { return Err(io::ErrorKind::InvalidInput.into()); }
+        File::open(descriptor(&current))
+    }
+}
+
+// Linux O_PATH | O_NOFOLLOW pins each component before inspecting it, without
+// activating FIFOs or devices. Reopen only the pinned regular file for reading.
+fn open_path(path: &Path) -> io::Result<File> {
+    const O_PATH: i32 = 0o10000000;
+    const O_NOFOLLOW: i32 = 0o400000;
+    File::options().read(true).custom_flags(O_PATH | O_NOFOLLOW).open(path)
+}
+
+fn descriptor(file: &File) -> PathBuf { PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd())) }
+
+pub fn document(path: &str) -> Option<String> {
+    if path.is_empty() || path.starts_with('/') || path.contains(['?', '#']) { return None; }
+    resolve("/", path).ok()
+}
+
+pub fn resolve(base: &str, reference: &str) -> Result<String, Error> {
+    let denied = Error::Failed("invalid resource path");
+    if base.len() > MAX_PATH || reference.len() > MAX_PATH || !base.starts_with('/')
+        || base.starts_with("//") || base.contains('\\') || base.chars().any(char::is_control)
+        || base.split('/').any(|s| matches!(s, "." | "..")) {
+        return Err(denied);
+    }
+    let path = reference.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("//") || path.split('/').next().is_some_and(|s| s.contains(':')) {
+        return Err(denied);
+    }
+    if path.is_empty() { return Ok(base.to_owned()); }
+    let mut resolved = if path.starts_with('/') { String::new() }
+        else { base.rsplit_once('/').map_or(String::new(), |(parent, _)| parent.to_owned()) };
+    let mut segments = path.split('/').peekable();
+    while let Some(segment) = segments.next() {
+        let mut bytes = segment.bytes();
+        let mut decoded = Vec::new();
+        while let Some(b) = bytes.next() {
+            let byte = if b == b'%' {
+                let mut digit = || bytes.next().and_then(|d| (d as char).to_digit(16)).ok_or_else(|| denied.clone());
+                (digit()? * 16 + digit()?) as u8
+            } else { b };
+            if byte == b'/' || byte == b'\\' || byte.is_ascii_control() { return Err(denied); }
+            decoded.push(byte);
+        }
+        match std::str::from_utf8(&decoded).map_err(|_| denied.clone())? {
+            "" | "." | ".." if segments.peek().is_none() => return Err(denied),
+            "" | "." => {}
+            ".." => {
+                let slash = resolved.rfind('/').ok_or_else(|| denied.clone())?;
+                resolved.truncate(slash);
+            }
+            component => {
+                resolved.push('/');
+                resolved.push_str(component);
+            }
+        }
+    }
+    if resolved.is_empty() || resolved.len() > MAX_PATH { return Err(denied); }
+    Ok(resolved)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cumulative_limits_apply_across_requests() {
+        let mut files = Files::open(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        files.bytes_left = fs::metadata(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap().len();
+        files.requests_left = 2;
+        files.request().unwrap();
+        assert!(!files.read("/Cargo.toml").unwrap().is_empty());
+        files.request().unwrap();
+        assert_eq!(files.read("/Cargo.toml"), Err(Error::Failed("resource size limit")));
+        assert_eq!(files.request(), Err(Error::Failed("resource count limit")));
+    }
+}
