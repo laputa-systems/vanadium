@@ -275,6 +275,10 @@ idle. Core events, ready tasks, microtasks and a pending abort need
 another turn promptly. Otherwise the nearest timer or requested frame
 determines the delay. A rendering opportunity consumes the current
 frame request before running callbacks so a nested request survives.
+On the static page, ask the task queue which tasks can run before
+pumping the loop or requesting another turn. A paused queue alone must
+not request a wake. The shared facade lacks this private queue method
+and has no wake query.
 
 The browser can defer the turn. It owns the clock and discards the
 deadline with the document. The wake packet is only a reply to the
@@ -310,14 +314,26 @@ See the browser's [isolated test runner](https://github.com/laputa-systems/manga
 for the environment, negative invocation and link order.
 
 [The lifetime test](lifetime.cpp) checks the two table addresses before
-the VM starts. It also exercises Stop before opening a document, normal
-teardown and refusal to reuse the worker. It requests young collections
-and full collections with stack scanning throughout a pending XHR.
+the VM starts. It also exercises Stop before opening a document, Stop
+with a transfer in progress and refusal to reuse the worker. It requests
+young and full collections while an XHR is pending. The script keeps
+no reference to that request after sending it. A separate pair checks
+abort before and after the browser takes the transfer, followed by
+another request with a new serial. Stale replies must fail.
 The heap's own counters must show both. The same page must retain a
 DOM node and its title, trace old-to-young stores, enumerate a weak-map
 value reached through a second map and deliver the response and its
 microtask. The test forces collection on allocation within one script
 to check same-job WeakRef retention.
+
+The test queues a task while execution is paused, verifies that the
+wake hint no longer asks for an immediate turn, then resumes execution.
+A chain of 97 microtasks posts work back to the core event queue. On
+Threadripper this took four calls across the 32-round pump limit in
+each of twelve runs. The test allows up to eight calls and requires a
+prompt wake while work remains. Each run recorded 35 collections,
+including five young collections. The earlier queue check requested
+a one-millisecond wake despite the pause.
 
 With the original LibJS a finalization target used as its own unregister
 token survived after the plain target cleared. A dead token alone could

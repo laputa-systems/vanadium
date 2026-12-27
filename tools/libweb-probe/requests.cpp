@@ -167,12 +167,21 @@ private:
         make<Engine::FetchEngineRecords::Agent>() };
 };
 
+bool ready(Web::HTML::EventLoop& loop)
+{
+#ifdef LB_MANUAL_TICK
+    return !loop.execution_paused() && (loop.task_queue().has_runnable_tasks() || !loop.microtask_queue_empty());
+#else
+    return !loop.task_queue().is_empty() || !loop.microtask_queue_empty();
+#endif
+}
+
 void pump()
 {
     auto& loop = Web::HTML::main_thread_event_loop();
     for (unsigned i = 0; i < 32; ++i) {
         auto dispatched = Core::ThreadEventQueue::current().process();
-        if (!loop.task_queue().is_empty() || !loop.microtask_queue_empty())
+        if (ready(loop))
             loop.process();
         else if (!dispatched)
             break;
@@ -281,7 +290,7 @@ int lb_next_wake(lb_page* page, uint32_t* milliseconds)
         return 1;
     auto& loop = Web::HTML::main_thread_event_loop();
     if ((pending.has_value() && pending->aborted) || Core::ThreadEventQueue::current().has_pending_events()
-        || !loop.task_queue().is_empty() || !loop.microtask_queue_empty()) {
+        || ready(loop)) {
         *milliseconds = 1;
         return 0;
     }

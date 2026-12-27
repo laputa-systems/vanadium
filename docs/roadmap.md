@@ -8,7 +8,33 @@ The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6
 
 **C1 in progress.** The [static interpreter](https://github.com/laputa-systems/manganese/tree/15ae419a/oracle/harness/engine-js#static-interpreter) reproduced the 92983 passes and the same 21 failures with the JavaScript JIT compiled out. This is the shell result. The [static page facade](../tools/libweb-probe/README.md#static-page-experiment) at `0120c36` linked into Manganese with one heap and embedded fonts. Manganese [reproduced the static link](https://github.com/laputa-systems/manganese/tree/882a87c9dac8f8d8110e4d833b2d90465fc72214/oracle/harness/engine-page#static-browser) with a 168,287,104 byte musl PIE. It passed six facade checks, seven browser journeys, the ten-tab crawler, both pressure tests and teardown during a pending request. The browser and network roles start without page GC tables. The web sample held at 113/134 scripted assertions and 7/12 CSS relations. These are browser experiments. The [link inventory and replacement order](https://github.com/laputa-systems/manganese/blob/882a87c9dac8f8d8110e4d833b2d90465fc72214/docs/roadmap.md#bringing-the-engine-into-the-browser) cover 737 Ladybird C++ objects, four more in this facade and additional native archives outside the shipping contract. At `e6390ea` the static facade delivers due timers and frames on active page turns. With [synchronous rendering](https://github.com/laputa-systems/manganese/tree/main/oracle/harness/engine-page#static-browser) both profiles passed 127/134 assertions, including both observer documents, with unchanged CSS results. The nine browser journeys include ordered callbacks and an interpreted Wasm function.
 
-At `381614a` the [page lifetime test](../tools/libweb-probe/lifetime.cpp) holds a request across forced young and full collections, then checks the response, DOM, weak maps, registration tokens and shutdown. The [collector review and tests](https://github.com/laputa-systems/manganese/tree/main/oracle/harness/engine-page#collector-and-page-lifetime) exposed retention of weak unregister tokens in LibJS. The patched browser inputs passed the lifetime test, 168 mixed LibGC checks and two smaller reservation cases. The review covers the collector and selected changes. Independent review of host calls and interfaces remains open before H5. At `add3e92` a page can [request a later turn](../tools/libweb-probe/README.md#static-page-experiment) after an empty request check. The embedded trial completed a timer, two animation callbacks and two successive GETs while the inspector sent no commands. A separate timed abort discarded a late cookie. The browser can coalesce the hint and drops it on navigation. This needs the matching experimental Manganese host. The control still sends idle. Next, prove which services the host can remove.
+At `381614a` the [page lifetime test](../tools/libweb-probe/lifetime.cpp) holds a request across forced young and full collections, then checks the response, DOM, weak maps, registration tokens and shutdown. The [collector review and tests](https://github.com/laputa-systems/manganese/tree/main/oracle/harness/engine-page#collector-and-page-lifetime) exposed retention of weak unregister tokens in LibJS. The patched browser inputs passed the lifetime test, 168 mixed LibGC checks and two smaller reservation cases. The first independent review covered the collector and selected changes. At `add3e92` a page can [request a later turn](../tools/libweb-probe/README.md#static-page-experiment) after an empty request check. The embedded trial completed a timer, two animation callbacks and two successive GETs while the inspector sent no commands. A separate timed abort discarded a late cookie. The browser can coalesce the hint and drops it on navigation. This needs the matching experimental Manganese host. The control still sends idle.
+
+At [Manganese `7bf882a6`](https://github.com/laputa-systems/manganese/tree/7bf882a609d46f2f8d817030a005e3d06a455c8e/oracle/harness/engine-page#static-browser)
+the trial excludes camera and WebRTC clients. Vanadium `1e8a707`
+linked into a 167,203,240 byte browser. Eleven journeys, the ten-tab
+crawler and pressure checks passed. Its shell kept all 92983 passes
+and the same 21 diagnostics. Both web samples returned 127/134 scripted
+passes and 7/12 CSS relations. The host still needs 728 Ladybird C++
+objects. Continue removing unsupported services and review the interface
+before H5.
+
+The independent follow-up confirmed that the moving-token and
+token-only death tests cover the two earlier gaps. The reviewer found
+no additional rooting problem in the selected callback paths. A paused
+task could still request immediate turns. That check failed against
+`1e8a707` and passed at `1562265`. Twelve runs delivered 97 microtasks
+across four turns, each with 35 collections including five young
+collections. The [lifetime test](../tools/libweb-probe/lifetime.cpp)
+drops the script reference to an active XHR, covers both abort orders
+and closes with a request pending. It passed with the mixed GC suite.
+In the browser, a new GET after a timed abort completed on the same
+page. The independent source review of collector lifetime for one
+page per process closed at Vanadium `1562265` and Manganese `7bf882a6`.
+It found no remaining lifetime defect in the reviewed paths, including
+the scheduler and host callbacks. Recheck collector-facing changes.
+Review the full browser interface and qualify the final linked runtime
+separately. This review covers neither VM reuse nor the control heap.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 

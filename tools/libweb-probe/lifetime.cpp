@@ -1,4 +1,10 @@
-#include "probe.h"
+#include "requests.h"
+#include <LibCore/EventLoop.h>
+#include <LibGC/Function.h>
+#include <LibWeb/DOM/Document.h>
+#include <LibWeb/HTML/EventLoop/EventLoop.h>
+#include <LibWeb/HTML/EventLoop/TaskQueue.h>
+#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <AK/JsonObject.h>
 #include <LibGC/BlockDescriptor.h>
 #include <LibGC/Heap.h>
@@ -14,6 +20,46 @@
         return 1; \
     } \
 } while (0)
+
+static unsigned microtasks;
+
+static void queue_more_work()
+{
+    Web::HTML::queue_a_microtask(nullptr, GC::create_function(GC::Heap::the(), [] {
+        if (++microtasks < 97)
+            Core::deferred_invoke(queue_more_work);
+    }));
+}
+
+static int check_turns(lb_page* page)
+{
+    auto& loop = Web::HTML::main_thread_event_loop();
+    auto& settings = open_document(page)->relevant_settings_object();
+    uint8_t path[8];
+    size_t n;
+    uint64_t id;
+    uint32_t delay;
+    static bool resumed;
+    {
+        Web::HTML::TemporaryExecutionContext context { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+        auto pause = loop.pause(Web::HTML::EventLoop::UpdateTheRendering::No);
+        Web::HTML::queue_global_task(Web::HTML::Task::Source::DOMManipulation, settings, GC::create_function(GC::Heap::the(), [] { resumed = true; }));
+        CHECK(lb_take_request(page, &id, path, sizeof(path), &n) == 0 && !id && !n);
+        CHECK(!resumed && !loop.task_queue().is_empty() && !loop.task_queue().has_runnable_tasks());
+        CHECK(lb_next_wake(page, &delay) == 0 && delay != 1);
+    }
+    CHECK(lb_next_wake(page, &delay) == 0 && delay == 1);
+    Core::deferred_invoke(queue_more_work);
+    unsigned turns = 0;
+    do {
+        CHECK(++turns <= 8);
+        CHECK(lb_take_request(page, &id, path, sizeof(path), &n) == 0 && !id && !n);
+        CHECK(lb_next_wake(page, &delay) == 0);
+    } while (microtasks < 97 && delay == 1);
+    CHECK(resumed && turns > 1 && microtasks == 97);
+    printf("deferred turns %u, microtasks %u\n", turns, microtasks);
+    return 0;
+}
 
 static bool inspect(void* state, uint16_t const* name, size_t length, lb_field const* field)
 {
@@ -53,11 +99,13 @@ int main(int argc, char** argv)
     CHECK(page);
     uint8_t result[512];
     size_t n;
+    CHECK(check_turns(page) == 0);
     EVAL("const key={}, outer=new WeakMap(), inner=new WeakMap();"
         "const item=document.getElementById('a'); const root={};"
-        "const request=new XMLHttpRequest();"
-        "request.onload=()=>{item.textContent=request.responseText; queueMicrotask(()=>item.dataset.done='yes')};"
-        "request.open('GET','/next'); request.send(); item.textContent", "pending");
+        "const received=e=>{item.textContent=e.target.responseText; queueMicrotask(()=>item.dataset.done='yes')};"
+        "function send(){const request=new XMLHttpRequest(); request.onload=received;"
+        "request.open('GET','/next'); request.send(); return request}"
+        "send(); item.textContent", "pending");
     uint64_t id;
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
     heap.collect_garbage_and_return_memory_to_system();
@@ -111,6 +159,24 @@ int main(int argc, char** argv)
     CHECK(lb_response(page, id, 200, INPUT("done")) == 0);
     heap.collect_garbage_and_return_memory_to_system();
     EVAL("item.textContent+'|'+item.dataset.done", "done|yes");
+    EVAL("let aborted=0; const stopped=()=>++aborted;"
+        "function cancelable(){const xhr=send(); xhr.onabort=stopped; return xhr}"
+        "cancelable().abort(); String(aborted)", "1");
+    heap.collect_garbage_and_return_memory_to_system();
+    uint64_t next;
+    CHECK(lb_take_request(page, &next, result, sizeof(result), &n) == 0 && !next && !n);
+    EVAL("let cancel=cancelable(); String(cancel.readyState)", "1");
+    CHECK(lb_take_request(page, &next, result, sizeof(result), &n) == 0 && next > id);
+    heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
+    EVAL("cancel.abort(); cancel=null; String(aborted)", "2");
+    heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_check_request(page, next, &active) == 0 && !active);
+    CHECK(lb_network_error(page, next) == 0);
+    CHECK(lb_response(page, next, 200, INPUT("stale")) == 1);
+    EVAL("send(); item.textContent+'|'+aborted", "done|2");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id > next);
+    heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_check_request(page, id, &active) == 0 && active);
     AK::JsonObject stats;
     heap.add_stats(stats);
     auto collections = stats.get_u64("gc.collections"sv);
@@ -121,6 +187,9 @@ int main(int argc, char** argv)
     EVAL("for (const live of tokens) registry.register(key,'second',live);"
         "String(tokens.reverse().every(t=>registry.unregister(t)&&!registry.unregister(t)))", "true");
     lb_close(page);
+    heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_check_request(page, id, &active) == 1);
+    CHECK(lb_response(page, id, 200, INPUT("late")) == 1);
     CHECK(lb_title(page, result, sizeof(result), &n) == 1);
     CHECK(lb_initialize() == 1);
     return 0;
