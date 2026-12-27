@@ -247,8 +247,9 @@ This archive contains the facade, inspection, request and CPU raster
 objects. Manganese supplies the modified donor libraries and runs the C
 tests against the same linker inputs as the browser. Keep this archive
 out of both production builds. On Ctrl-C the foreground group stops.
-The script discards the private build directory, keeps any previous
-archive and exits by SIGINT (130). Let cleanup finish and rerun.
+The script discards the private build directory, reports the interruption
+on stderr and exits by SIGINT (130). The most recent complete archive
+survives. Let cleanup finish and rerun.
 
 The font provider must recognize `resource://manganese/fonts` and use
 the two typefaces in the executable. Only the page role starts with
