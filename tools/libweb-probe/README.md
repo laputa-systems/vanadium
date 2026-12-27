@@ -304,8 +304,17 @@ standalone tests entropy failure exits with 1. The render stack guard
 exits with 73, the same status as the browser's page role. Both exit
 without running destructors on a borrowed VM stack.
 
-The static navigation test must reject missing tables. With the page
-environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
+The static navigation test must reject missing tables. Run
+`navigation --frame` and `navigation --missing-image` in separate
+processes with the page environment. The test client ends a child
+navigation it cannot serve and reports the document as unsupported.
+LibWeb needs an initialized resource loader even to reject a CSS
+image. The host installs no request client. A failed image still
+allows DOM reads. Neither test may publish a viewport or full-page
+frame. This conservative refusal lasts until page teardown, even
+if the image or frame is removed.
+
+With the page environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
 and both pixel cases passed in an empty root with only the test ELF,
 proc and devices. The text case had 163 white glyph pixels, as in the
 shared-library run. The JS compiler was absent from the link map. The

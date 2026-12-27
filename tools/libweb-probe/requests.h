@@ -14,4 +14,5 @@ Web::DOM::Document* open_document(lb_page*);
 void clear_requests();
 #ifdef LB_MANUAL_TICK
 bool& frame_requested(Web::DOM::Document&);
+bool missing_image();
 #endif

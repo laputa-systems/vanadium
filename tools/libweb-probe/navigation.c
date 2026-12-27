@@ -70,8 +70,34 @@ static bool fetch(uint32_t kind, const uint8_t* path, size_t size, void* context
     return false;
 }
 
+static int incomplete_document(bool frame)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
+    struct lb_page* page = frame
+        ? lb_open(INPUT("<!doctype html><title>open</title><iframe srcdoc='example'></iframe>"))
+        : lb_open(INPUT("<!doctype html><title>open</title><style>body{background:url(/unavailable.png)}</style><p>live</p>"));
+    CHECK(page);
+    static uint8_t result[LB_WIDTH * LB_HEIGHT * 4];
+    size_t size = 1;
+    CHECK(lb_serialize(page, result, sizeof(result), &size) == (frame ? 2 : 0));
+    CHECK(frame ? !size : size > 0);
+    CHECK(lb_render(page, result, sizeof(result), &size) == 2 && !size);
+    size = 1;
+    CHECK(lb_capture(page, LB_WIDTH, LB_HEIGHT, result, sizeof(result), &size) == 2 && !size);
+    CHECK(lb_eval(page, INPUT("document.title"), result, sizeof(result), &size) == 0);
+    CHECK(size == 4 && !memcmp(result, "open", size));
+    lb_close(page);
+    puts(frame ? "PASS unsupported frame" : "PASS unavailable image");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--frame"))
+        return incomplete_document(true);
+    if (argc == 2 && !strcmp(argv[1], "--missing-image"))
+        return incomplete_document(false);
     if (argc == 2 && !strcmp(argv[1], "--without-page-tables")) {
         CHECK(!getenv("MANGANESE_PAGE_TABLES"));
         CHECK(lb_initialize() == 1);

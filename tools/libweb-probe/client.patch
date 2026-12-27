@@ -4,7 +4,7 @@ See LICENSE.ladybird.
 
 --- a/Tests/LibWeb/TestPageClient.h
 +++ b/Tests/LibWeb/TestPageClient.h
-@@ -36,10 +36,10 @@
+@@ -36,10 +36,11 @@
      virtual Web::CSS::PreferredContrast preferred_contrast() const override { return Web::CSS::PreferredContrast::Auto; }
      virtual Web::CSS::PreferredMotion preferred_motion() const override { return Web::CSS::PreferredMotion::NoPreference; }
      virtual size_t screen_count() const override { return 1; }
@@ -14,15 +14,17 @@ See LICENSE.ladybird.
      virtual Web::HTML::CrossProcessId allocate_cross_process_id() override { return { 1, m_next_cross_process_id++ }; }
 -    virtual void request_frame() override { }
 +    virtual void request_frame() override { frame_requested = true; }
++    virtual void request_navigation_start(Web::HTML::LocalNavigable&, URL::URL const&, Utf16String, Optional<Web::HTML::NavigationStartRequest>) override;
      virtual void request_file(Web::FileRequest) override { }
      virtual bool is_headless() const override { return true; }
      virtual void visit_edges(Visitor& visitor) override
-@@ -56,6 +56,8 @@
+@@ -56,6 +57,9 @@
 
      bool has_favicon_bitmap { false };
      Optional<URL::URL> favicon_url;
 +    Queue<Web::QueuedInputEvent> m_input;
 +    bool frame_requested { false };
++    bool navigation_rejected { false };
      Gfx::Palette m_palette;
      GC::Ptr<Web::Page> m_page;
      u64 m_next_cross_process_id { 1 };

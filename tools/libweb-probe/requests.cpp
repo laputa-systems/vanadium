@@ -48,6 +48,9 @@ struct Pending {
 Optional<Pending> pending;
 Optional<URL::Origin> allowed_origin;
 lb_fetch fetch_resource;
+#ifdef LB_MANUAL_TICK
+bool image_unavailable;
+#endif
 
 extern "C" {
 static bool copy_resource(void* context, uint8_t const* bytes, size_t size)
@@ -79,6 +82,10 @@ public:
         OnHeadersReceived headers, OnDataReceived data, OnCachedBodyAvailable,
         OnComplete complete, Requests::RequestClient::TransferLease) override
     {
+#ifdef LB_MANUAL_TICK
+        if (request.destination() == Web::Fetch::Infrastructure::Request::Destination::Image)
+            image_unavailable = true;
+#endif
         if (pending.has_value() || last_serial == UINT64_MAX || request.is_navigation_request() || request.method() != "GET"sv
             || !request.body().is_empty() || !request.url().has_value()
             || !allowed_origin.has_value() || request.url()->includes_credentials()
@@ -283,6 +290,11 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
 }
 
 #ifdef LB_MANUAL_TICK
+bool missing_image()
+{
+    return image_unavailable;
+}
+
 int lb_next_wake(lb_page* page, uint32_t* milliseconds)
 {
     auto* document = open_document(page);
