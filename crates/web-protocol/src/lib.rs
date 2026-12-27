@@ -134,7 +134,7 @@ pub use identity::{Identity, IdentityError};
 #[doc(inline)]
 pub use input::{KeyboardInput, MAX_INSERT_TEXT, MouseAction, MouseInput, WheelInput};
 #[doc(inline)]
-pub use request::RequestState;
+pub use request::{RequestState, ResponseFormat};
 #[doc(inline)]
 pub use result::{
     InspectorValue, MAX_BIGINT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, ValueFailure,
@@ -467,8 +467,8 @@ pub enum ToPage {
     /// Install the script-visible URL before commit from one sealed UTF-8 attachment.
     SetAddress { id: NonZeroU64, bytes: u32 },
     /// Complete a page-local request with HTTP status 200 through 599.
-    /// Supply one sealed UTF-8 attachment even when the response body is empty.
-    Response { id: NonZeroU64, serial: NonZeroU64, status: u16, bytes: u32 },
+    /// Supply one sealed attachment of the stated format even for an empty body.
+    Response { id: NonZeroU64, serial: NonZeroU64, status: u16, format: ResponseFormat, bytes: u32 },
     /// Complete a page-local request without an HTTP response or attachment.
     NetworkError { id: NonZeroU64, serial: NonZeroU64 },
 }

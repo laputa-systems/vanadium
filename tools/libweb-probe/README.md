@@ -439,6 +439,25 @@ object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
 
+### Binary Wasm responses
+
+The asynchronous GET completion takes a response format. Match the
+browser's final MIME type before sending any bytes. Only an exact
+`application/wasm` result, compared without regard to ASCII case,
+selects `ResponseFormat::Wasm` (wire tag 46, `LB_RESPONSE_WASM`).
+Other responses keep tag 17, `LB_RESPONSE_TEXT` and strict UTF-8.
+The adapter supplies the matching Fetch content type. Neither path
+changes who can issue a GET, the 16 MiB cap, attachment sealing,
+status checks or the one completion per serial rule. Raw bytes have
+no execution authority. The WebAssembly decoder and validator still
+run inside the interpreter process.
+
+The static `requests` test checks that an unrecognized format and
+invalid text leave the serial available. It verifies the binary
+round-trip and response MIME on a successful completion. The [wire tests](../../crates/web-protocol/src/tests.rs)
+also reject wrong tags and lengths. This changes the C signature of
+`lb_response`. Build all callers and the facade from matching sources.
+
 ### Canvas replay
 
 The static host has no compositor process. Keep LibWeb's recorder and

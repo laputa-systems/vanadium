@@ -111,15 +111,15 @@ static int overlap(bool named)
     EVAL("replies.pop()", "13:error");
     CHECK(lb_check_request(page, ids[0], &active) == 0 && !active);
     CHECK(lb_check_request(page, ids[1], &active) == 0 && active);
-    CHECK(lb_response(page, ids[2], 200, INPUT("tea")) == 0);
-    CHECK(lb_response(page, ids[2], 200, INPUT("duplicate")) == 1);
+    CHECK(lb_response(page, ids[2], 200, LB_RESPONSE_TEXT, INPUT("tea")) == 0);
+    CHECK(lb_response(page, ids[2], 200, LB_RESPONSE_TEXT, INPUT("duplicate")) == 1);
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial > ids[3]);
     CHECK(n == strlen("/api/reload?item=tea") && !memcmp(result, "/api/reload?item=tea", n));
-    CHECK(lb_response(page, ids[0], 200, INPUT("stale")) == 0);
+    CHECK(lb_response(page, ids[0], 200, LB_RESPONSE_TEXT, INPUT("stale")) == 0);
     CHECK(lb_network_error(page, ids[0]) == 1);
     CHECK(lb_network_error(page, ids[3]) == 0);
-    CHECK(lb_response(page, serial, 200, INPUT("fresh")) == 0);
-    CHECK(lb_response(page, ids[1], 200, INPUT("last")) == 0);
+    CHECK(lb_response(page, serial, 200, LB_RESPONSE_TEXT, INPUT("fresh")) == 0);
+    CHECK(lb_response(page, ids[1], 200, LB_RESPONSE_TEXT, INPUT("last")) == 0);
     EVAL("replies.join()", "4:error,0:abort,2:tea,3:error,5:fresh,1:last");
 
     EVAL("replies=[]; start(6, '/api//path'); start(7, '/orders', 'POST');"
@@ -204,21 +204,33 @@ int main(int argc, char** argv)
     CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && !other && !n);
     CHECK(lb_check_request(page, id, &active) == 0 && active);
     CHECK(lb_network_error(page, id + 1) == 1);
-    CHECK(lb_response(page, 0, 200, INPUT("wrong")) == 1);
-    CHECK(lb_response(page, id, 199, INPUT("wrong")) == 1);
-    CHECK(lb_response(page, id, 204, INPUT("wrong")) == 1);
-    CHECK(lb_response(page, id, 600, INPUT("wrong")) == 1);
-    CHECK(lb_response(page, id, 200, NULL, 1) == 1);
-    CHECK(lb_response(page, id, 200, result, (16u << 20) + 1) == 1);
-    CHECK(lb_response(page, id, 200, INPUT("\xed\xa0\x80")) == 1);
+    CHECK(lb_response(page, 0, 200, LB_RESPONSE_TEXT, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 199, LB_RESPONSE_TEXT, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 204, LB_RESPONSE_TEXT, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 600, LB_RESPONSE_TEXT, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 200, 2, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 304, LB_RESPONSE_WASM, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_WASM, NULL, 1) == 1);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_WASM, result, (16u << 20) + 1) == 1);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, NULL, 1) == 1);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, result, (16u << 20) + 1) == 1);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, INPUT("\xed\xa0\x80")) == 1);
     EVAL("target.textContent+':'+xhr.readyState", "start:1");
-    CHECK(lb_response(page, id, 200, INPUT("live π")) == 0);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, INPUT("live π")) == 0);
     CHECK(lb_network_error(page, id) == 1);
-    CHECK(lb_response(page, id, 200, INPUT("duplicate")) == 1);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, INPUT("duplicate")) == 1);
     EVAL("target.textContent+':'+xhr.readyState+':'+target.dataset.loaded", "200:live π:4:200");
     CHECK(lb_serialize(page, result, sizeof(result), &n) == 0 && n < sizeof(result));
     result[n] = 0;
     CHECK(strstr((char*)result, ">200:live π</div>"));
+    EVAL("let bytes='waiting'; let mod=new XMLHttpRequest(); mod.open('GET','/next');"
+        "mod.responseType='arraybuffer'; mod.onload=()=>bytes=mod.getResponseHeader('Content-Type')"
+        "+':'+new Uint8Array(mod.response).join(','); mod.send(); bytes", "waiting");
+    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && other > id);
+    CHECK(lb_response(page, other, 200, LB_RESPONSE_TEXT, INPUT("\0\xff")) == 1);
+    CHECK(lb_response(page, other, 200, LB_RESPONSE_WASM, INPUT("\0\xff")) == 0);
+    CHECK(lb_response(page, other, 200, LB_RESPONSE_WASM, INPUT("\0\xff")) == 1);
+    EVAL("bytes", "application/wasm:0,255");
     EVAL("send('/next')", "200:live π");
     CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && other > id);
     CHECK(lb_network_error(page, other) == 0);
@@ -232,7 +244,7 @@ int main(int argc, char** argv)
     CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && !other && !n);
 #endif
     CHECK(lb_check_request(page, id, &active) == 0 && !active);
-    CHECK(lb_response(page, id, 200, INPUT("late")) == 0);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, INPUT("late")) == 0);
     CHECK(lb_check_request(page, id, &active) == 1);
     EVAL("send('/denied')", "aborted");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
@@ -248,7 +260,7 @@ int main(int argc, char** argv)
     EVAL("target.textContent", "error:0");
     EVAL("send('/next')", "error:0");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);
-    CHECK(lb_response(page, id, 404, NULL, 0) == 0);
+    CHECK(lb_response(page, id, 404, LB_RESPONSE_TEXT, NULL, 0) == 0);
     EVAL("target.textContent", "404:");
     EVAL("send('/stock?item=coffee')", "404:");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);

@@ -245,7 +245,7 @@ int main(int argc, char** argv)
     TextIdentity still_pending { "pending" };
     CHECK(lb_snapshot(page, &still_pending, locate_text) == 0 && still_pending.found);
     CHECK(still_pending.text == pending.text && still_pending.parent == pending.parent);
-    CHECK(lb_response(page, id, 200, INPUT("done")) == 0);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, INPUT("done")) == 0);
     heap.collect_garbage_and_return_memory_to_system();
     EVAL("item.textContent+'|'+item.dataset.done", "done|yes");
     TextIdentity replacement { "done" };
@@ -267,9 +267,9 @@ int main(int argc, char** argv)
     Core::deferred_invoke([] { dispatched = true; });
     CHECK(lb_check_request(page, next, &active) == 0 && !active);
     CHECK(!dispatched && pending_request_count() == 1);
-    CHECK(lb_response(page, next, 200, INPUT("aborted")) == 0);
+    CHECK(lb_response(page, next, 200, LB_RESPONSE_TEXT, INPUT("aborted")) == 0);
     CHECK(!dispatched && pending_request_count() == 0);
-    CHECK(lb_response(page, next, 200, INPUT("stale")) == 1);
+    CHECK(lb_response(page, next, 200, LB_RESPONSE_TEXT, INPUT("stale")) == 1);
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id && dispatched);
     EVAL("send(); send(); send(); send(); item.textContent+'|'+aborted", "done|2");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id > next);
@@ -278,10 +278,10 @@ int main(int argc, char** argv)
     CHECK(lb_take_request(page, &third, result, sizeof(result), &n) == 0 && third > second);
     heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
     heap.collect_garbage_and_return_memory_to_system();
-    CHECK(lb_response(page, third, 200, INPUT("third")) == 0);
+    CHECK(lb_response(page, third, 200, LB_RESPONSE_TEXT, INPUT("third")) == 0);
     EVAL("item.textContent", "third");
     heap.collect_garbage_and_return_memory_to_system();
-    CHECK(lb_response(page, second, 200, INPUT("second")) == 0);
+    CHECK(lb_response(page, second, 200, LB_RESPONSE_TEXT, INPUT("second")) == 0);
     EVAL("item.textContent", "second");
     CHECK(lb_check_request(page, id, &active) == 0 && active);
     AK::JsonObject stats;
@@ -298,7 +298,7 @@ int main(int argc, char** argv)
     CHECK(pending_request_count() == 0);
     heap.collect_garbage_and_return_memory_to_system();
     CHECK(lb_check_request(page, id, &active) == 1);
-    CHECK(lb_response(page, id, 200, INPUT("late")) == 1);
+    CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, INPUT("late")) == 1);
     CHECK(lb_title(page, result, sizeof(result), &n) == 1);
     CHECK(lb_initialize() == 1);
     return 0;

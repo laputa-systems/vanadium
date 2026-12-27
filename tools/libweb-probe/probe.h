@@ -207,12 +207,14 @@ int lb_heap(struct lb_page*, size_t* used, size_t* allocated);
 // 0 success, 1 invalid input or stale serial. Take returns serial and length
 // zero if idle, or 3 with required length if the path buffer is too short.
 // Check writes 0 after abort, 1 otherwise. Consume each taken serial once
-// with response (HTTP 200..599, <=16 MiB UTF-8) or network error, even if
-// aborted. 204, 205 and 304 require an empty body. A malformed response
-// leaves the request available for retry.
+// with a response (HTTP 200..599, <=16 MiB) or network error, even if
+// aborted. Supply UTF-8 for LB_RESPONSE_TEXT and raw application/wasm
+// bytes for LB_RESPONSE_WASM. 204, 205 and 304 require an empty body.
+// A malformed response leaves the request available for retry.
+enum lb_response_format { LB_RESPONSE_TEXT, LB_RESPONSE_WASM };
 int lb_take_request(struct lb_page*, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written);
 int lb_check_request(struct lb_page*, uint64_t serial, int* active);
-int lb_response(struct lb_page*, uint64_t serial, unsigned status, const uint8_t* body, size_t length);
+int lb_response(struct lb_page*, uint64_t serial, unsigned status, unsigned format, const uint8_t* body, size_t length);
 int lb_network_error(struct lb_page*, uint64_t serial);
 
 #ifdef LB_MANUAL_TICK

@@ -74,7 +74,10 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x25\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0"[..], None),
         (ToPage::InspectorBounds { id, width: 800, height: 600, node: 258 },
             &b"VP\x01\x01\x26\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0"[..], None),
-        (ToPage::Response { id, serial, status: 404, bytes: 258 },
+        (ToPage::Response { id, serial, status: 404, format: ResponseFormat::Wasm, bytes: 258 },
+            &b"VP\x01\x01\x2e\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18\x94\x01\x02\x01\0\0"[..],
+            Some(258)),
+        (ToPage::Response { id, serial, status: 404, format: ResponseFormat::Text, bytes: 258 },
             &b"VP\x01\x01\x11\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18\x94\x01\x02\x01\0\0"[..],
             Some(258)),
         (ToPage::NetworkError { id, serial },
@@ -224,7 +227,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=45).contains(&tag) {
+        if !(1..=46).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
@@ -450,7 +453,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Boxes { id, width: 1, height: 1 },
         mouse_request(1, 1),
         ToPage::TakeRequest { id },
-        ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
+        ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Text, bytes: 0 },
         ToPage::NetworkError { id, serial: ID },
         ToPage::Counters { id },
         ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
@@ -473,6 +476,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::EvaluateWorldByValue { id, slot, bytes: 0 },
         ToPage::ObserveChanges { id }, ToPage::DrainChanges { id }, ToPage::DisableChanges { id },
         ToPage::Keyboard { id, input: KeyboardInput::Up('a') },
+        ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Wasm, bytes: 0 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
@@ -533,7 +537,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     ] {
         for (i, request) in requests.iter().enumerate() {
             let outer = matches!((request, &reply), (ToPage::OuterHtml { .. }, FromPage::Serialized { .. }));
-            let failed_get = matches!((request, &reply), (ToPage::NetworkError { .. }, FromPage::Completed { .. }));
+            let completed_get = matches!((request, &reply), (ToPage::Response { .. } | ToPage::NetworkError { .. },
+                FromPage::Completed { .. }));
             let scroll = matches!((request, &reply),
                 (ToPage::Scroll { .. } | ToPage::Reveal { .. }, FromPage::Viewport { .. }));
             let primitive = matches!((request, &reply),
@@ -542,7 +547,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
             let copied = matches!((request, &reply),
                 (ToPage::EvaluateWorldByValue { .. }, FromPage::ByValue { .. } | FromPage::ValueError { .. }));
             let baseline = matches!((request, &reply), (ToPage::ObserveChanges { .. }, FromPage::Snapshot { .. }));
-            let expected = if i == request_index || outer || failed_get || scroll || primitive || copied || baseline {
+            let expected = if i == request_index || outer || completed_get || scroll || primitive || copied || baseline {
                 Ok(())
             } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
@@ -798,7 +803,8 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Boxes { id, width: 1, height: 1 },
         mouse_request(1, 1),
         ToPage::TakeRequest { id },
-        ToPage::Response { id, serial: ID, status: 200, bytes: 0 },
+        ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Text, bytes: 0 },
+        ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Wasm, bytes: 0 },
         ToPage::NetworkError { id, serial: ID },
         ToPage::Counters { id },
         ToPage::HitTest { id, width: 1, height: 1, x: 0, y: 0 },
@@ -1168,7 +1174,8 @@ fn completions_use_serials_across_independent_message_ids() {
     let id = NonZeroU64::new(2).unwrap();
     let wrong = Err(Error::UnexpectedReply);
     for completion in [
-        ToPage::Response { id, serial, status: 404, bytes: 0 },
+        ToPage::Response { id, serial, status: 404, format: ResponseFormat::Text, bytes: 0 },
+        ToPage::Response { id, serial, status: 404, format: ResponseFormat::Wasm, bytes: 0 },
         ToPage::NetworkError { id, serial },
     ] {
         assert_eq!(completion.validate_completion(&pending), Ok(()));
@@ -1189,8 +1196,23 @@ fn completions_use_serials_across_independent_message_ids() {
 }
 
 #[test]
+fn wasm_response_validates_status_size_and_format_without_decoding_text() {
+    let response = |format, status, bytes| ToPage::Response { id: ID, serial: ID, status, format, bytes };
+    let wasm = response(ResponseFormat::Wasm, 200, 2);
+    assert_eq!(wasm.wasm_bytes(b"\0\xff"), Ok(&b"\0\xff"[..]));
+    assert_eq!(wasm.wasm_bytes(b"a"), Err(Error::Truncated));
+    assert_eq!(wasm.wasm_bytes(b"abc"), Err(Error::TrailingData));
+    assert_eq!(wasm.response_text(b"ok"), Err(Error::UnexpectedReply));
+    assert_eq!(response(ResponseFormat::Text, 200, 2).wasm_bytes(b"ok"), Err(Error::UnexpectedReply));
+    assert_eq!(response(ResponseFormat::Wasm, 199, 0).wasm_bytes(b""), Err(Error::InvalidStatus));
+    let oversized = response(ResponseFormat::Wasm, 200, MAX_RESOURCE as u32 + 1);
+    assert_eq!(oversized.wasm_bytes(b""), Err(Error::AttachmentTooLarge));
+    assert_eq!(ToPage::NetworkError { id: ID, serial: ID }.wasm_bytes(b""), Err(Error::UnexpectedReply));
+}
+
+#[test]
 fn response_validates_status_and_exact_sealed_utf8_bytes() {
-    let response = |status, bytes| ToPage::Response { id: ID, serial: ID, status, bytes };
+    let response = |status, bytes| ToPage::Response { id: ID, serial: ID, status, format: ResponseFormat::Text, bytes };
     let max = MAX_RESOURCE as u32;
     let full = "a".repeat(MAX_RESOURCE);
     assert_eq!(response(599, max).response_text(full.as_bytes()).unwrap().len(), MAX_RESOURCE);
@@ -1854,7 +1876,8 @@ fn other_attachment_roles_cannot_supply_the_document_address() {
         ToPage::Evaluate { id, bytes },
         ToPage::Query { id, scope: 0, bytes },
         ToPage::CookieValue { id, serial, bytes },
-        ToPage::Response { id, serial: ID, status: 200, bytes },
+        ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Text, bytes },
+        ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Wasm, bytes },
         ToPage::SetIdentity { id, identity: identity() },
     ] {
         assert_eq!(request.address_text(body), Err(Error::UnexpectedReply), "{request:?}");

@@ -33,6 +33,7 @@
 //! nonzero u32 delay in milliseconds. Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
+//! Tags 17 (UTF-8) and 46 (application/wasm) have the same payload layout.
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
@@ -55,7 +56,7 @@
 
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
-    KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, StorageRequest,
+    KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, ResponseFormat, StorageRequest,
     StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
@@ -112,6 +113,7 @@ const OBSERVE_CHANGES: u8 = 42;
 const DRAIN_CHANGES: u8 = 43;
 const DISABLE_CHANGES: u8 = 44;
 const KEYBOARD: u8 = 45;
+const WASM_RESPONSE: u8 = 46;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -607,8 +609,12 @@ impl ToPage {
             }
             Self::CollectGarbage { id } => header(Direction::To, COLLECT_GARBAGE, *id, 0),
             Self::TakeRequest { id } => header(Direction::To, TAKE_REQUEST, *id, 0),
-            Self::Response { id, serial, status, bytes } => {
-                let mut out = header(Direction::To, RESPONSE, *id, 14);
+            Self::Response { id, serial, status, format, bytes } => {
+                let tag = match format {
+                    ResponseFormat::Text => RESPONSE,
+                    ResponseFormat::Wasm => WASM_RESPONSE,
+                };
+                let mut out = header(Direction::To, tag, *id, 14);
                 out.extend_from_slice(&serial.get().to_le_bytes());
                 out.extend_from_slice(&status.to_le_bytes());
                 out.extend_from_slice(&bytes.to_le_bytes());
@@ -734,7 +740,8 @@ impl ToPage {
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
-            RESPONSE => Self::Response {
+            RESPONSE | WASM_RESPONSE => Self::Response {
+                format: if tag == WASM_RESPONSE { ResponseFormat::Wasm } else { ResponseFormat::Text },
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
             },
             GET_VIEWPORT => Self::Viewport { id, width: reader.number()?, height: reader.number()? },

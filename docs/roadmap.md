@@ -51,6 +51,15 @@ exports. The direct host rendered the same drawing but its first
 JPEG differed. Repeat on the pinned browser before updating the link
 inventory. Keep the host's worker, memory and syscall limits.
 
+**H6 consumer fixture.** The page now has a [binary response
+format](../tools/libweb-probe/README.md#binary-wasm-responses) for
+Wasm. The Loupe reader from Tansu `2474e363` could already parse a
+document with an in-memory module. Loading it through Fetch failed
+after a successful HTTP response because the transport required UTF-8.
+The joint prototype now matches Hydrogen and direct Ladybird on the
+generated loader, module and extracted document. Keep full Wasm
+qualification, extension installation and isolation open.
+
 **C1 local history.** The embedded canary exposed a lost renderer
 on the first fragment link in DOM Events. The [static page](../tools/libweb-probe/README.md#same-document-history)
 now establishes the document's display entry before scripts and

@@ -453,12 +453,14 @@ int lb_check_request(lb_page* page, uint64_t serial, int* active)
     return 0;
 }
 
-int lb_response(lb_page* page, uint64_t serial, unsigned status, uint8_t const* body, size_t length)
+int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format, uint8_t const* body, size_t length)
 {
     auto* slot = taken(page, serial);
     if (!slot || status < 200 || status > 599 || length > (16u << 20)
         || (length && (status == 204 || status == 205 || status == 304))
-        || (length && (!body || !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No))))
+        || (format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM)
+        || (length && !body)
+        || (length && format == LB_RESPONSE_TEXT && !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No)))
         return 1;
 #ifndef LB_MANUAL_TICK
     pump();
@@ -466,7 +468,10 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, uint8_t const* 
     auto request = slot->release_value();
     if (!request.aborted) {
         auto headers = HTTP::HeaderList::create();
-        headers->append({ "Content-Type", "text/plain;charset=utf-8" });
+        if (format == LB_RESPONSE_WASM)
+            headers->append({ "Content-Type", "application/wasm" });
+        else
+            headers->append({ "Content-Type", "text/plain;charset=utf-8" });
         headers->append({ "Cache-Control", "no-store" });
         request.headers(nullptr, *headers, status, {}, Requests::CacheState::NotCached);
         // WholeBodyTransport waits for set_body even for a zero-byte response.

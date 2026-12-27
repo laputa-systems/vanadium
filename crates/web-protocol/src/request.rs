@@ -21,6 +21,16 @@ pub enum RequestState {
     Aborted,
 }
 
+/// The browser selects the representation from the final HTTP response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResponseFormat {
+    /// A UTF-8 text response.
+    Text,
+    /// The raw bytes of an application/wasm response. The consumer
+    /// still has to validate the WebAssembly module.
+    Wasm,
+}
+
 impl ToPage {
     /// Match a completion to a queued [`FromPage::Request`] by page-local serial.
     /// The poll and completion use independent message IDs. The
@@ -28,13 +38,13 @@ impl ToPage {
     ///
     /// ```
     /// use std::num::NonZeroU64;
-    /// use web_protocol::{FromPage, ToPage};
+    /// use web_protocol::{FromPage, ResponseFormat, ToPage};
     /// let id = NonZeroU64::MIN;
     /// let serial = NonZeroU64::new(7).unwrap();
     /// let pending = FromPage::Request { id, serial, reference: "/data".into() };
     /// pending.validate_reply(&ToPage::TakeRequest { id })?;
     /// let id = NonZeroU64::new(2).unwrap();
-    /// let response = ToPage::Response { id, serial, status: 200, bytes: 2 };
+    /// let response = ToPage::Response { id, serial, status: 200, format: ResponseFormat::Text, bytes: 2 };
     /// response.validate_completion(&pending)?;
     /// assert_eq!(response.response_text(b"ok")?, "ok");
     /// FromPage::Completed { id }.validate_reply(&response)?;
@@ -58,13 +68,29 @@ impl ToPage {
     /// The transport checks the seal before passing the bytes here.
     ///
     /// # Errors
-    /// Rejects messages other than [`Self::Response`], invalid fields,
+    /// Rejects messages other than text [`Self::Response`], invalid fields,
     /// mismatched lengths and invalid UTF-8.
     pub fn response_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
-        if !matches!(self, Self::Response { .. }) { return Err(Error::UnexpectedReply); }
+        let text = self.exact_body(ResponseFormat::Text, body)?;
+        std::str::from_utf8(text).map_err(|_| Error::InvalidUtf8)
+    }
+
+    /// Borrow the sealed bytes of an application/wasm reply without interpreting them.
+    /// The transport checks the seal before passing the bytes here.
+    ///
+    /// # Errors
+    /// Rejects other messages and formats, invalid fields and mismatched lengths.
+    pub fn wasm_bytes<'a>(&self, body: &'a [u8]) -> Result<&'a [u8], Error> {
+        self.exact_body(ResponseFormat::Wasm, body)
+    }
+
+    fn exact_body<'a>(&self, expected: ResponseFormat, body: &'a [u8]) -> Result<&'a [u8], Error> {
+        if !matches!(self, Self::Response { format, .. } if *format == expected) {
+            return Err(Error::UnexpectedReply);
+        }
         let len = self.attachment_len()?.ok_or(Error::UnexpectedReply)?;
         if body.len() < len { return Err(Error::Truncated); }
         if body.len() > len { return Err(Error::TrailingData); }
-        std::str::from_utf8(body).map_err(|_| Error::InvalidUtf8)
+        Ok(body)
     }
 }
