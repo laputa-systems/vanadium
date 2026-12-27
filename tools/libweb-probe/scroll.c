@@ -34,6 +34,20 @@ static bool one_box(void* context, double x, double y, double width, double heig
     return true;
 }
 
+struct lines {
+    struct lb_rect boxes[4];
+    size_t count;
+};
+
+static bool append_line(void* context, double x, double y, double width, double height)
+{
+    struct lines* lines = context;
+    if (lines->count == 4)
+        return false;
+    lines->boxes[lines->count++] = (struct lb_rect) { x, y, width, height };
+    return true;
+}
+
 static bool red(uint8_t* image, size_t width, size_t y)
 {
     uint8_t* p = image + (y * width + 20) * 4;
@@ -103,6 +117,27 @@ int main(void)
     CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.y == 400);
     CHECK(lb_scroll(page, 0, UINT32_MAX) == 0);
     CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.y == 550);
+    CHECK(lb_scroll(page, 0, 0) == 0);
+    CHECK(lb_eval(page, INPUT("box.style.cssText='position:absolute;left:10px;top:23px;width:20px;height:120px;"
+        "font:20px/30px sans-serif;word-break:break-all';box.textContent='WWWW';'ok'"), result, sizeof(result), &n) == 0);
+    CHECK(lb_viewport(page, 800, 600, &m) == 0 && !m.y);
+    rect.width = 0;
+    CHECK(lb_fragments(page, target.index, &rect, one_box) == 0);
+    CHECK(rect.x == 10 && rect.y == 23 && rect.width == 20 && rect.height == 120);
+    uint32_t text = target.index + 1;
+    rect.width = 0;
+    CHECK(lb_fragments(page, text, &rect, one_box) == 3 && rect.width > 0);
+    struct lines lines = { 0 };
+    CHECK(lb_fragments(page, text, &lines, append_line) == 0 && lines.count == 4);
+    for (size_t i = 0; i < lines.count; ++i) {
+        struct lb_rect line = lines.boxes[i];
+        CHECK(line.x == 10 && line.width == rect.width && line.height > 0);
+        CHECK(line.y == rect.y + (double)i * 30);
+    }
+    CHECK(lb_eval(page, INPUT("box.style.display='none';'ok'"), result, sizeof(result), &n) == 0);
+    lines.count = 0;
+    CHECK(lb_fragments(page, text, &lines, append_line) == 0 && !lines.count);
+    CHECK(lb_fragments(page, target.index, &lines, append_line) == 0 && !lines.count);
     lb_close(page);
     puts("PASS scroll");
     return 0;

@@ -73,7 +73,17 @@ modes and pressure checks passed with unchanged web sample rows.
 The independent source review of the host interface for one page
 per process closed here. Reopen it for changes to the reviewed
 boundaries. Compiler, sandbox and final runtime qualification remain
-open. Continue removing native transports and the Wasm compiler.
+open.
+
+At `b618090` the [scroll check](../tools/libweb-probe/scroll.c)
+requires a fixed CSS box and four equal text lines. A refusal on
+the second fragment fails the call. A new query recovers all four
+lines and hiding the box clears both lists. In [Manganese](https://github.com/laputa-systems/manganese/tree/a1602000/oracle/harness/engine-page#request-clients)
+removing the Wasm compiler and native request clients left 722
+Ladybird C++ objects in the static browser. A refused WebSocket
+now reports an error and close, then its handler can fetch through
+the browser. The page-linked shell retained all 92983 passes and
+the same 21 diagnostics.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
