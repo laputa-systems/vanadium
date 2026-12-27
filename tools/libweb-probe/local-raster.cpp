@@ -43,6 +43,10 @@ static bool add_frame(void* context, uint64_t id, void const* frame)
 }
 }
 
+#ifdef LB_MANUAL_TICK
+#    include "local-canvas.h"
+#endif
+
 bool rasterize(Web::DOM::Document& document, uint8_t* output)
 {
     return rasterize_at(document, output, LB_WIDTH, LB_HEIGHT, false);

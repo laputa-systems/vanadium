@@ -57,6 +57,7 @@ lb_fetch fetch_resource;
 #ifdef LB_MANUAL_TICK
 bool image_unavailable;
 lb_decode_png decode_png;
+CanvasCallbacks canvas;
 #endif
 
 extern "C" {
@@ -352,6 +353,19 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
 }
 
 #ifdef LB_MANUAL_TICK
+CanvasCallbacks const& canvas_callbacks()
+{
+    return canvas;
+}
+
+bool lb_install_canvas(lb_blank_pixels blank, lb_encode_jpeg encode)
+{
+    if (!blank || !encode || canvas.blank || allowed_origin.has_value())
+        return false;
+    canvas = { blank, encode };
+    return true;
+}
+
 bool lb_install_image_decoder(lb_decode_png decode)
 {
     if (!decode || decode_png || allowed_origin.has_value())

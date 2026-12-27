@@ -140,6 +140,9 @@ that transport and draws an image rather than the document.
 `--local-pixels` requires a separate, experimental build of the pinned
 LibWeb. Append [local.rs](local.rs) as a private module at the end of
 `Libraries/LibWeb/Rust/src/painting/rasterize.rs` in a disposable overlay.
+Append [canvas-surfaces.rs](canvas-surfaces.rs) to
+`Libraries/LibCompositing/Rust/src/display_list/canvas_2d_replay.rs`
+in the same overlay. Only the static host registers surfaces.
 Rebuild the shared library with the same configuration as the system
 allocator build and export `lb_local_raster_frame`. Stage that library
 under both `liblagom-web.so.0` and `liblagom-web.so` in `$TMPDIR/libweb-variant`.
@@ -430,6 +433,35 @@ object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
 
+### Canvas replay
+
+The static host has no compositor process. Keep LibWeb's recorder and
+LibCompositing's tape validation, drawing state and replay. The
+[local transport](canvas-transport.rs) holds one CPU surface. Replay
+each command synchronously, borrowing the fonts, images and other
+canvas surfaces for that draw. A new painter restores the saved state.
+A weak entry in the [page thread's table](canvas-surfaces.rs) lets
+the document resolve a live canvas ID. Drop that entry before the
+owning surface. Reject a missing surface when replaying the page.
+
+Install both callbacks with `lb_install_canvas` before setting the
+page URL. A readback needs a new, zero-filled file that can neither
+grow nor shrink and has the execution seal. It remains writable
+inside this process. The [CPU painter](local-canvas.h) copies the
+rectangle synchronously. Subsequent drawing cannot change an earlier
+snapshot. Blank canvases use the same allocation. Limit each bitmap
+to 8,192 pixels per side and 2,097,152 pixels total. Only sRGB is
+supported. The JPEG callback borrows tightly packed premultiplied
+BGRA and delivers a single encoded stream to the caller's sink.
+
+Use Manganese's matching static overlay for the transport, registration
+and encoder. The C request tests check partial, duplicate and late
+installation. Run `journey.py --case canvas` for blank export,
+readback, save and restore, clipping, a second canvas, offscreen
+drawing, reset and page pixels. Run `--case jpeg` to compare the
+exact bytes with Hydrogen across three sources and six quality
+settings. Do not infer GPU, video, worker or wide-gamut support.
+
 ### Same-document history
 
 The static page replaces its blank entry with the loaded URL and
@@ -451,7 +483,9 @@ page's pixels as a completed unsupported navigation.
 
 Run the static `navigation --scripts` check for the initial entry, a
 fragment link, its one hashchange without a network request, and a
-replace followed by a push. The page starts with one history entry.
+replace followed by a push. After a successful render, `history.back()`
+must leave serialization and both pixel calls unavailable until the
+host can implement traversal. The page starts with one history entry.
 Compare length changes in browsers that start with a different count.
 The check also appends a blank iframe after the push and replaces
 its state. The parent's length, entry count and index must stay

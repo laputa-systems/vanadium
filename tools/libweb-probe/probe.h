@@ -78,6 +78,14 @@ bool lb_install_resources(lb_fetch);
 typedef int (*lb_decode_png)(const uint8_t*, size_t, uint32_t* width, uint32_t* height);
 bool lb_install_image_decoder(lb_decode_png);
 
+// Return a newly zeroed local pixel file of exactly the
+// requested byte length with the same size and execution seals, or -1.
+typedef int (*lb_blank_pixels)(size_t);
+// The static sRGB canvas lends exactly width * height * 4 premultiplied
+// BGRA bytes. Call the sink once before returning success. Never reenter.
+typedef bool (*lb_encode_jpeg)(const uint8_t*, uint32_t width, uint32_t height, uint8_t quality, void*, lb_resource_sink);
+bool lb_install_canvas(lb_blank_pixels, lb_encode_jpeg);
+
 // Same output contract as lb_eval. Serializes the live HTML document.
 // The static client returns 2 after a rejected navigation.
 int lb_serialize(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);

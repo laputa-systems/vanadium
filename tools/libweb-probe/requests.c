@@ -33,6 +33,23 @@ static int reject_image(const uint8_t* bytes, size_t size, uint32_t* width, uint
     (void)height;
     return -1;
 }
+
+static int reject_pixels(size_t size)
+{
+    (void)size;
+    return -1;
+}
+
+static bool reject_jpeg(const uint8_t* pixels, uint32_t width, uint32_t height, uint8_t quality, void* context, lb_resource_sink emit)
+{
+    (void)pixels;
+    (void)width;
+    (void)height;
+    (void)quality;
+    (void)context;
+    (void)emit;
+    return false;
+}
 #endif
 
 static int overlap(bool named)
@@ -44,7 +61,11 @@ static int overlap(bool named)
     CHECK(lb_initialize() == 0 && lb_install_resources(reject_resource));
 #ifdef LB_MANUAL_TICK
     CHECK(!lb_install_image_decoder(NULL));
+    CHECK(!lb_install_canvas(NULL, reject_jpeg));
+    CHECK(!lb_install_canvas(reject_pixels, NULL));
     if (!named) {
+        CHECK(lb_install_canvas(reject_pixels, reject_jpeg));
+        CHECK(!lb_install_canvas(reject_pixels, reject_jpeg));
         CHECK(lb_install_image_decoder(reject_image));
         CHECK(!lb_install_image_decoder(reject_image));
     }
@@ -57,6 +78,7 @@ static int overlap(bool named)
         CHECK(lb_address(INPUT("https://localhost:8000/menu")) == 1);
         CHECK(lb_address(INPUT("http://localhost:8000/menu")) == 0);
 #ifdef LB_MANUAL_TICK
+        CHECK(!lb_install_canvas(reject_pixels, reject_jpeg));
         CHECK(!lb_install_image_decoder(reject_image));
 #endif
     } else {

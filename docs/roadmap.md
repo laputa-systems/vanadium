@@ -43,6 +43,14 @@ and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
+**C1 software canvas.** The [static facade](../tools/libweb-probe/README.md#canvas-replay)
+can replay LibWeb's 2D commands on the page thread. The host supplies
+zeroed storage for snapshots and the JPEG encoder. The confined
+prototype passed the canvas journey and matched all 18 Hydrogen JPEG
+exports. The direct host rendered the same drawing but its first
+JPEG differed. Repeat on the pinned browser before updating the link
+inventory. Keep the host's worker, memory and syscall limits.
+
 **C1 local history.** The embedded canary exposed a lost renderer
 on the first fragment link in DOM Events. The [static page](../tools/libweb-probe/README.md#same-document-history)
 now establishes the document's display entry before scripts and
@@ -56,7 +64,8 @@ length across the two browsers.
 **C1 image delivery.** The static [page facade](../tools/libweb-probe/README.md#static-page-experiment)
 accepts a binary image reply during document commit. The caller must
 install the decoder before navigation. The host still decides which
-requests may run. In the joint Manganese trial `journey.py --case image`
+requests may run. In [Manganese `e23c37fd`](https://github.com/laputa-systems/manganese/tree/e23c37fd/oracle/harness/engine-page#same-origin-png-files)
+`journey.py --case image`
 matched a scaled red square. `--case png` matched two CSS boxes for
 both an image and a background, including after a repaint. Bad input,
 a refused status and a wrong type kept the DOM live and blocked

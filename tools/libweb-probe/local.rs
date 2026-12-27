@@ -8,6 +8,8 @@ mod local {
     use crate::painting::drawn_image::DrawnImage;
     use crate::render_state::{BegunRead, DocumentHost};
     use core::ffi::c_void;
+    use libcompositing_rust::display_list::canvas_2d_replay::local_canvas;
+    use libcompositing_rust::display_list::commands::CanvasId;
     use libcompositing_rust::display_list::raster_caches::RasterCaches;
     use libcompositing_rust::display_list::replay::{
         ReplayCanvas, ReplayFrame, ReplaySelection, replay_display_list,
@@ -73,7 +75,7 @@ mod local {
         if filter_draws_image
             || !resources.vector_image_ids.is_empty()
             || !resources.video_sink_handles.is_empty()
-            || !resources.canvas_ids.is_empty()
+            || resources.canvas_ids.iter().any(|id| local_canvas::surface(CanvasId(*id)).is_none())
             || !resources.composited_context_ids.is_empty()
         {
             return false;
@@ -99,6 +101,7 @@ mod local {
 
         let scroll = host.scroll_state();
         let mut frame = ReplayFrame::unscrolled(0);
+        frame.current_canvas_surface = &local_canvas::surface;
         if !whole_document {
             frame.scroll_offsets = scroll.device_offsets();
         }

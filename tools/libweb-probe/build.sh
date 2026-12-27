@@ -125,8 +125,9 @@ compile_web() {
 compile_web probe -DLB_FONT_URI="\"$fonts\"" "$@"
 set --
 if [ -n "$raster" ]; then
+    if [ "$mode" = --static-page ]; then set -- -DLB_MANUAL_TICK; fi
     compile Services/Compositor/ConnectionFromWebContent.cpp \
-        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster"
+        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster" "$@"
     if [ "$mode" = --static-page ]; then
         compile_web requests -DLB_MANUAL_TICK
         compile_web inspect-page -DLB_RUST_DOM

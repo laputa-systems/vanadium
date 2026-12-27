@@ -16,6 +16,11 @@ void clear_requests();
 size_t pending_request_count();
 bool& frame_requested(Web::DOM::Document&);
 bool missing_image();
+struct CanvasCallbacks {
+    lb_blank_pixels blank;
+    lb_encode_jpeg encode_jpeg;
+};
+CanvasCallbacks const& canvas_callbacks();
 // The bindings take ownership of the returned Gfx::DecodedImageFrame.
 extern "C" void* lb_local_image(uint8_t const*, size_t);
 #endif
