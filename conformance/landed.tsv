@@ -46,6 +46,7 @@ web-fragment-positions
 web-fragment-queries
 web-heap-usage
 web-host-invariants
+web-host-job-failure
 web-html-metadata
 web-identity-messages
 web-image-markup
