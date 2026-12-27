@@ -83,20 +83,33 @@ void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target,
 void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessId id, Web::HistoryOperationParameters parameters)
 {
     auto* update = parameters.get_pointer<Web::FinalizeSameDocumentNavigationHistoryOperationParameters>();
-    if (!update || !active.traversable || !active.document || active.traversable->id() != update->navigable_id || active.document->id() != update->document_id) {
+    if (!update || !active.traversable || !active.document) {
         navigation_rejected = true;
         return;
     }
 
-    // LibWeb already applied the same-document update. Settle its pending entry without a Hub.
-    auto entry = active.traversable->active_session_history_entry();
+    auto navigable = page().navigable_with_id(update->navigable_id);
+    auto* local = as_if<Web::HTML::LocalNavigable>(navigable.ptr());
+    auto document = local ? local->active_document() : nullptr;
+    bool const top = local == active.traversable.ptr();
+    if (!document || document->id() != update->document_id
+        || (top && document.ptr() != active.document.ptr())
+        || (!top && (update->history_handling != Web::HTML::HistoryHandlingBehavior::Replace
+            || !document->origin().is_same_origin(active.document->origin())))) {
+        navigation_rejected = true;
+        return;
+    }
+
+    // The initial about:blank update replaces a child's entry without pushing a joint history step.
+    auto entry = local->active_session_history_entry();
     auto history = active.document->history();
-    if (!entry || entry != active.document->latest_entry() || history->index() > INT32_MAX) {
+    if (!entry || entry != document->latest_entry() || history->index() > INT32_MAX) {
         navigation_rejected = true;
     } else {
         entry->set_step(static_cast<int>(history->index()));
-        active.traversable->set_current_session_history_entry(entry);
-        active.traversable->set_session_history_entry_count(history->length());
+        local->set_current_session_history_entry(entry);
+        if (top)
+            active.traversable->set_session_history_entry_count(history->length());
     }
     page().history_executor().complete_ui_history_operation(id, Empty {}, {});
 }

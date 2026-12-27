@@ -165,6 +165,21 @@ static int document_scripts(void)
         "navigation.currentEntry.index, changes.length].join('|')"), url, sizeof(url), &length) == 0);
     expected = "#push|9|3|3|2|1";
     CHECK(length == strlen(expected) && !memcmp(url, expected, length));
+    static uint8_t pixels[LB_WIDTH * LB_HEIGHT * 4];
+    CHECK(lb_eval(page, INPUT("window.kid = document.createElement('iframe'); document.body.appendChild(kid);"
+        "String(!!kid.contentDocument.body)"), url, sizeof(url), &length) == 0);
+    CHECK(length == 4 && !memcmp(url, "true", 4));
+    CHECK(lb_serialize(page, pixels, sizeof(pixels), &length) == 0 && length > 0);
+    CHECK(lb_eval(page, INPUT("kid.contentDocument.open(); kid.remove(); 'removed'"), url, sizeof(url), &length) == 0);
+    CHECK(lb_serialize(page, pixels, sizeof(pixels), &length) == 0 && length > 0);
+    CHECK(lb_render(page, pixels, sizeof(pixels), &length) == 0 && length == sizeof(pixels));
+    CHECK(lb_eval(page, INPUT("history.back(); 'requested'"), url, sizeof(url), &length) == 0);
+    length = 1;
+    CHECK(lb_serialize(page, url, sizeof(url), &length) == 2 && !length);
+    length = 1;
+    CHECK(lb_render(page, pixels, sizeof(pixels), &length) == 2 && !length);
+    length = 1;
+    CHECK(lb_capture(page, LB_WIDTH, LB_HEIGHT, pixels, sizeof(pixels), &length) == 2 && !length);
 #endif
     lb_close(page);
     CHECK(lb_execute(page, scripts[0]) == 1);
