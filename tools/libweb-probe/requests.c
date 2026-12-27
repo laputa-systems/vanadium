@@ -24,14 +24,23 @@ static bool reject_resource(uint32_t kind, const uint8_t* path, size_t size, voi
     return false;
 }
 
-static int overlap(void)
+static int overlap(bool named)
 {
     uint8_t result[4096];
     uint64_t ids[4], serial;
     size_t n;
     int active;
     CHECK(lb_initialize() == 0 && lb_install_resources(reject_resource));
-    CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
+    if (named) {
+        CHECK(lb_address(INPUT("http://localhost.invalid:8000/menu")) == 1);
+        CHECK(lb_address(INPUT("http://localhost.:8000/menu")) == 1);
+        CHECK(lb_address(INPUT("http://other.localhost:8000/menu")) == 1);
+        CHECK(lb_address(INPUT("http://user@localhost:8000/menu")) == 1);
+        CHECK(lb_address(INPUT("https://localhost:8000/menu")) == 1);
+        CHECK(lb_address(INPUT("http://localhost:8000/menu")) == 0);
+    } else {
+        CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
+    }
     struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"));
     CHECK(page);
     EVAL("let replies = [], transfers = [];"
@@ -74,6 +83,12 @@ static int overlap(void)
         "start(8, 'http://127.0.0.1:8001/api/items'); start(9, '/' + 'x'.repeat(4096)); 'sent'", "sent");
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial);
     EVAL("replies.sort().join()", "6:error,7:error,8:error,9:error");
+    if (named) {
+        EVAL("location.origin", "http://localhost:8000");
+        EVAL("replies=[]; start(14, 'http://127.0.0.1:8000/api'); start(15, 'http://localhost:8001/api'); 'sent'", "sent");
+        CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial);
+        EVAL("replies.sort().join()", "14:error,15:error");
+    }
     EVAL("start(10, '/' + 'x'.repeat(4095)); 'sent'", "sent");
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
     CHECK(lb_network_error(page, serial) == 0);
@@ -99,7 +114,9 @@ static int overlap(void)
 int main(int argc, char** argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--overlap"))
-        return overlap();
+        return overlap(false);
+    if (argc == 2 && !strcmp(argv[1], "--localhost"))
+        return overlap(true);
     CHECK(argc == 1);
     uint8_t result[512];
     size_t n;

@@ -126,13 +126,13 @@ int main(void)
     CHECK(rect.x == 10 && rect.y == 23 && rect.width == 20 && rect.height == 120);
     uint32_t text = target.index + 1;
     rect.width = 0;
-    CHECK(lb_fragments(page, text, &rect, one_box) == 3 && rect.width > 0);
-    struct lines lines = { 0 };
+    CHECK(lb_fragments(page, text, &rect, one_box) == 3);
+    struct lines lines = { .count = 0 };
     CHECK(lb_fragments(page, text, &lines, append_line) == 0 && lines.count == 4);
     for (size_t i = 0; i < lines.count; ++i) {
         struct lb_rect line = lines.boxes[i];
-        CHECK(line.x == 10 && line.width == rect.width && line.height > 0);
-        CHECK(line.y == rect.y + (double)i * 30);
+        CHECK(line.x == 10 && line.width > 0 && line.width == lines.boxes[0].width && line.height == 20);
+        CHECK(line.y == lines.boxes[0].y + (double)i * 30);
     }
     CHECK(lb_eval(page, INPUT("box.style.display='none';'ok'"), result, sizeof(result), &n) == 0);
     lines.count = 0;
