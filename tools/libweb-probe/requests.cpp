@@ -7,6 +7,7 @@
  */
 
 #include "requests.h"
+#include "loopback_hsts.h"
 #ifdef LB_MANUAL_TICK
 #    include <LibWebCommon/HighResolutionTime/Clocks.h>
 #    include <math.h>
@@ -21,7 +22,6 @@ static constexpr double frame_interval = 1000.0 / 60;
 #include <LibCore/ThreadEventQueue.h>
 #include <LibFetch/Fetch/Engine/EngineCommand.h>
 #include <LibFetch/Fetch/Engine/InlineFetchExecutor.h>
-#include <LibFetch/Fetch/Engine/KnownHSTSHostProvider.h>
 #include <LibFetch/Fetch/Fetching/FetchEngine.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibRequests/Request.h>
@@ -49,6 +49,7 @@ struct Pending {
 
 Array<Optional<Pending>, 4> pending;
 Optional<URL::Origin> allowed_origin;
+constexpr auto loopback_name = "localhost"sv;
 lb_fetch fetch_resource;
 #ifdef LB_MANUAL_TICK
 bool image_unavailable;
@@ -70,32 +71,6 @@ static bool copy_resource(void* context, uint8_t const* bytes, size_t size)
 }
 // A Fetch retry can start a new load with the same fetch id.
 uint64_t last_serial;
-
-class LoopbackHSTS final : public Engine::KnownHSTSHostProvider {
-public:
-    explicit LoopbackHSTS(Engine::KnownHSTSHostProvider& provider)
-        : m_provider(provider)
-    {
-    }
-
-    Optional<bool> known_answer(String const& host) const override
-    {
-        auto answer = m_provider->known_answer(host);
-        // Only the HTTP-only loopback fixture has a known empty dynamic store.
-        if (!answer.has_value() && host == "localhost"sv && allowed_origin.has_value()
-            && allowed_origin->host().serialize() == host)
-            return false;
-        return answer;
-    }
-
-    void look_up(Web::Fetch::Infrastructure::FetchParams const& params, String const& host, Function<void(bool)> reply) override
-    {
-        m_provider->look_up(params, host, move(reply));
-    }
-
-private:
-    NonnullRefPtr<Engine::KnownHSTSHostProvider> m_provider;
-};
 
 class HostLoader final : public Engine::NetworkLoader {
 public:
@@ -247,6 +222,16 @@ Optional<Pending>* taken(lb_page* page, uint64_t serial)
 }
 }
 
+Optional<bool> LoopbackHSTS::known_answer(String const& host) const
+{
+    auto answer = m_provider->known_answer(host);
+    // Only the HTTP-only loopback fixture has a known empty dynamic store.
+    if (!answer.has_value() && host == loopback_name && allowed_origin.has_value()
+        && allowed_origin->host().serialize() == host)
+        return false;
+    return answer;
+}
+
 bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t length)
 {
     if (!data || !length || length > (1u << 20))
@@ -262,7 +247,7 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
         if (!url.host().has_value())
             return false;
         auto host = url.serialized_host();
-        if (host != "127.0.0.1"sv && host != "localhost"sv)
+        if (host != "127.0.0.1"sv && host != loopback_name)
             return false;
         document.set_origin(url.origin());
         allowed_origin = url.origin();
