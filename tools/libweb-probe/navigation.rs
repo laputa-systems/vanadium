@@ -52,6 +52,38 @@ mod host_navigation {
         true
     }
 
+    type EmitRect = unsafe extern "C" fn(*mut c_void, f64, f64, f64, f64) -> bool;
+
+    /// # Safety
+    /// Lend a live element on the main thread and a synchronous sink for
+    /// this call. The sink must not reenter the page or retain the context.
+    // SAFETY: the probe declares the matching ABI and owns this symbol.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lb_element_rects(element: &NodeCell, context: *mut c_void, emit: EmitRect) -> bool {
+        let cx = on_main_thread(Vm::of_this_thread());
+        let rects = libweb_rust::dom::cssom_view::element_client_rects(cx, element);
+        rects.into_iter().all(|rect| {
+            // SAFETY: the caller keeps the sink live. All four coordinates are copied.
+            unsafe { emit(context, rect.x.to_double(), rect.y.to_double(), rect.width.to_double(), rect.height.to_double()) }
+        })
+    }
+
+    /// # Safety
+    /// Borrow a live text node of the stated UTF-16 length and a synchronous
+    /// non-reentrant sink on the document thread for this call.
+    // SAFETY: the probe declares the matching ABI and owns this symbol.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lb_text_rects(node: &NodeCell, length: u32, context: *mut c_void, emit: EmitRect) -> bool {
+        let vm = Vm::of_this_thread();
+        let range = crate::dom::range::Range::create(vm, on_main_thread(vm), (node, 0), (node, length));
+        let cell = crate::dom::abstract_range::cell_of_range(&range);
+        let rects = libweb_rust::dom::cssom_view::range_get_client_rects(on_main_thread(vm), cell);
+        rects.into_iter().all(|rect| {
+            // SAFETY: the host's sink receives only copies, after the layout read.
+            unsafe { emit(context, rect.x, rect.y, rect.width, rect.height) }
+        })
+    }
+
     #[repr(u32)]
     enum Kind {
         Undefined,

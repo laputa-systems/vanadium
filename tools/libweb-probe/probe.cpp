@@ -6,6 +6,7 @@
  */
 
 #include "probe.h"
+#include <AK/ScopeGuard.h>
 #ifdef LB_MANUAL_TICK
 #    include <LibGC/BlockDescriptor.h>
 #    include <LibWeb/Loader/ResourceLoader.h>
@@ -49,6 +50,8 @@
 #    include <LibWebCommon/Page/InputEvent.h>
 #    include <math.h>
 extern "C" void lb_begin_loading(Web::DOM::Document&);
+extern "C" bool lb_text_rects(Web::DOM::Node const&, uint32_t, void*, lb_rect_sink);
+extern "C" bool lb_element_rects(Web::DOM::Node const&, void*, lb_rect_sink);
 extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t, Web::DOM::Node const**);
 extern "C" int lb_read_script(Web::HTML::ClassicScript&, void*, lb_emit);
 #endif
@@ -138,17 +141,34 @@ int lb_initialize()
     return 0;
 }
 
+static constexpr size_t max_script_units = 1u << 19;
+static constexpr size_t max_preloads = 128;
+
+static Optional<Utf16String> script_source(lb_span source, size_t remaining)
+{
+    if (!source.data || source.length > remaining * 3)
+        return {};
+    auto input = Utf16String::from_well_formed_utf8(StringView(source.data, source.length));
+    if (!input.has_value() || input->length_in_code_units() > remaining)
+        return {};
+    return input;
+}
+
+static bool execute_script(Web::DOM::Document& document, Utf16String source)
+{
+    auto script = Web::HTML::ClassicScript::create("injected.js"sv, move(source),
+        document.relevant_settings_object(), document.url());
+    return script->run();
+}
+
 int lb_execute(lb_page* page, lb_span source)
 {
-    if (page != &active || !opened || !active.document || !source.data)
+    if (page != &active || !opened || !active.document)
         return 1;
-    auto input = Utf16String::from_well_formed_utf8(StringView(source.data, source.length));
+    auto input = script_source(source, max_script_units);
     if (!input.has_value())
         return 1;
-    auto& document = *page->document;
-    auto script = Web::HTML::ClassicScript::create("injected.js"sv, input.release_value(),
-        document.relevant_settings_object(), document.url());
-    return script->run() ? 0 : 2;
+    return execute_script(*page->document, input.release_value()) ? 0 : 2;
 }
 
 lb_page* lb_open(uint8_t const* html, size_t length)
@@ -158,11 +178,20 @@ lb_page* lb_open(uint8_t const* html, size_t length)
 
 lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const* scripts, size_t count)
 {
-    if (!active.document || opened || !html || length > (1u << 20) || (count && !scripts))
+    if (!active.document || opened || !html || length > (1u << 20) || count > max_preloads || (count && !scripts))
         return nullptr;
     auto input = Utf16String::from_well_formed_utf8(StringView(html, length));
     if (!input.has_value())
         return nullptr;
+    Vector<Utf16String, max_preloads> preloads;
+    auto remaining = max_script_units;
+    for (size_t i = 0; i < count; ++i) {
+        auto source = script_source(scripts[i], remaining);
+        if (!source.has_value())
+            return nullptr;
+        remaining -= source->length_in_code_units();
+        preloads.append(source.release_value());
+    }
     opened = true;
     active.document->remove_all_children();
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
@@ -171,10 +200,8 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
         lb_begin_loading(*active.document);
     }
 #endif
-    for (size_t i = 0; i < count; ++i) {
-        if (lb_execute(&active, scripts[i]) == 1)
-            return nullptr;
-    }
+    for (auto& source : preloads)
+        execute_script(*active.document, move(source));
     active.document->parse_html_from_a_string(input.value());
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     pump_requests();
@@ -237,6 +264,13 @@ int lb_viewport(lb_page* page, uint32_t width, uint32_t height, lb_metrics* metr
         return 1;
     auto& document = *page->document;
     auto& view = *page->traversable;
+    auto previous_size = view.viewport_size();
+    auto previous_offset = view.viewport_scroll_offset();
+    ArmedScopeGuard restore = [&] {
+        view.set_viewport_size(previous_size);
+        document.update_layout(Web::DOM::UpdateLayoutReason::ProcessScreenshot);
+        view.store_viewport_scroll_offset(document, previous_offset);
+    };
     unsigned client_width = width;
     unsigned client_height = height;
     if (width == page->width && height == page->height) {
@@ -276,6 +310,7 @@ int lb_viewport(lb_page* page, uint32_t width, uint32_t height, lb_metrics* metr
             static_cast<unsigned>(offset.x().to_int()), static_cast<unsigned>(offset.y().to_int()) };
         page->width = width;
         page->height = height;
+        restore.disarm();
         return 0;
     }
 }
@@ -313,6 +348,20 @@ int lb_query(lb_page* page, uint32_t scope, uint16_t const* selector, size_t len
         ++position;
     }
     return 2;
+}
+
+int lb_fragments(lb_page* page, uint32_t index, void* context, lb_rect_sink emit)
+{
+    if (!is_open_page(page) || !index || !emit)
+        return 1;
+    auto* node = node_at(*page->document, index);
+    if (!node)
+        return 2;
+    if (is<Web::DOM::Element>(*node))
+        return lb_element_rects(*node, context, emit) ? 0 : 3;
+    if (!node->is_text() || node->length() > UINT32_MAX)
+        return 2;
+    return lb_text_rects(*node, node->length(), context, emit) ? 0 : 3;
 }
 
 int lb_bounds(lb_page* page, uint32_t index, lb_rect* out)
