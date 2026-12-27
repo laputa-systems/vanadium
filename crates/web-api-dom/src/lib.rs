@@ -22,6 +22,7 @@ mod events;
 mod exception;
 mod lists;
 mod location;
+mod move_child;
 mod nodes;
 
 #[doc(inline)]
@@ -81,7 +82,8 @@ pub fn install_with_address(cx: &Context, tree: &Tree<'_>, cookies: Option<Share
     if !root.wrapper().same_bits(Value::undefined()) {
         return Err(cx.unsupported("multiple worlds for one document"));
     }
-    let interfaces = nodes::install(cx)?;
+    let exception = exception::install(cx)?;
+    let interfaces = nodes::install(cx, exception)?;
     let document = interfaces.document;
     cx.install(document, &[
         constant(Symbol::ToStringTag, "HTMLDocument"),
@@ -128,7 +130,6 @@ pub fn install_with_address(cx: &Context, tree: &Tree<'_>, cookies: Option<Share
         method("closest", 1, |cx, args| element_query(cx, args, Query::Closest)).attributes(Attributes::ORDINARY),
     ])?;
     let base = EventTarget::new(cx.object_base(document, None)?, None);
-    let exception = exception::install(cx)?;
     let wrapper = cx.heap().try_alloc(Document::new(base, tree.index(), element, interfaces.text,
         interfaces.comment, interfaces.doctype, interfaces.list, Value::undefined(), exception,
         ATTRIBUTE_BUDGET, CHARACTER_DATA_BUDGET,

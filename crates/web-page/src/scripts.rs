@@ -9,16 +9,11 @@ use web_api_dom::CookieAccess;
 
 cell! { struct Root { realm: Gc<Realm>, requests: Gc<request::Queue> } }
 
-pub(super) struct Press {
-    pub target: std::num::NonZeroU32,
-    pub count: u8,
-}
-
 pub(super) struct Scripts {
     root: Lease<Root>,
     cookies: Option<Shared<CookieAccess>>,
     storage: Option<Shared<storage::Access>>,
-    pub pressed: Option<Press>,
+    pub press_count: u8,
 }
 
 pub(super) fn failure(cx: &Context, reason: &'static str) -> Error {
@@ -78,7 +73,7 @@ impl Scripts {
                 web_api_dom::install_with_address(cx, tree, cookies.clone(), address)?;
                 let storage = storage::install(cx, storage)?;
                 let root = cx.heap().try_alloc(Root::new(realm, request::install(cx)?))?;
-                Ok(Self { root: root.borrow().expect("the new page root is live"), cookies, storage, pressed: None })
+                Ok(Self { root: root.borrow().expect("the new page root is live"), cookies, storage, press_count: 0 })
             })
         };
         initialize().map_err(|_| failure(cx, "page initialization"))

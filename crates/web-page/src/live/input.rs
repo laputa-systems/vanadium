@@ -1,7 +1,7 @@
 //! Mouse and wheel targeting for normal-flow layout in one window.
 
 use super::{Error, Font, Page, Viewport};
-use crate::scripts::{self, Press};
+use crate::scripts;
 use std::num::NonZeroU32;
 use web_api_dom::{MouseInput as MouseEvent, MouseKind};
 use web_dom::Data;
@@ -13,14 +13,24 @@ impl Page<'_> {
     /// Each event runs its own job checkpoint. Delivery grants no browser permissions.
     ///
     /// A nonzero press count produces a click at the deepest common ancestor
-    /// of the press and release targets. A count of two also produces dblclick.
+    /// of the press and release targets. Moving the pressed element or an
+    /// ancestor before mouseup listeners finish suppresses the click.
+    /// A count of two also produces dblclick when the click is delivered.
     ///
     /// # Errors
     /// Fails before dispatch for invalid viewports, scrollbar input,
     /// unsupported hit geometry, and layout or font errors. Execution stops can interrupt a sequence
     /// after earlier listeners have run. An error clears any pending press.
     pub fn mouse(&mut self, viewport: Viewport, font: &mut impl Font, input: MouseInput) -> Result<(), Error> {
-        let pressed = self.scripts.pressed.take();
+        let result = self.dispatch_mouse(viewport, font, input);
+        if result.is_err() { self.loaded.tree.nodes().take_press(); }
+        if result.is_err() || matches!(input.action(), MouseAction::Release { .. }) {
+            self.scripts.press_count = 0;
+        }
+        result
+    }
+
+    fn dispatch_mouse(&mut self, viewport: Viewport, font: &mut impl Font, input: MouseInput) -> Result<(), Error> {
         let target = match self.hit_test(viewport, font, input.x(), input.y())? {
             Some(node) => node.get() as usize,
             None => {
@@ -52,21 +62,17 @@ impl Page<'_> {
             })
         };
         match input.action() {
-            MouseAction::Move => {
-                send(target, MouseKind::Move, 0)?;
-                self.scripts.pressed = pressed;
-            }
+            MouseAction::Move => send(target, MouseKind::Move, 0)?,
             MouseAction::Press { click_count } => {
-                let key = self.loaded.tree.node(target)?.key();
+                self.loaded.tree.nodes().begin_press(target)?;
                 send(target, MouseKind::Down, click_count)?;
-                self.scripts.pressed = Some(Press { target: key, count: click_count });
+                self.scripts.press_count = click_count;
             }
             MouseAction::Release { .. } => {
-                let count = pressed.as_ref().map_or(0, |press| press.count);
+                let count = self.scripts.press_count;
                 let released = self.loaded.tree.node(target)?.key();
                 send(target, MouseKind::Up, count)?;
-                if let Some(press) = pressed && count != 0 {
-                    let Some(down) = self.target_position(press.target)? else { return Ok(()) };
+                if let Some(down) = self.loaded.tree.nodes().take_press() && count != 0 {
                     let Some(up) = self.target_position(released)? else { return Ok(()) };
                     let common = self.common_ancestor(down, up)?;
                     let clicked = self.loaded.tree.node(common)?.key();

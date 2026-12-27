@@ -5,6 +5,8 @@ use js_engine::{
 
 cell! { struct DomException: JsError {} }
 
+const HIERARCHY: &str = "HierarchyRequestError";
+const NOT_FOUND: &str = "NotFoundError";
 const INVALID_CHARACTER: &str = "InvalidCharacterError";
 const SYNTAX: &str = "SyntaxError";
 const SECURITY: &str = "SecurityError";
@@ -14,12 +16,12 @@ const QUOTA: &str = "QuotaExceededError";
 const LEGACY: &[(&str, Option<&str>)] = &[
     ("INDEX_SIZE_ERR", Some("IndexSizeError")),
     ("DOMSTRING_SIZE_ERR", None),
-    ("HIERARCHY_REQUEST_ERR", Some("HierarchyRequestError")),
+    ("HIERARCHY_REQUEST_ERR", Some(HIERARCHY)),
     ("WRONG_DOCUMENT_ERR", Some("WrongDocumentError")),
     ("INVALID_CHARACTER_ERR", Some(INVALID_CHARACTER)),
     ("NO_DATA_ALLOWED_ERR", None),
     ("NO_MODIFICATION_ALLOWED_ERR", Some("NoModificationAllowedError")),
-    ("NOT_FOUND_ERR", Some("NotFoundError")),
+    ("NOT_FOUND_ERR", Some(NOT_FOUND)),
     ("NOT_SUPPORTED_ERR", Some("NotSupportedError")),
     ("INUSE_ATTRIBUTE_ERR", Some("InUseAttributeError")),
     ("INVALID_STATE_ERR", Some("InvalidStateError")),
@@ -54,6 +56,14 @@ fn code(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 fn create(cx: &Context, prototype: Value, message: Value, name: Value) -> JsResult<Value> {
     let base = JsError::new(cx.object_base(prototype, None)?, name, message, Value::undefined());
     Ok(cx.heap().try_alloc(DomException::new(base))?.into())
+}
+
+pub(super) fn hierarchy(cx: &Context, prototype: Value) -> JsResult<Value> {
+    create(cx, prototype, cx.string("The node cannot be inserted here.")?, cx.string(HIERARCHY)?)
+}
+
+pub(super) fn not_found(cx: &Context, prototype: Value) -> JsResult<Value> {
+    create(cx, prototype, cx.string("The reference is not a child of this node.")?, cx.string(NOT_FOUND)?)
 }
 
 pub(super) fn invalid_character(cx: &Context, prototype: Value) -> JsResult<Value> {
