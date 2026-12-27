@@ -18,7 +18,8 @@ out=${TMPDIR:?set TMPDIR to checkout scratch}/libweb-probe
 fonts="file://$build/share/Lagom/fonts"
 if [ "$mode" = --static-page ]; then
     : "${CPU_SLOT_COUNT:?run under agent-admit and cpu-slot}"
-    test "$(hostname)" = threadripper || fail "static page requires Threadripper"
+    machine=$(uname -n)
+    test "$machine" = threadripper || fail "static page requires Threadripper"
     case "$TMPDIR" in /*/.work/tmp|*/.work/tmp/*) ;; *) fail "expected absolute checkout scratch" ;; esac
     command -v llvm-ar >/dev/null || fail "missing llvm-ar"
     out=$TMPDIR/libweb-static
@@ -46,7 +47,17 @@ fi
 mkdir -p "$out"
 if [ "$mode" = --static-page ]; then
     stage=$(mktemp -d "$out/build.XXXXXXXX")
+    interrupted() {
+        trap - EXIT
+        trap ':' HUP INT QUIT TERM
+        rm -rf "$stage" || echo "libweb-probe: could not remove $stage" >&2
+        exec kill "-$1" "$$"
+    }
     trap 'rm -rf "$stage"' EXIT
+    trap 'interrupted HUP' HUP
+    trap 'interrupted INT' INT
+    trap 'interrupted QUIT' QUIT
+    trap 'interrupted TERM' TERM
     cd "$stage"
 else
     cd "$out"
