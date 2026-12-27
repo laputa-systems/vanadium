@@ -96,6 +96,10 @@ int main(void)
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);
     CHECK(lb_response(page, id, 404, NULL, 0) == 0);
     EVAL("target.textContent", "404:");
+    EVAL("send('/stock?item=coffee')", "404:");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);
+    CHECK(n == strlen("/stock?item=coffee") && !memcmp(result, "/stock?item=coffee", n));
+    CHECK(lb_network_error(page, id) == 0);
     lb_close(page);
     puts("PASS");
     return 0;

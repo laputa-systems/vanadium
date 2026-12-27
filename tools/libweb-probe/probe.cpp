@@ -35,7 +35,15 @@
 #include <string.h>
 
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+#    include <LibWeb/DOM/Element.h>
+#    include <LibWeb/Layout/Node.h>
+#    include <LibWeb/Layout/NodeArena.h>
+#    include <LibWeb/Layout/RenderDocument.h>
+#    include <LibWeb/Painting/BoxViews.h>
+#    include <LibWebCommon/Page/InputEvent.h>
+#    include <math.h>
 extern "C" void lb_begin_loading(Web::DOM::Document&);
+extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t, Web::DOM::Node const**);
 extern "C" int lb_read_script(Web::HTML::ClassicScript&, void*, lb_emit);
 #endif
 
@@ -43,6 +51,8 @@ struct lb_page {
     GC::Root<Web::HTML::LocalTraversableNavigable> traversable;
     GC::Root<Web::DOM::Document> document;
     bool primary_down { false };
+    unsigned width { LB_WIDTH };
+    unsigned height { LB_HEIGHT };
 };
 
 static lb_page active;
@@ -112,12 +122,15 @@ lb_page* lb_open(uint8_t const* html, size_t length)
     opened = true;
     active.document->remove_all_children();
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    if (active.document->url().scheme() == "http"sv) {
+    if (active.document->url().scheme() == "http"sv || active.document->url().scheme() == "data"sv) {
         active.document->set_is_initial_about_blank(false);
         lb_begin_loading(*active.document);
     }
 #endif
     active.document->parse_html_from_a_string(input.value());
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    pump_requests();
+#endif
     active.document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return &active;
 }
@@ -165,8 +178,177 @@ int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* contex
     auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, input.release_value(),
         document.relevant_settings_object(), document.url());
     int status = lb_read_script(*script, context, emit);
+    pump_requests();
     document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return status;
+}
+
+int lb_viewport(lb_page* page, uint32_t width, uint32_t height, lb_metrics* metrics)
+{
+    if (!is_open_page(page) || !metrics || !width || !height || static_cast<uint64_t>(width) * height > 2097152)
+        return 1;
+    auto& document = *page->document;
+    auto& view = *page->traversable;
+    unsigned client_width = width;
+    unsigned client_height = height;
+    if (width == page->width && height == page->height) {
+        client_width = view.viewport_size().width().to_int();
+        client_height = view.viewport_size().height().to_int();
+    }
+
+    // web-protocol reserves classic gutters. Reflow at most once for each
+    // axis. Keep a gutter until the outer viewport changes.
+    for (;;) {
+        if (!client_width || !client_height)
+            return 2;
+        view.set_viewport_size({ static_cast<int>(client_width), static_cast<int>(client_height) });
+        Web::Layout::ForcedReadScope read { document };
+        document.update_layout(Web::DOM::UpdateLayoutReason::ProcessScreenshot);
+        auto const* root = document.layout_node(read);
+        if (!root || !document.has_committed_viewport_box())
+            return 2;
+        auto overflow = Web::Painting::scrollable_overflow_rect(*root);
+        if (!overflow.has_value())
+            return 2;
+        auto rect = document.page().enclosing_device_rect(*overflow);
+        auto content_width = max(client_width, static_cast<unsigned>(rect.width().value()));
+        auto content_height = max(client_height, static_cast<unsigned>(rect.height().value()));
+        if (content_height > client_height && client_width == width) {
+            client_width = width > 15 ? width - 15 : 0;
+            continue;
+        }
+        if (content_width > client_width && client_height == height) {
+            client_height = height > 15 ? height - 15 : 0;
+            continue;
+        }
+        auto offset = view.viewport_scroll_offset();
+        if (offset.x() < 0 || offset.y() < 0 || content_width > 16000000 || content_height > 16000000)
+            return 2;
+        *metrics = { client_width, client_height, content_width, content_height,
+            static_cast<unsigned>(offset.x().to_int()), static_cast<unsigned>(offset.y().to_int()) };
+        page->width = width;
+        page->height = height;
+        return 0;
+    }
+}
+
+static Web::DOM::Node* node_at(Web::DOM::Document& document, uint32_t index)
+{
+    Web::DOM::Node* node = &document;
+    for (uint32_t i = 0; node && i < index; ++i)
+        node = node->next_in_pre_order();
+    return node;
+}
+
+int lb_query(lb_page* page, uint32_t scope, uint16_t const* selector, size_t length, uint32_t* index)
+{
+    if (!is_open_page(page) || !selector || !index || length > 65536)
+        return 1;
+    *index = 0;
+    auto& document = *page->document;
+    auto* start = node_at(document, scope);
+    if (!start || (scope && !is<Web::DOM::Element>(*start)))
+        return 2;
+    Web::DOM::Node const* selected = nullptr;
+    if (!lb_query_selector(*start, selector, length, &selected))
+        return 2;
+    if (!selected)
+        return 0;
+    uint32_t position = 0;
+    for (Web::DOM::Node* node = &document; node; node = node->next_in_pre_order()) {
+        if (node == selected) {
+            *index = position;
+            return 0;
+        }
+        if (position == UINT32_MAX)
+            return 2;
+        ++position;
+    }
+    return 2;
+}
+
+int lb_bounds(lb_page* page, uint32_t index, lb_rect* out)
+{
+    if (!is_open_page(page) || !index || !out)
+        return 1;
+    auto& document = *page->document;
+    Web::Layout::ForcedReadScope read { document };
+    document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+    auto* node = node_at(document, index);
+    if (!node || !is<Web::DOM::Element>(*node))
+        return 2;
+    auto* layout = node->layout_node(read);
+    if (!layout || !Web::Painting::has_committed_box(*layout))
+        return 2;
+    auto rect = Web::Painting::bounding_client_rect(*layout, Web::Painting::viewport_mapping(document));
+    *out = { rect.x().to_double(), rect.y().to_double(), rect.width().to_double(), rect.height().to_double() };
+    return 0;
+}
+
+int lb_scroll(lb_page* page, uint32_t x, uint32_t y)
+{
+    if (!is_open_page(page))
+        return 1;
+    lb_metrics metrics;
+    if (lb_viewport(page, page->width, page->height, &metrics))
+        return 2;
+    x = min(x, metrics.content_width - metrics.client_width);
+    y = min(y, metrics.content_height - metrics.client_height);
+    page->traversable->store_viewport_scroll_offset(*page->document, { static_cast<int>(x), static_cast<int>(y) });
+    return 0;
+}
+
+int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y)
+{
+    if (!is_open_page(page) || !isfinite(delta_x) || !isfinite(delta_y) || fabs(delta_x) > 16000000 || fabs(delta_y) > 16000000)
+        return 1;
+    auto size = page->traversable->viewport_size();
+    if (!(x >= 0 && x < size.width().to_double() && y >= 0 && y < size.height().to_double()))
+        return 1;
+    Web::DevicePixelPoint point { static_cast<int>(x), static_cast<int>(y) };
+    Web::MouseEvent event {
+        .type = Web::MouseEvent::Type::MouseWheel,
+        .position = point,
+        .screen_position = point,
+        .wheel_delta_x = delta_x,
+        .wheel_delta_y = delta_y,
+        .wheel_delta_precision = Web::WheelDeltaPrecision::Precise,
+    };
+    auto& view = *page->traversable;
+    auto result = page->document->page().handle_mousewheel(view, event, nullptr, nullptr);
+    // Bindings/Rust/src/page/pointers/wheel.rs leaves the default action
+    // to the host when the document has no compositor. Listeners may have
+    // canceled the event or changed the scroll range.
+    if (result == Web::EventResult::Accepted && !view.has_compositor_context()) {
+        lb_metrics metrics;
+        if (lb_viewport(page, page->width, page->height, &metrics))
+            return 2;
+        auto offset = view.viewport_scroll_offset();
+        auto new_x = clamp(offset.x().to_double() + delta_x, 0., static_cast<double>(metrics.content_width - metrics.client_width));
+        auto new_y = clamp(offset.y().to_double() + delta_y, 0., static_cast<double>(metrics.content_height - metrics.client_height));
+        view.store_viewport_scroll_offset(*page->document, { Web::CSSPixels::nearest_value_for(new_x), Web::CSSPixels::nearest_value_for(new_y) });
+    }
+    pump_requests();
+    return result == Web::EventResult::Dropped ? 2 : 0;
+}
+
+int lb_capture(lb_page* page, uint32_t width, uint32_t height, uint8_t* output, size_t capacity, size_t* written)
+{
+    if (!is_open_page(page) || !output || !written || static_cast<uint64_t>(width) * height > 2097152)
+        return 1;
+    *written = 0;
+    lb_metrics metrics;
+    if (lb_viewport(page, page->width, page->height, &metrics) || width != metrics.content_width || height != metrics.content_height)
+        return 2;
+    auto bytes = static_cast<size_t>(width) * height * 4;
+    if (capacity < bytes) {
+        *written = bytes;
+        return 3;
+    }
+    if (!rasterize_at(*page->document, output, width, height, true))
+        return 2;
+    *written = bytes;
+    return 0;
 }
 #endif
 
@@ -174,7 +356,8 @@ int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_
 {
     if (page != &active || !opened || !active.document || click_count > 255)
         return 1;
-    if (!(x >= 0 && x < LB_WIDTH && y >= 0 && y < LB_HEIGHT))
+    auto size = page->traversable->viewport_size();
+    if (!(x >= 0 && x < size.width().to_double() && y >= 0 && y < size.height().to_double()))
         return 1;
 
     auto& target = page->document->page();
@@ -203,6 +386,9 @@ int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_
     default:
         return 1;
     }
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    pump_requests();
+#endif
     return result == Web::EventResult::Dropped ? 2 : 0;
 }
 
@@ -225,12 +411,16 @@ int lb_render(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
     *written = 0;
     if (page != &active || !opened || !active.document || !output)
         return 1;
-    constexpr size_t size = LB_WIDTH * LB_HEIGHT * 4;
+    size_t size = static_cast<size_t>(page->width) * page->height * 4;
     if (capacity < size) {
         *written = size;
         return 3;
     }
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    if (!rasterize_at(*page->document, output, page->width, page->height, false))
+#else
     if (!rasterize(*page->document, output))
+#endif
         return 2;
     *written = size;
     return 0;

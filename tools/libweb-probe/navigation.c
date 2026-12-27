@@ -33,18 +33,64 @@ static bool reject_child(void* context, const struct lb_node* node)
     return node->type == 9 && node->id == node->parent;
 }
 
+static bool deny;
+static int32_t service(const struct lb_service_request* request, void* context, lb_text emit)
+{
+    if (deny)
+        return -2;
+    const uint16_t value[] = { 0xd800 };
+    switch (request->operation) {
+    case LB_READ_COOKIE: {
+        const uint16_t line[] = { 'a', '=', '1' };
+        return emit(context, line, 3) && !emit(context, line, 3) ? 0 : -5;
+    }
+    case LB_LENGTH: return 1;
+    case LB_KEY: return request->index ? -1 : emit(context, value, 1) ? 0 : -5;
+    case LB_GET:
+        return request->key_length == 1 && *request->key == *value ? (emit(context, value, 1) ? 0 : -5) : -1;
+    case LB_SET:
+        return request->key_length == 1 && !request->value_length ? -3 : -5;
+    case LB_WRITE_COOKIE: return -4;
+    default: return -5;
+    }
+}
+
+static unsigned resources;
+static bool fetch(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+{
+    if (!resources && kind == LB_STYLE && size == 9 && !memcmp(path, "/test.css", size)) {
+        ++resources;
+        return emit(context, INPUT("#sheet{width:31px}"));
+    }
+    if (resources == 1 && kind == LB_CLASSIC_SCRIPT && size == 8 && !memcmp(path, "/test.js", size)) {
+        ++resources;
+        return emit(context, INPUT("let resourceWidth = document.getElementById('sheet').offsetWidth;"));
+    }
+    return false;
+}
+
 int main(void)
 {
     CHECK(lb_initialize() == 0);
+    CHECK(lb_install_services(service));
+    CHECK(!lb_install_services(service));
+    CHECK(!lb_install_resources(NULL));
+    CHECK(lb_install_resources(fetch));
+    CHECK(!lb_install_resources(fetch));
     CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
     struct lb_page* page = lb_open(INPUT("<!doctype html><script>let state = document.readyState, count = 0;"
         "document.addEventListener('DOMContentLoaded', () => state += document.readyState);"
-        "window.addEventListener('load', () => state += document.readyState);</script>"));
+        "window.addEventListener('load', () => state += document.readyState);</script>"
+        "<link rel=stylesheet href=test.css><div id=sheet></div><script src=test.js></script>"
+        "<script>let observedWidth=String(resourceWidth)</script>"));
     CHECK(page);
     uint64_t serial;
     uint8_t result[128];
     size_t size;
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(resources == 2);
+    CHECK(lb_eval(page, INPUT("observedWidth"), result, sizeof(result), &size) == 0);
+    CHECK(size == 2 && !memcmp(result, "31", size));
     CHECK(lb_eval(page, INPUT("state"), result, sizeof(result), &size) == 0);
     CHECK(size == strlen("loadinginteractivecomplete") && !memcmp(result, "loadinginteractivecomplete", size));
     size_t allocated, used, nodes, listeners;
@@ -66,9 +112,30 @@ int main(void)
     index = 0;
     CHECK(lb_inspect(page, INPUT("new Proxy({}, {ownKeys() { ++count; return [] }})"), &index, inspect) == 2 && !index);
     CHECK(lb_inspect(page, INPUT("throw 'failure'"), &index, inspect) == 4 && !index);
+    CHECK(lb_inspect(page, INPUT("({nested:{}})"), &index, inspect) == 2 && index == 1);
+    CHECK(lb_inspect(page, INPUT("\xff"), &index, inspect) == 1 && index == 1);
     bool observed = false;
     CHECK(lb_inspect(page, INPUT("++count; false"), &observed, stop) == 2 && observed);
     CHECK(lb_eval(page, INPUT("String(count)"), result, sizeof(result), &size) == 0 && size == 1 && *result == '2');
+    CHECK(lb_eval(page, INPUT("let s=localStorage; document.cookie + '|' + s.length + '|' + s.key(1)"
+        " + '|' + s.getItem('') + '|' + (s.getItem(s.key(0))==='\\ud800')"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("a=1|1|null|null|true") && !memcmp(result, "a=1|1|null|null|true", size));
+    CHECK(lb_eval(page, INPUT("try{s.setItem('a','')}catch(e){e.name}"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("QuotaExceededError") && !memcmp(result, "QuotaExceededError", size));
+    CHECK(lb_eval(page, INPUT("try{document.cookie='x=1'}catch(e){e.name}"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("RangeError") && !memcmp(result, "RangeError", size));
+    deny = true;
+    CHECK(lb_eval(page, INPUT("try{s.length}catch(e){e.name}"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("SecurityError") && !memcmp(result, "SecurityError", size));
+    struct lb_metrics metrics;
+    CHECK(lb_viewport(page, 0, 1, &metrics) == 1 && lb_viewport(page, 2048, 2048, &metrics) == 1);
+    CHECK(lb_viewport(page, 480, 300, &metrics) == 0);
+    CHECK(metrics.client_width == 480 && metrics.client_height == 300 && !metrics.x && !metrics.y);
+    CHECK(lb_render(page, result, sizeof(result), &size) == 3 && size == 480 * 300 * 4);
+    CHECK(lb_mouse(page, 480, 1, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_eval(page, INPUT("document.body.style.height='720px'"), result, sizeof(result), &size) == 0);
+    CHECK(lb_viewport(page, 800, 600, &metrics) == 0);
+    CHECK(metrics.client_width == 785 && metrics.content_width == 785 && metrics.content_height >= 720);
     lb_close(page);
     puts("PASS navigation");
     return 0;
