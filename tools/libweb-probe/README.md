@@ -27,11 +27,18 @@ transitive dependencies. Absolute build paths are embedded in the probe.
 
 Use [probe.h](probe.h) on one thread in a fresh process. Initialization
 disables both JITs before creating the agent, installs an event loop and
-fonts, and creates an empty 800 by 600 page. Each HTML or script input is
-limited to 1 MiB of UTF-8. The document and traversable are GC roots through
-close. The smoke test expects width 27, then `true:live:43` and serialized
-HTML with the doctype and changed text. It checks invalid input, a
-non-string completion, a short buffer and use after close.
+fonts, and creates an empty 800 by 600 page. The traversable factory sets
+up the initial realm for `about:blank`. The probe retains that URL and
+opaque origin. It prepares the built-in stylesheets, lays out the initial
+document to measure fonts and runs `void document;` to resolve the lazy
+document bindings. This fixed script creates no globals or nodes.
+
+Each HTML or script input is limited to 1 MiB of UTF-8. The document and
+traversable are GC roots through close. The smoke test checks the exact
+serialized tree before the first caller script, then expects width 27,
+`true:live:43` and serialized HTML with the doctype and changed text.
+It checks invalid input, a non-string completion, a short buffer and use
+after close.
 
 Closing destroys the traversable and releases both roots. The window agent
 lives until process exit. Ladybird's `shut_down_agent` rejects window agents.
@@ -43,6 +50,13 @@ The standalone smoke trace showed host file opens including fonts and cgroup
 metadata, two memfds, one thread clone, and executable file mappings. No
 anonymous executable mapping, executable mprotect or connect was observed.
 This does not establish that page operations fit a confined host.
+
+In a separate system-allocator build at the same pin, a smoke run under
+`strace -f -k` attributed 24 getrandom calls, 32 open or openat calls,
+two memfd creations and one thread clone to `lb_initialize`. The loader
+also opened files before initialization. No further calls in these groups
+or connect calls appeared after initialization for this fixture. Other
+fonts, scripts or interfaces can still require resources on first use.
 
 The page setup follows Ladybird's `Tests/LibWeb/TestInlineStyle.cpp` and
 includes its `TestPageClient.h` directly. See [the upstream license](LICENSE.ladybird).
