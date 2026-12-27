@@ -2,9 +2,9 @@
 
 ## Status
 
-**2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. Continue W1, D1 and the page protocol while H4 waits for independent heap review.
+**2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. Run [E1](#engine-selection) next. Defer H4 and broader JavaScript dispatch until the engine comparison and independent heap review are resolved. Continue W1 and the shared page protocol.
 
-At `06771e6`, all 93004 JavaScript cases had the same results as the previous full run at `6ae3dc6`. The same 28349 passed, 64655 remain unsupported and all 173 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
+At `38344ee`, all 93004 JavaScript cases had the same results as the previous full run at `06771e6`. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
 
@@ -54,6 +54,7 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 | H1 | Harness, pinned sources, tables and controls | done |
 | H2 | Architecture contract, reviewed by a second strong agent | accepted |
 | H3 | [The core](#h3-the-core), by strong agents | done |
+| E1 | [Compare the cohesive engine, reduced fork and control](#engine-selection) | Only for a change to product requirements |
 | H4 | Dry run of the worker loop, then [a pilot](#h4-the-pilot) with four worker lanes on 12 builtin units | Only after a second failure |
 | H5 | Every admitted test262 case; add V8's mjsunit as a second suite; run test262 once with `vsh` linked to Crabc | |
 | H6 | Intl for en-US, then Wasm | |
@@ -61,6 +62,47 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 The pilot passes when 8 of 12 units land, no landed case is later lost, the coordinator edits no worker code and review finds no gamed result. Otherwise fix the briefs or the crate borders and repeat once. After a second failure, stop for the owner. If it passes, go on.
 
 DOM, CSS and layout are steps W1 and D1 in Manganese's roadmap. They use this repository and this loop.
+
+### Engine selection
+
+Compare the existing runtime with [Ladybird at the pinned revision](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
+before H4. Manganese owns the [product comparison](https://github.com/laputa-systems/manganese/blob/main/docs/roadmap.md#engine-selection).
+Try retaining LibWeb, LibJS, LibGC and LibWasm together first. The goal
+is the least remaining work to a qualified browser. Treat the current
+engine as the control, the reduced browser fork as an alternative and
+Ladybird as the first source for ports that can stand alone.
+
+1. Build the pinned LibJS runner. Replay the admitted test262 files in
+   the same modes, with the same helpers, negative phases and async
+   completion rules. Match by case ID. Report unrun and incomparable
+   cases explicitly. Published file totals, a native runner and the
+   embedded runtime are three different measurements. Keep the protected
+   passes and the frozen denominator unchanged.
+2. Exercise the complete page path through the typed protocol. Show
+   that scripts, DOM identity, layout, input, paint and async callbacks
+   use the same live document. Inventory every required host call,
+   thread, executable mapping, allocator, foreign ABI and generated
+   dependency. Exercise cancellation, navigation and teardown. A test
+   requiring the upstream browser to own the network or storage leaves
+   the embedding question open.
+3. For any subsystem kept separately, start with a compiled donor
+   experiment. Try Ladybird's tree builder on the live DOM without a
+   projection step. Check the Wasm module reader and validator separately
+   from execution, the JS bindings and code generation. Measure CSS
+   syntax together with recovery and computed values. Only assign
+   disjoint, dependency-ready ports after identifying the integration
+   boundary. Retain upstream notices, provenance and applicable tests.
+4. Record measured results, remaining replacements and upstream update
+   costs here. Select a single runtime, object model and heap. If the
+   runtime changes, review its collector, host interface and build
+   constraints before replacing the pilot plan. For this runtime the
+   independent heap review and fixed pilot still apply. A compiler
+   comparison does not authorize executable mappings or an optimization
+   campaign.
+
+Keep the current architecture contract and controls intact throughout.
+Changes to the product requirements need owner approval. Continue W1,
+page protocol and real application checks that serve the comparison.
 
 ### Web qualification
 
@@ -376,7 +418,7 @@ The 12 units were chosen before any code exists, to cover different ways to fail
 Measure from H3 on, but only to notice a wrong design early. Nothing waits for these numbers, and no unit is judged by them.
 
 - **Scripts:** the shell suites of Ladybird's [js-benchmarks](https://github.com/LadybirdBrowser/js-benchmarks), such as SunSpider, Kraken, Octane, GarBench and AsyncBench. The repository states no licence, so pin and fetch it like the other sources and never commit its files.
-- **Reference:** Node with `--jitless`, which is V8's interpreter alone, and Node as it is. Add Ladybird when Manganese's P4 builds it.
+- **Reference:** Node with `--jitless`, which is V8's interpreter alone, and Node as it is. Use the pinned LibJS runner from E1 when the invocation is comparable.
 - **When:** at the end of H3, H4, H5 and H6. Write time, peak memory, processors, load of the host and spread of repeated runs into the commit message, and the conclusion here.
 - **Look into it** when a suite takes more than three times as long as `--jitless`. That number is a first guess.
 
@@ -417,7 +459,7 @@ Of the pinned suite, 93,004 cases in 48,427 tests are admitted. The rest is left
 - `tools/climb/tests/harness.rs` runs engines that cheat: always success, always SyntaxError, recognising a path, reading a test's metadata, answering only negative tests. It also covers hangs, crashes, early exits, edited suites, edited tables, and units that stray or are unfinished. All are caught.
 - Node 26.14.0 behind `tools/climb/tests/node-shell.mjs` passed all 1,045 cases of `built-ins/Map`, `built-ins/Promise/all`, `language/statements/for-in`, `harness` and `annexB/language/literals` on 2026-12-25. After the harness began to hide metadata, it passed 659 of 660 cases of `harness`, `language/comments`, `built-ins/Map/groupBy` and `built-ins/Function/prototype/toString`; the other is a module, which the adapter does not support.
 - On Threadripper (x86-64 Alpine), the full suite against Node took 4 min 23 s on 20 processors and 0.8 GB, on 2026-12-26: 91,278 of 93,004 cases passed. The adapter lacks modules (713 cases) and dynamic import (about 560 failures). Most of the other 450 failures are features newer than Node's V8 14.6, such as `Iterator.zip`. The rest were not looked at one by one.
-- LibJS, Ladybird's engine, passes 48,405 of the 48,427 admitted tests. This joins the list with [its published results](https://github.com/LadybirdBrowser/libjs-data) of 2026-12-26, which use a newer test262. So the list is reachable, and test262 does not rank engines at that level.
+- A historical file-level comparison matched 48,405 of the 48,427 admitted files to passes in [Ladybird's published results](https://github.com/LadybirdBrowser/libjs-data) of 2026-12-26, which use a newer test262. It cannot give a pass count for the 93,004 individual cases on the pinned build.
 
 To grade Node yourself, put this in an executable file and pass it to `climb run --engine FILE`:
 
