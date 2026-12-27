@@ -9,7 +9,8 @@ Use `make web T=PATH` to diagnose a WPT document or directory.
 `make contracts` runs the reviewed [documents](../conformance/web-contracts.tsv)
 that must keep passing. Exercise the algorithm in crate tests, including
 the observed failure and a boundary. Check the shell or a browser client
-as appropriate. An area needs a reviewed contract before it can close.
+as appropriate. To close an area, run every applicable case for it.
+The owning unit must pass those cases as well as the reviewed contracts.
 Never edit the tables from a worker lane.
 
 1. **Read** `make brief U=UNIT`. It lists your files, the V8 files to port and your cases.

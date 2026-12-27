@@ -133,7 +133,7 @@ pub fn brief(name: &str) -> Done {
         println!("\nRead docs/page-shell.md. WPT root: {}", project.layout.source("wpt").display());
         let mut assigned = false;
         for area in project.areas.iter().filter(|a| a.unit == name) {
-            println!("WPT {}: {} contract documents. Canary: {} {}. Run make web T={}",
+            println!("WPT {}: {} contract documents. To close: {} applicable {}. Run make web T={}",
                 area.path, area.contracts(), area.required(), area.kind(), area.path);
             assigned = true;
         }
@@ -258,9 +258,11 @@ pub fn unit(name: &str, options: &Options) -> Done {
     for area in project.areas.iter().filter(|a| a.unit == name && a.contracts() == 0) {
         problems.push(format!("{} needs a reviewed WPT contract for {}", area.path, area.kind()));
     }
-    if !project.areas.is_empty() && (options.land || project.areas.iter().any(|a| a.unit == name)) {
+    let closing_area = project.areas.iter().any(|a| a.unit == name);
+    if !project.areas.is_empty() && (options.land || closing_area) {
         let shell = project.layout.root.join("target/debug/wsh");
-        if !web::grade(&project.layout, &project.areas, Selection::Contracts, &shell, options)? {
+        let selection = if closing_area { Selection::Closing(name) } else { Selection::Contracts };
+        if !web::grade(&project.layout, &project.areas, selection, &shell, options)? {
             problems.push("WPT requirements not met".into());
         }
     }

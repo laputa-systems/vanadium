@@ -117,6 +117,15 @@ This diagnostic still exits unsuccessfully for incomplete coverage.
 Its denominator, documents and pass rules are unchanged. Never interpret
 an unsupported control as a run of failing browser algorithms.
 
+The full run reports the fraction of applicable cases passing in each
+[area](../conformance/web.tsv). Each area is a path and protocol.
+Count how many pass every applicable case. Average the area fractions
+with equal weight, so a large set of Range assertions cannot dwarf a
+smaller feature. A control failure earns no passes for that protocol
+and does not shrink the denominator. A partial run cannot give an
+overall score. Neither a percentage nor an area score establishes
+product readiness.
+
     agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make contracts
 
 This blocking run selects exact (protocol, document) pairs from the
@@ -129,14 +138,19 @@ The grader gives the engine the document and resource tree. It keeps
 the target separate. Each protocol starts with a temporary control page.
 Failing that control invalidates all passes for its protocol.
 
-For release, check the same documents after verifying area coverage
-and the [landing ledger](coordinating.md).
+An area unit must also pass every applicable case in its areas before
+it can land. For release, verify all areas and the [landing ledger](coordinating.md)
+and run every applicable case again.
 
     agent-admit --memory-max 2G --wait 10m -- cpu-slot run --cpus 3 -- make qualify-web
 
-This fails if any area lacks contracts or has an open unit, even if
-`make contracts` succeeds. Neither command replaces the full canary
-or the browser's integration checks.
+This fails if any area lacks a reviewed contract or has an open unit.
+Every Hydrogen or standard row in the verified targets is applicable,
+including rows outside the short contract list. Skip documents that
+only contain observations at qualification. The full canary still
+runs them. Preserve all names in a mixed document. No selection can
+excuse a missing report, an unsupported feature or a failed control
+for an applicable case. Run browser integration checks separately.
 
 For `testharness`, the control has two fresh names. It expects one
 correct pass and one correct assertion failure. Every document must

@@ -27,7 +27,7 @@ Work:
   run [SELECTOR...]  run the cases below suite paths, or all cases
   web [PATH...]      grade WPT documents below each path, or the full recorded target
   contracts          grade the protected WPT documents
-  qualify-web        require every area unit to have landed and regrade all contracts
+  qualify-web        require landed areas and regrade every applicable WPT case
   show CASE          run one case and print its source path and output
 Project:
   status             print progress by unit and in total

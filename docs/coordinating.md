@@ -59,16 +59,19 @@ the area's unit lands. So do `make land` and a full `make run`.
 Use one row per protocol and path. A case can enter only with a
 passing control and a verified result. Review additions alongside
 the consumer or algorithm they specify. Keep all accepted rows.
-Area units run these contracts during `make unit` and may close
-only after every assigned area has a contract. A nonempty selection
-alone cannot establish an area is implemented. Review the coverage
-of each kept operation and its client before accepting the unit.
+Area units run these contracts during `make unit`. They also have to
+pass every applicable case in every assigned area. The verified target
+marks these cases as Hydrogen or standard. Keep the observation rows.
+A missing implementation or control never changes applicability.
+Review the coverage of each kept operation and its client before
+accepting the unit.
 
 At release, run `make qualify-web` against the candidate. It requires
 a reviewed contract for each area, all corresponding units in the
-landing ledger and a fresh pass of the protected documents. An open
-unit blocks release even when all listed examples already pass. Publish
-the full canary results and run the product journeys separately.
+landing ledger and a fresh pass of all applicable cases. Record the
+number of areas with all cases passing and the equal-area mean from
+the full canary. Publish the raw counts too. Run the product journeys
+separately.
 
 The port ledger (`target/debug/climb ledger`) comes from the header lines of the engine's files. It shows progress. Cases decide when work is done.
 

@@ -144,6 +144,13 @@ enum Expected<'a> {
 }
 
 impl Expected<'_> {
+    fn applicable(&self) -> bool {
+        match self {
+            Self::Tests(cases) => cases.values().any(|&basis| basis != Basis::Observe),
+            Self::Reference { basis, .. } => *basis != Basis::Observe,
+        }
+    }
+
     fn count(&self, total: &mut Counts) {
         total.documents += 1;
         match self {
@@ -473,9 +480,9 @@ impl Score {
         let (p, t) = (&self.passed, &self.total);
         println!(
             "{area}: {}/{} documents reported, {} unsupported, {} invalid or unproven; \
-             hydrogen {}/{}, standard {}/{}, observed {}/{}",
+             hydrogen {}/{}, standard {}/{}, observed {}/{}, applicable {}/{}",
             p.documents, t.documents, self.unsupported, self.failed, p.hydrogen, t.hydrogen,
-            p.standard, t.standard, p.observe, t.observe,
+            p.standard, t.standard, p.observe, t.observe, p.required(), t.required(),
         );
     }
 }
@@ -483,6 +490,7 @@ impl Score {
 pub enum Selection<'a> {
     Corpus(&'a [String]),
     Contracts,
+    Closing(&'a str),
     Qualification,
 }
 
@@ -491,14 +499,16 @@ pub fn grade(
 ) -> Result<bool, String> {
     let selectors: &[_] = match selection {
         Selection::Corpus(paths) => paths,
-        Selection::Contracts | Selection::Qualification => &[],
+        Selection::Contracts | Selection::Closing(_) | Selection::Qualification => &[],
     };
     let root = layout.source("wpt");
     let revision = revision(layout)?;
     let mut targets = Vec::new();
     for protocol in [Protocol::Testharness, Protocol::Reftest] {
         let relevant = |area: &Area| area.protocol == protocol && match selection {
-            Selection::Contracts | Selection::Qualification => !area.contracts.is_empty(),
+            Selection::Qualification => true,
+            Selection::Contracts => !area.contracts.is_empty(),
+            Selection::Closing(unit) => unit == area.unit || !area.contracts.is_empty(),
             Selection::Corpus(paths) => paths.is_empty()
                 || paths.iter().any(|s| covers(s, &area.path) || covers(&area.path, s)),
         };
@@ -509,11 +519,16 @@ pub fn grade(
     let mut docs = BTreeMap::new();
     for (protocol, text) in &targets {
         for (path, expected) in documents(text, *protocol, &root, &revision, areas)? {
-            if matches!(selection, Selection::Contracts | Selection::Qualification)
-                && !areas.iter().any(|a| a.protocol == *protocol && a.contracts.contains(path)) {
-                continue;
-            }
-            docs.insert((path, *protocol), expected);
+            let keep = match selection {
+                Selection::Corpus(_) => true,
+                Selection::Qualification => expected.applicable(),
+                Selection::Closing(_) | Selection::Contracts => areas.iter().any(|area| {
+                    if area.protocol != *protocol || !covers(&area.path, path) { return false; }
+                    area.contracts.contains(path)
+                        || matches!(selection, Selection::Closing(unit) if unit == area.unit && expected.applicable())
+                }),
+            };
+            if keep { docs.insert((path, *protocol), expected); }
         }
     }
     for selector in selectors {
@@ -563,6 +578,24 @@ pub fn grade(
         score.print(&format!("{path} ({protocol:?})"));
         passed += score.passed.required();
         total += score.total.required();
+    }
+    if matches!(selection, Selection::Corpus([]) | Selection::Qualification) {
+        let mut full = 0;
+        let mut sum = 0.;
+        for area in areas {
+            let score = scores.get(&(area.path.as_str(), area.protocol)).ok_or("missing WPT area result")?;
+            let required = area.required();
+            if score.total.required() != required {
+                return Err(format!("{}: incomplete WPT denominator", area.path));
+            }
+            let passes = score.passed.required();
+            if passes == required { full += 1; }
+            sum += passes as f64 / required as f64;
+        }
+        let count = areas.len();
+        let mean = sum * 100. / count as f64;
+        let display = if full < count && mean >= 99.995 { "<100".into() } else { format!("{mean:.2}") };
+        println!("WPT areas: {full}/{count} pass every applicable case, equal-area mean {display}%");
     }
     println!("WPT: {passed}/{total} required cases passed in {} documents", selected.len());
     Ok(unproven.is_empty() && passed == total && scores.values().all(|s| s.passed.documents == s.total.documents))
