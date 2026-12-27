@@ -32,9 +32,10 @@ mod host_navigation {
     }
 
     /// # Safety
-    /// On the page thread borrow a connected document or element, a valid UTF-16
-    /// span and a distinct output slot. The returned pointer supports identity
-    /// comparison only, before any reentry into the page.
+    /// On the page thread borrow a connected document or element, a readable
+    /// UTF-16 span and a distinct output slot. The span must be aligned and
+    /// non-null even when empty. Only compare the returned pointer for identity
+    /// before any reentry into the page.
     // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lb_query_selector(

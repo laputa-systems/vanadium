@@ -45,7 +45,7 @@ int lb_inspect(struct lb_page*, const uint8_t* source, size_t length, void* cont
 // lb_open. Borrow all UTF-16 spans only for this call. Use the sink exactly
 // once to return a cookie, key or value. Never reenter the VM. Return 0 on
 // success (the key count for length), -1 missing, -2 denied, -3 quota,
-// -4 limit or -5 internal. Both callbacks must be non-null.
+// -4 limit or -5 internal. Installation rejects null and duplicate callbacks.
 enum lb_service {
     LB_READ_COOKIE, LB_WRITE_COOKIE, LB_LENGTH, LB_KEY, LB_GET, LB_SET, LB_REMOVE, LB_CLEAR,
 };

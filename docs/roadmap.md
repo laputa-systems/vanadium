@@ -4,7 +4,7 @@
 
 **2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) is in progress. Defer H4 and broader JavaScript dispatch until the engine comparison and independent heap review are resolved. Continue W1 and the shared page protocol.
 
-The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. Compare the shipping dependencies and memory limits before selecting a runtime.
+The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running. Compare the remaining shipping work before selecting a runtime.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
@@ -128,6 +128,23 @@ The experiment retains the syscall filter. LibGC reserves 32 GiB for
 the cell region. Even its minimum 16 GiB primitive cage has a separate
 32 GiB guard. The charged trial leaves those reservations intact.
 It cannot demonstrate a fit under the normal 384 MiB address limit.
+
+At `3914425` the probe asks for one GC marker. The matching Manganese
+overlay runs LibGC's deferred block reclamation on that thread too.
+A 24 MiB allocation had tried to start a worker under confinement.
+With both changes the ten-tab crawler passed under a 256 MiB pool,
+a 64 MiB leaf per renderer and a separate address growth limit.
+After filling 2, 8 and 24 MiB arrays, a 60 MiB fill exhausted one
+leaf. The browser reaped that page, kept its siblings and loaded a
+replacement. These limits are a local test configuration. The
+production memory policy and independent collector review remain open.
+
+Publish both SVG and MathML user agent sheets before confinement.
+This let the pinned WPT `dom/nodes/Attr-prefix.html` return all six
+passes through the browser where it previously timed out. New child
+contexts still need host support. A fresh environment ID requested
+entropy after confinement in `dom/abort/abort-signal-timeout.html`.
+No permission or protected case changed.
 
 1. Build the pinned LibJS runner. Replay the admitted test262 files in
    the same modes, with the same helpers, negative phases and async

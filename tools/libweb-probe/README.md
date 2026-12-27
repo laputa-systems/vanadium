@@ -189,6 +189,11 @@ Manganese's `oracle/harness/engine-page/replay.sh` builds a local
 variant of the pinned library with the entry point above. It uses
 the existing synchronous recording path from LibWeb's tests and
 defers creating opaque cookie origins until a caller needs one.
+The facade sets `LIBGC_MARKER_THREADS=1` before creating the VM. In
+the matching LibGC overlay this also runs pending block reclamation
+on the calling thread. A confined renderer cannot spawn the upstream
+decommit worker on its first large collection. Build and use both
+libraries together when testing that path in Manganese.
 Keep the resulting `libweb-variant` under the same `TMPDIR` as
 `libweb-probe`. With that scratch directory, run the same build as
 for local pixels with `--local-page`. The output is
@@ -209,8 +214,10 @@ order. It reports window and node listeners. A change to LibWeb's tree or
 character data counter invalidates an observation. The test has no
 ordered edit journal. Heap counts include allocated cells in local runs.
 Block bytes exclude external allocations and virtual reservations.
-Publishing the SVG sheet during startup avoids a denied entropy call
-when a select control first uses its built-in arrow.
+Publish the SVG and MathML sheets during startup. Their first use
+needs entropy, which is unavailable after confinement. A select
+control can pull in SVG for its built-in arrow. WPT's `Attr-prefix`
+loads both sheets in a single document.
 
 [services.rs](services.rs) runs inside LibWeb's Storage binding in
 the combined experimental build. The host can install a synchronous
@@ -218,7 +225,8 @@ callback before opening a document. Only localStorage and document
 cookie operations use it. Values travel as UTF-16 code units. See
 [probe.h](probe.h) for the callback lifetime and error table. The
 `navigation` check exercises missing keys, denial, quota errors, invalid
-output and isolated surrogates. Run it manually with the other optional
+output, null and duplicate installation, isolated surrogates, named
+reads and key enumeration, including denied operations. Run it manually with the other optional
 donor checks above. The normal workspace checks need no Ladybird build.
 
 The viewport call uses LibWeb's layout overflow and scroll offsets.

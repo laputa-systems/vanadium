@@ -61,7 +61,8 @@ static bool opened;
 
 int lb_initialize()
 {
-    if (initialized || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1))
+    if (initialized || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1)
+        || setenv("LIBGC_MARKER_THREADS", "1", 1))
         return 1;
     initialized = true;
     static Core::EventLoop loop;
@@ -88,9 +89,9 @@ int lb_initialize()
 
 #ifdef LB_REQUESTS
     install_requests();
-    // The select control uses SVG. First publication of its user agent
-    // sheet requires OS entropy, unavailable after confinement.
+    // Both namespace sheets require OS entropy on first publication.
     document->require_namespace_style_sheet(Web::CSS::NamespaceStyleSheets::SVG);
+    document->require_namespace_style_sheet(Web::CSS::NamespaceStyleSheets::MathML);
 #endif
     Web::CSS::prepare_non_author_stylesheets(*document);
     document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
