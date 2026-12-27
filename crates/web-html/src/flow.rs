@@ -1,9 +1,11 @@
 //! The open body elements follow the tree's parent links. Cache the active
 //! paragraph in button scope, the select scope and the separate form pointer.
 
+mod formatting;
 mod table;
 
 use super::implied;
+use js_engine::Context;
 use std::num::NonZeroU32;
 use web_dom::{Data, Result, Tree};
 use web_dom::Error::{Limit, Unsupported};
@@ -29,6 +31,11 @@ impl Kind {
     }
 }
 
+pub(super) fn formatting_tag(tag: &str) -> bool {
+    matches!(tag, "a" | "b" | "big" | "code" | "em" | "font" | "i" | "s" | "small"
+        | "strike" | "strong" | "tt" | "u")
+}
+
 fn kind(tag: &str) -> Result<Kind> {
     use Kind::*;
     Ok(match tag {
@@ -49,8 +56,7 @@ fn kind(tag: &str) -> Result<Kind> {
         "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "search"
             | "nav" | "address" | "blockquote" | "figure" | "figcaption" | "hgroup"
             | "ol" | "ul" | "menu" | "dl" | "center" | "dir" => Block,
-        "a" | "b" | "big" | "code" | "em" | "font" | "i" | "s" | "small" | "strike"
-            | "strong" | "tt" | "u" => Formatting,
+        _ if formatting_tag(tag) => Formatting,
         // Canvas fallback and picture children use ordinary body parsing.
         "canvas" | "picture" => Inline,
         // Keep document structure, other insertion modes, active content,
@@ -101,7 +107,7 @@ pub(super) struct Flow {
     select: Option<SelectScope>,
     text: String,
     form: FormPointer,
-    anchor: bool,
+    formatting: formatting::Formatting,
     tables: table::Tables,
     work: usize,
 }
@@ -110,7 +116,8 @@ impl Flow {
     pub(super) fn new() -> Self {
         Self {
             paragraph: None, button: None, select: None, text: String::new(),
-            form: FormPointer::Empty, anchor: false, tables: table::Tables::new(), work: 1 << 20,
+            form: FormPointer::Empty, formatting: formatting::Formatting::new(),
+            tables: table::Tables::new(), work: 1 << 20,
         }
     }
 
@@ -149,10 +156,7 @@ impl Flow {
                 || (start && target == Description && current == Description) {
                 return Ok(Some(i));
             }
-            if current == Select {
-                if start && target == Formatting { return Err(Unsupported("active formatting reconstruction")); }
-                break;
-            }
+            if current == Select { break; }
             // New list items look through div, address and p, but stop at
             // other special elements. An explicit li end uses list scope.
             if start && matches!(target, Item | Description) && current.special()
@@ -170,17 +174,11 @@ impl Flow {
 
     fn close(&mut self, tree: &mut Tree<'_>, target: usize) -> Result<()> {
         self.flush(tree)?;
-        while tree.current() > target {
-            let node = tree.node(tree.current())?;
-            let data = node.data();
-            if kind(open_tag(&data)?)? == Kind::Formatting && !self.closing_table_part(tree, target)? {
-                return Err(Unsupported("active formatting reconstruction"));
-            }
-            tree.close()?;
-        }
+        while tree.current() > target { tree.close()?; }
         if tree.current() != target { return Err(Limit); }
         // Open ancestors remain in creation order even after a parser insertion.
         let target_key = tree.node(target)?.key();
+        self.formatting.popped(target_key)?;
         if matches!(self.form, FormPointer::Open(i) if i >= target_key) { self.form = FormPointer::Popped; }
         if let Some(button) = self.button.take_if(|button| button.key >= target_key) {
             self.paragraph = button.outer_paragraph;
@@ -208,12 +206,19 @@ impl Flow {
         }
     }
 
-    pub(super) fn start(&mut self, tree: &mut Tree<'_>, tag: &str, standards: bool) -> Result<Start> {
+    pub(super) fn remember_formatting(&mut self, tree: &Tree<'_>, token: &web_dom::Element) -> Result<()> {
+        self.formatting.remember(token, tree.next_key()?)
+    }
+
+    pub(super) fn start(&mut self, cx: &Context, tree: &mut Tree<'_>, tag: &str, standards: bool) -> Result<Start> {
         use Kind::*;
         let incoming = kind(tag)?;
         if incoming == Form && !matches!(self.form, FormPointer::Empty) { return Ok(Start::Ignore); }
         self.flush(tree)?;
         if let Some(part) = table::part(tag) { return self.table_start(tree, part, standards); }
+        if tag == "a" { self.adopt(tree, tag, true)?; }
+        let reconstruct = matches!(incoming, Formatting | Inline | OptionElement | OptGroup | Datalist)
+            || matches!(tag, "br" | "wbr" | "input" | "img");
         if self.restricted_table_parent(tree)? {
             if incoming == Form {
                 // In table mode the form gets a pointer but is immediately
@@ -222,6 +227,7 @@ impl Flow {
                 return Ok(Start::InsertClosed);
             }
             self.prepare_foster_start(tree, tag)?;
+            if reconstruct { self.reconstruct(cx, tree, true)?; }
             return Ok(Start::Foster);
         }
         if matches!(tag, "select" | "input") && let Some(select) = &self.select {
@@ -229,6 +235,7 @@ impl Flow {
             if incoming == Select { return Ok(Start::Ignore); }
         }
         if incoming == Select {
+            self.reconstruct(cx, tree, false)?;
             self.select = Some(SelectScope {
                 key: tree.next_key()?, outer_paragraph: self.paragraph.take(), outer_button: self.button.take(),
             });
@@ -237,13 +244,14 @@ impl Flow {
         if matches!(incoming, OptionElement | OptGroup) { self.implied_options(tree, incoming)?; }
         if incoming == Button {
             if let Some(button) = &self.button { self.close(tree, tree.parser_position(button.key)?)?; }
+            self.reconstruct(cx, tree, false)?;
             self.button = Some(ButtonScope { key: tree.next_key()?, outer_paragraph: self.paragraph.take() });
         }
-        if matches!(incoming, Item | Description) || (tag == "a" && self.anchor) {
+        if matches!(incoming, Item | Description) {
             if let Some(target) = self.find(tree, tag, true)? { self.close(tree, target)?; }
         }
-        if tag == "a" { self.anchor = true; }
-        if incoming.special() && !matches!(incoming, Leaf | Button) {
+        if reconstruct { self.reconstruct(cx, tree, false)?; }
+        if incoming.special() && !matches!(incoming, Leaf | Button | Datalist) {
             if let Some(p) = self.paragraph { self.close(tree, tree.parser_position(p)?)?; }
             if incoming == Rule && self.in_select() { self.implied_options(tree, incoming)?; }
             if incoming == Heading {
@@ -261,6 +269,7 @@ impl Flow {
 
     pub(super) fn end(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<()> {
         if table::part(tag).is_some() { return self.table_end(tree, tag); }
+        if formatting_tag(tag) { return self.adopt(tree, tag, false); }
         if tag == "select" {
             if let Some(select) = &self.select { self.close(tree, tree.parser_position(select.key)?)?; }
             return Ok(());
@@ -294,7 +303,6 @@ impl Flow {
             if self.in_select() || matches!(tag, "label" | "option" | "optgroup" | "datalist") { return Ok(()); }
             return Err(Unsupported("mismatched closing tag"));
         };
-        if tag == "a" { self.anchor = false; }
         self.close(tree, target)
     }
 }
@@ -303,7 +311,6 @@ impl Flow {
 mod tests {
     use super::*;
     use crate::{parse, serialize};
-    use js_engine::Context;
 
     fn check(source: &str, body: &str) {
         let cx = Context::new(8 << 20, true).unwrap();
@@ -527,13 +534,62 @@ mod tests {
     }
 
     #[test]
+    fn adoption_without_a_furthest_block_rebuilds_only_the_pending_suffix() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source: &str, body: &str| check_in(&cx, source, body);
+        // WPT html/syntax/parsing/resources/adoption01.dat and tests15.dat.
+        check("<a>1<b>2</a>3</b>", "<a>1<b>2</b></a><b>3</b>");
+        check("<p><b><i><u></p>\n<p>X",
+            "<p><b><i><u></u></i></b></p><b><i><u>\n<p>X</p></u></i></b>");
+        check("<p id=a><b>one<i>two</b>three</i>end</p>",
+            "<p id=\"a\"><b>one<i>two</i></b><i>three</i>end</p>");
+        check("<p><em>a<p>b</em>c", "<p><em>a</em></p><p><em>b</em>c</p>");
+        check("<a href=x>one<em>two<a href=y>three</a>four",
+            "<a href=\"x\">one<em>two</em></a><em><a href=\"y\">three</a>four</em>");
+        check("<b><i>x</b></i>", "<b><i>x</i></b>");
+        check("<p><strong>x<p>y", "<p><strong>x</strong></p><p><strong>y</strong></p>");
+        check("<button><b>x<button>y", "<button><b>x</b></button><b><button>y</button></b>");
+        check("<select><option><b>x</select>", "<select><option><b>x</b></option></select>");
+        check("<div><i></div><option>option", "<div><i></i></div><i><option>option</option></i>");
+        check("<p><i>x</p><!--c--><br>y", "<p><i>x</i></p><!--c--><i><br>y</i>");
+        check("<p><b>x</p></b>y", "<p><b>x</b></p>y");
+        check("<em>1<b>2<i>3</b>4</em>5", "<em>1<b>2<i>3</i></b><i>4</i></em><i>5</i>");
+    }
+
+    #[test]
+    fn duplicate_eviction_keeps_the_open_stack_and_original_attribute_order() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let check = |source: &str, body: &str| check_in(&cx, source, body);
+        // WPT adoption_agency_check_the_end_tag_name.html. The first inner
+        // code is evicted from the list but still has an ordinary end.
+        let balanced = "<code some-attribute=\"\"><div><code><code><code><code></code></code></code></code></div></code>";
+        check(balanced, balanced);
+        check("<b><b><b><b>x</b></b></b></b>y", "<b><b><b><b>x</b></b></b></b>y");
+        check("<p><b><b><b><b><p>x", "<p><b><b><b><b></b></b></b></b></p><p><b><b><b>x</b></b></b></p>");
+        check("<p><b a=x b=y><b b=y a=x><b a=x b=y><b b=y a=x>X</p>Y",
+            concat!("<p><b a=\"x\" b=\"y\"><b b=\"y\" a=\"x\"><b a=\"x\" b=\"y\"><b b=\"y\" a=\"x\">",
+                "X</b></b></b></b></p><b b=\"y\" a=\"x\"><b a=\"x\" b=\"y\"><b b=\"y\" a=\"x\">Y</b></b></b>"));
+        check("<div><b><b><b><b id=d></div>X",
+            "<div><b><b><b><b id=\"d\"></b></b></b></b></div><b><b><b><b id=\"d\">X</b></b></b></b>");
+    }
+
+    #[test]
+    fn formatting_with_a_furthest_block_stops_before_reparenting() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        for source in ["<b><p>A</b>B", "<a>1<button>2</a>3</button>", "<b>1<i>2<p>3</b>4"] {
+            assert!(matches!(parse(&cx, source.as_bytes()),
+                Err(Unsupported("formatting adoption across a block"))), "{source}");
+        }
+    }
+
+    #[test]
     fn generic_elements_cannot_bypass_active_content_or_other_insertion_modes() {
         let cx = Context::new(8 << 20, false).unwrap();
         for source in ["<span onclick=x>", "<script>x</script>", "<img src=x>", "<iframe src=x>",
-            "<select><table>", "<select><template>", "<select oninput=x>", "<select><option><b>x</select>",
-            "<svg></svg>", "<select><selectedcontent>", "<table><div><img src=x>", "<template>", "<fieldset>", "<b><i>x</b></i>",
-            "<p><strong>x<p>y", "<div></aside>", "<form onsubmit=x>", "<input type=ImAgE src=x>",
-            "<input onchange=x>", "<form><div></form>", "<button><b>x<button>y"] {
+            "<select><table>", "<select><template>", "<select oninput=x>",
+            "<svg></svg>", "<select><selectedcontent>", "<table><div><img src=x>", "<template>", "<fieldset>",
+            "<div></aside>", "<form onsubmit=x>", "<input type=ImAgE src=x>",
+            "<input onchange=x>", "<form><div></form>"] {
             assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported(_))), "{source}");
         }
     }

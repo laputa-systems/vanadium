@@ -36,7 +36,6 @@ struct Scope {
     outer: Option<usize>,
     paragraph: Option<NonZeroU32>,
     button: Option<ButtonScope>,
-    anchor: bool,
 }
 
 // One entry per table element, bounded by the document node budget.
@@ -85,19 +84,11 @@ impl Flow {
         Ok(())
     }
 
-    pub(super) fn closing_table_part(&self, tree: &Tree<'_>, target: usize) -> Result<bool> {
-        Ok(self.in_table() && at(tree, target)?.is_some())
-    }
-
     fn close_part(&mut self, tree: &mut Tree<'_>, target: usize) -> Result<()> {
-        // A caption or cell clears its active formatting marker. Unlike
-        // ordinary flow, no formatting needs reconstruction across this end.
         self.close(tree, target)?;
-        self.anchor = false;
         if let Some(scope) = self.tables.active()? && scope.key == tree.node(target)?.key() {
             self.paragraph = scope.paragraph;
             self.button = scope.button;
-            self.anchor = scope.anchor;
             self.tables.current = scope.outer;
         }
         Ok(())
@@ -112,7 +103,7 @@ impl Flow {
             let outer = self.tables.current.replace(self.tables.scopes.as_slice().len());
             self.tables.scopes.push(Scope {
                 key: tree.next_key()?, outer, paragraph: self.paragraph.take(),
-                button: self.button.take(), anchor: std::mem::take(&mut self.anchor),
+                button: self.button.take(),
             });
             return Ok(Start::Insert);
         }
@@ -137,6 +128,7 @@ impl Flow {
         if incoming == Column && parent == Table { implied(tree, "colgroup")?; }
         if matches!(incoming, Row | Cell) && parent == Table { implied(tree, "tbody")?; }
         if incoming == Cell && parent != Row { implied(tree, "tr")?; }
+        if matches!(incoming, Cell | Caption) { self.formatting.mark(tree.next_key()?); }
         Ok(Start::Insert)
     }
 
@@ -223,8 +215,8 @@ mod tests {
         use web_dom::InsertionPoint::{AppendTo, BeforeTable};
         use web_dom::{Buf, Element};
 
-        fn start(flow: &mut Flow, tree: &mut Tree<'_>, tag: &str) {
-            assert!(matches!(flow.start(tree, tag, true).unwrap(), Start::Insert));
+        fn start(cx: &Context, flow: &mut Flow, tree: &mut Tree<'_>, tag: &str) {
+            assert!(matches!(flow.start(cx, tree, tag, true).unwrap(), Start::Insert));
             crate::implied(tree, tag).unwrap();
         }
 
@@ -232,7 +224,7 @@ mod tests {
         let mut tree = Tree::new(&cx).unwrap();
         let mut flow = Flow::new();
         crate::implied(&mut tree, "body").unwrap();
-        start(&mut flow, &mut tree, "table");
+        start(&cx, &mut flow, &mut tree, "table");
         crate::implied(&mut tree, "script").unwrap();
         tree.append(Data::Text("first".into())).unwrap();
         tree.close().unwrap();
@@ -254,14 +246,14 @@ mod tests {
         assert_eq!(tree.parser_position(key).unwrap(), 4);
         assert!(tree.node(4).unwrap().wrapper().same_bits(wrapper));
         for tag in ["td", "form", "button", "p", "select", "option"] {
-            start(&mut flow, &mut tree, tag);
+            start(&cx, &mut flow, &mut tree, tag);
         }
         tree.append(Data::Text("X".into())).unwrap();
         tree.insert_before_table(&table, BeforeTable, Data::Text("again".into())).unwrap();
         for tag in ["select", "p", "button", "form"] {
             flow.end(&mut tree, tag).unwrap();
         }
-        start(&mut flow, &mut tree, "td");
+        start(&cx, &mut flow, &mut tree, "td");
         tree.append(Data::Text("after".into())).unwrap();
         flow.end(&mut tree, "table").unwrap();
         tree.close().unwrap();
@@ -460,9 +452,24 @@ mod tests {
     }
 
     #[test]
+    fn formatting_markers_isolate_cells_and_captions_and_restore_outer_tokens() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        check(&cx, "<b>x<table><td><i>a<td>b</table>c",
+            "<b>x<table><tbody><tr><td><i>a</i></td><td>b</td></tr></tbody></table>c</b>");
+        check(&cx, "<table><caption><i>C<td><b>A<table><td><em>B</table>C<td>D</table>E",
+            concat!("<table><caption><i>C</i></caption><tbody><tr><td><b>A<table><tbody><tr>",
+                "<td><em>B</em></td></tr></tbody></table>C</b></td><td>D</td></tr></tbody></table>E"));
+        check(&cx, "<table><b>outside<tr>", "<b>outside</b><table><tbody><tr></tr></tbody></table>");
+        check(&cx, "<table><b>x<tr><td>y</table>z",
+            "<b>x</b><table><tbody><tr><td>y</td></tr></tbody></table><b>z</b>");
+        check(&cx, "<table><a>1<td>2</td>3</table>",
+            "<a>1</a><a>3</a><table><tbody><tr><td>2</td></tr></tbody></table>");
+    }
+
+    #[test]
     fn unsupported_reparenting_and_misplaced_tables_stop_explicitly() {
         let cx = Context::new(8 << 20, false).unwrap();
-        for source in ["<table><select>", "<table><b>outside<tr>", "<table><meta>", "<table><table>",
+        for source in ["<table><select>", "<table><b><div>bad</b>", "<table><meta>", "<table><table>",
             "<td>stray</td><tr>row</tr>", "</table>", "<tr>", "<select><table>", "<table><td><select><td>"] {
             assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported(_))), "{source}");
         }
