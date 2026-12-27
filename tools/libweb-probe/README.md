@@ -285,7 +285,9 @@ intervening DevTools commands. The [facade test](requests.c) checks
 invalid handles, abort notification, a single animation callback
 and two competing timers. The 30 ms alarm must take precedence
 over the 400 ms alarm. Clearing the short alarm must release its
-deadline. Manganese's [static test runner](https://github.com/laputa-systems/manganese/blob/main/oracle/harness/engine-page/check-static.sh)
+deadline. After both are cleared, a longer internal timer may still
+be pending. No wake within 400 ms should remain.
+Manganese's [static test runner](https://github.com/laputa-systems/manganese/blob/main/oracle/harness/engine-page/check-static.sh)
 compiles `requests.c` with `-DLB_MANUAL_TICK` and runs it against
 the same archives it sends to the browser linker. The shared
 library and its C test omit this interface.
