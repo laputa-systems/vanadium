@@ -393,9 +393,42 @@ static int keyboard(void)
 }
 #endif
 
+#ifdef LB_MANUAL_TICK
+static int tree_shape(bool nest)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/tree")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><body style='width:400px'>"));
+    CHECK(page);
+    uint8_t result[32];
+    size_t length;
+    CHECK(lb_eval(page, INPUT(
+        "const nodes = Array.from({length:768}, () => document.createElement('div'));"
+        "document.body.append(...nodes);"
+        "document.body.childElementCount + ':' + nodes.at(-1).offsetWidth"
+    ), result, sizeof(result), &length) == 0);
+    CHECK(length == 7 && !memcmp(result, "768:400", 7));
+    if (nest) {
+        CHECK(lb_eval(page, INPUT(
+            "for (let i = 1; i < nodes.length; ++i) nodes[i - 1].append(nodes[i]);"
+            "String(nodes.at(-1).offsetWidth)"
+        ), result, sizeof(result), &length) == 0);
+        fputs("deep reparenting escaped the render stack guard\n", stderr);
+        return 1;
+    }
+    lb_close(page);
+    puts("PASS wide publication");
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv)
 {
 #ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--tree-wide"))
+        return tree_shape(false);
+    if (argc == 2 && !strcmp(argv[1], "--tree-deep"))
+        return tree_shape(true);
     if (argc == 2 && !strcmp(argv[1], "--keyboard"))
         return keyboard();
 #endif

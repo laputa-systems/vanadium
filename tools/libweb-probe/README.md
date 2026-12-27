@@ -337,6 +337,12 @@ standalone tests entropy failure exits with 1. The render stack guard
 exits with 73, the same status as the browser's page role. Both exit
 without running destructors on a borrowed VM stack.
 
+Run `navigation --tree-wide` and `navigation --tree-deep` against
+the static facade with an 8 MiB stack. Both must lay out 768 sibling
+elements in a single publication. The second reparents those same
+elements into a chain in one turn. Its next layout read must terminate
+the process with 73. A normal return, timeout or signal fails the test.
+
 The static [navigation test](navigation.c) runs ordered preloads
 with `--scripts`. The host validates the sealed source and owns its
 UTF-8 copy through `lb_open_with_scripts`. The facade borrows all
