@@ -84,6 +84,7 @@ fn invalid_value(name: &str, value: &str) -> bool {
             if value.starts_with(['\'', '"']) { return syntax::only_strings(value); }
             let Some((function, args)) = value.split_once('(') else { return true };
             let Some(args) = args.strip_suffix(')') else { return false };
+            if function == "color-mix" { return crate::color::Mix::invalid_weight(args); }
             // Signed numbers and percentages can form distinct tokens without spaces.
             matches!(function, "rgb" | "rgba" | "hsl" | "hsla" | "hwb" | "lab" | "lch" | "oklab" | "oklch")
                 && args.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_whitespace() || b == b',')
@@ -129,6 +130,43 @@ mod tests {
     }
 
     #[test]
+    fn color_mix_queries_distinguish_weights_from_unsupported_interpolation() -> Result<()> {
+        for (pair, expected) in [
+            ("red, blue", true), ("red 100%, blue 100%", true), ("red 0%, blue 0%", true),
+            ("red -1%, blue", false), ("red, 101% blue", false), ("red calc(-1%), blue", true),
+        ] {
+            let condition = format!("(color:color-mix(in srgb, {pair}))");
+            assert_eq!(enabled(&condition), Ok(expected), "{pair}");
+            assert_eq!(enabled(&format!("not {condition}")), Ok(!expected), "{pair}");
+        }
+        for args in ["in lab, red, blue", "in srgb, var(--ink) -1%, blue"] {
+            let condition = format!("(background-color:color-mix({args}))");
+            assert!(matches!(enabled(&condition), Err(Unsupported(_))));
+            assert!(matches!(enabled(&format!("not {condition}")), Err(Unsupported(_))));
+        }
+
+        let mut styles = Styles::default();
+        styles.add(b"@supports (color:color-mix(in srgb, red, blue)) {
+            div { color:color-mix(in srgb, red, blue) }
+        }
+        @supports (color:color-mix(in srgb, red 0%, blue 0%)) {
+            div { background-color:color-mix(in srgb, red 0%, blue 0%) }
+        }
+        @supports (color:color-mix(in srgb, red -1%, blue)) {
+            div { color:green; background-color:green }
+        }")?;
+        let element = Element { tag: "div".into(), attributes: Buf::new() };
+        let mut cascade = Cascade::user_agent(&element, TEST_VIEWPORT);
+        for rule in styles.rules.as_slice() {
+            cascade.apply(rule.declarations.as_slice(), Source::Sheet(rule.selectors.as_slice()[0].specificity));
+        }
+        let style = cascade.compute(None);
+        assert_eq!(style.color, Color([128, 0, 128, 255]));
+        assert_eq!(style.background, Color([128, 0, 128, 0]));
+        Ok(())
+    }
+
+    #[test]
     fn logical_conditions_respect_groups_tokens_and_quoted_delimiters() {
         for (text, expected) in [
             ("(color: red)and (color:blue)", true),
@@ -156,7 +194,7 @@ mod tests {
             "(color:revert-rule)", "(color:rgb(1+2+3))", "(color:rgb(1%2%3%))", "(color:rgb(1e400 2 3))",
             "(color:if(style(--x: red): red; else: blue))", "(color:var(--ink))", "(color:'a' var(--ink))",
             "(color:rgb(from red r g b))", "(color:rgb(calc(1 + 2) 0 0))",
-            "(color:color-mix(in srgb, red, blue))", "(color:light-dark(red, blue))",
+            "(color:light-dark(red, blue))",
             "(color: red) or (display:flex)", "(color:bad) and (transform:none)", "(--custom:foo)",
         ] {
             assert!(matches!(enabled(text), Err(Unsupported(_))), "{text}");
