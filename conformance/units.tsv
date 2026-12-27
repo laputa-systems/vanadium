@@ -146,7 +146,7 @@ web-node-handles	expert	web-node-identity web-page-scroll	crates/web-dom/src/lib
 web-reorder	expert	web-node-handles	crates/web-dom/src/lib.rs crates/web-dom/src/order.rs	-	-
 web-move-child	expert	web-reorder web-document-cookie	crates/web-api-dom/src/lib.rs crates/web-api-dom/src/exception.rs crates/web-api-dom/src/nodes.rs crates/web-api-dom/src/move_child.rs crates/web-page/tests/move_child.rs	-	-
 web-html-metadata	expert	web-table-markup	crates/web-html	-	-
-web-color-mix	expert	web-system-colors web-color-lab	crates/web-css/src/color.rs crates/web-css/src/color crates/web-css/src/border.rs	-	-
+web-color-mix	expert	web-system-colors web-color-lab	crates/web-css/src/color.rs crates/web-css/src/color crates/web-css/src/border.rs crates/web-css/src/supports.rs	-	-
 web-host-invariants	expert	web-node-identity web-identity-messages	crates/web-dom/src/lib.rs crates/web-page/src/live/inspection.rs crates/web-protocol/src/identity.rs crates/web-page/src/window/navigator.rs crates/web-page/tests/inspection.rs	-	-
 web-foster-parenting	expert	web-html-metadata web-parser-insertion	crates/web-html	-	-
 web-dom-changes	expert	web-host-invariants web-node-handles	crates/web-dom/src/lib.rs crates/web-dom/src/changes.rs crates/web-api-dom/src/lib.rs crates/web-api-dom/src/nodes.rs crates/web-page/src/live/inspection.rs crates/web-page/tests/inspection.rs	-	-
