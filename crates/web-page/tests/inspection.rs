@@ -311,6 +311,8 @@ fn exact_queue_limit_and_overflow_do_not_stop_script_or_expose_a_partial_batch()
     assert_eq!(batch(&page).as_slice().len(), MAX_CHANGES);
     check(&page, "fill(); document.body.id = 'overflow'; t.data = 'after'; t.data === 'after'");
     assert!(matches!(page.drain_changes(), Changes::Overflow));
+    let encoded = web_protocol::encode_changes(&page.drain_protocol_changes()).unwrap();
+    assert_eq!(web_protocol::decode_changes(&encoded), Ok(web_protocol::Changes::Overflow));
     page.snapshot().unwrap();
     check(&page, "t.data = 'later'; true");
     cx.termination_flag().request();
@@ -376,4 +378,49 @@ fn click_listener_changes_and_jobs_share_one_stream_across_delivery() {
         CharacterData { node: note, data: "job".into() },
         Attribute { node, name: "id".into(), value: Some("bubbled".into()) },
     ]);
+}
+
+#[test]
+fn wire_drains_share_the_observed_baseline_and_preserve_each_intermediate_edit() {
+    use web_protocol::{Change::{Attribute, CharacterData, Move}, Changes, decode_changes, encode_changes};
+
+    let cx = Context::new(16 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"<body><p>word</p><div></div>", &mut Inline).unwrap();
+    let drain = || {
+        let edits = page.drain_protocol_changes();
+        let bytes = encode_changes(&edits).unwrap();
+        let decoded = decode_changes(&bytes).unwrap();
+        assert_eq!(decoded, edits);
+        decoded
+    };
+    assert_eq!(drain(), Changes::Disabled);
+    let initial = page.observe_changes().unwrap();
+    let snapshot = web_protocol::encode_snapshot(initial.as_slice()).unwrap();
+    let nodes = web_protocol::decode_snapshot(&snapshot).unwrap();
+    let (body, p, text, div) = (nodes[3].key, nodes[4].key, nodes[5].key, nodes[6].key);
+    assert!(matches!(drain(), Changes::Batch(records) if records.is_empty()));
+    check(&page, "let body = document.body, p = body.firstChild, d = body.lastChild; \
+        body.insertBefore(p,p); p.id = 'before'; d.appendChild(p); p.id = 'after'; true");
+    let Changes::Batch(first) = drain() else { panic!("expected first batch") };
+    assert_eq!(first.as_slice(), &[
+        Move { node: p, parent: body, before: Some(div) },
+        Attribute { node: p, name: "id".into(), value: Some("before".into()) },
+        Move { node: p, parent: div, before: None },
+        Attribute { node: p, name: "id".into(), value: Some("after".into()) },
+    ]);
+    assert!(batch(&page).as_slice().is_empty());
+    check(&page, "p.removeAttribute('id'); p.firstChild.data = ' '; \
+        queueMicrotask(function(){p.firstChild.data = 'new'}); true");
+    let Changes::Batch(second) = drain() else { panic!("expected second batch") };
+    assert_eq!(second.as_slice(), &[
+        Attribute { node: p, name: "id".into(), value: None },
+        CharacterData { node: text, data: " ".into() },
+        CharacterData { node: text, data: "new".into() },
+    ]);
+    check(&page, "body.appendChild(p) === p");
+    let reset = page.observe_changes().unwrap();
+    assert_eq!(reset.as_slice()[5].key, p);
+    assert!(matches!(drain(), Changes::Batch(records) if records.is_empty()));
+    page.disable_changes();
+    assert_eq!(drain(), Changes::Disabled);
 }

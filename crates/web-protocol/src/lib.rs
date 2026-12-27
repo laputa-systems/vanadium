@@ -38,6 +38,17 @@
 //! authority over resource requests and cookies. The [ToPage::Commit] path
 //! remains origin-relative and independent of this address.
 //!
+//! # DOM observation
+//!
+//! [ToPage::ObserveChanges] starts or resets one stream for the live
+//! document. Its snapshot replaces the previous baseline. A plain
+//! [ToPage::Snapshot] leaves observation unchanged. Drain after each
+//! script turn, including event delivery. Apply [Changes::Batch] in
+//! order, checking each key, node kind, parent and sibling against the
+//! preceding state. On overflow or any loss of synchronization invalidate
+//! stale bindings before accepting further commands. A fresh observation
+//! establishes a new baseline. Discard the stream on document replacement.
+//!
 //! # Isolated worlds
 //!
 //! After commit the browser selects unused [WorldSlot] numbers. The receiver
@@ -90,6 +101,7 @@
 
 mod address;
 mod boxes;
+mod changes;
 mod cookie;
 mod identity;
 mod input;
@@ -109,6 +121,8 @@ pub use boxes::{
     BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, MAX_RECT_BYTES, MAX_RECTS, Rect,
     decode_boxes, decode_rects, encode_boxes, encode_rects,
 };
+#[doc(inline)]
+pub use changes::{Change, Changes, MAX_CHANGES, MAX_CHANGE_ATTACHMENT, MAX_CHANGE_BYTES, decode_changes, encode_changes};
 #[doc(inline)]
 pub use cookie::{CookieFailure, MAX_COOKIE};
 #[doc(inline)]
@@ -194,6 +208,7 @@ pub enum Error {
     InvalidAddress,
     InvalidNode,
     InvalidSnapshot,
+    InvalidChanges,
     InvalidBigInt,
     InvalidValue,
     InvalidBoxes,
@@ -234,6 +249,7 @@ impl fmt::Display for Error {
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
+            Self::InvalidChanges => "invalid document change stream",
             Self::InvalidBigInt => "invalid decimal BigInt attachment",
             Self::InvalidValue => "invalid inspector value",
             Self::InvalidBoxes => "invalid box geometry",
@@ -394,6 +410,12 @@ pub enum ToPage {
     /// Read the live document tree in preorder. Node numbers are zero-based
     /// indices in this snapshot. The embedder must invalidate stale numbers.
     Snapshot { id: NonZeroU64 },
+    /// Start or reset observation and return [FromPage::Snapshot] for the baseline.
+    ObserveChanges { id: NonZeroU64 },
+    /// Request [FromPage::Changes] without resetting observation.
+    DrainChanges { id: NonZeroU64 },
+    /// Stop observation and discard all pending changes.
+    DisableChanges { id: NonZeroU64 },
     /// First matching descendant of the document (zero) or an element.
     /// Supply one sealed [Utf16::Selector] attachment, even for empty input.
     Query { id: NonZeroU64, scope: u32, bytes: u32 },
@@ -464,6 +486,10 @@ pub enum FromPage {
     Serialized { id: NonZeroU64, bytes: u32 },
     /// One sealed tree attachment encoded with [encode_snapshot].
     Snapshot { id: NonZeroU64, bytes: u32 },
+    /// One sealed [encode_changes] attachment, including when observation is disabled.
+    Changes { id: NonZeroU64, bytes: u32 },
+    /// Acknowledge [ToPage::DisableChanges] without an attachment.
+    ChangesDisabled { id: NonZeroU64 },
     /// Sealed attachment of box models in document order. Validate with [`decode_boxes`].
     Boxes { id: NonZeroU64, bytes: u32 },
     /// Result of [`ToPage::Viewport`], [`ToPage::Scroll`] or [`ToPage::Reveal`].
@@ -563,6 +589,7 @@ impl ToPage {
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
+            | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -610,6 +637,7 @@ impl ToPage {
                 Ok(None)
             }
             Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. }
+            | Self::ObserveChanges { .. } | Self::DrainChanges { .. } | Self::DisableChanges { .. }
             | Self::CreateWorld { .. } => Ok(None),
             Self::Query { scope, bytes, .. } => {
                 validate_node(*scope)?;
@@ -667,7 +695,7 @@ impl FromPage {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::ByValue { id, .. } | Self::ValueError { id, .. }
-            | Self::WorldCreated { id, .. }
+            | Self::WorldCreated { id, .. } | Self::Changes { id, .. } | Self::ChangesDisabled { id }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
@@ -711,6 +739,11 @@ impl FromPage {
                 attachment(*bytes, MAX_VALUE_BYTES)
             }
             Self::ValueError { .. } => Ok(None),
+            Self::Changes { bytes, .. } => {
+                changes::check_length(*bytes as usize)?;
+                Ok(Some(*bytes as usize))
+            }
+            Self::ChangesDisabled { .. } => Ok(None),
             Self::Snapshot { bytes, .. } => {
                 if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
                 attachment(*bytes, MAX_DOM)
@@ -813,7 +846,9 @@ impl FromPage {
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
-            | (ToPage::Snapshot { .. }, Self::Snapshot { .. } | Self::Failed { .. })
+            | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })
+            | (ToPage::DrainChanges { .. }, Self::Changes { .. } | Self::Failed { .. })
+            | (ToPage::DisableChanges { .. }, Self::ChangesDisabled { .. } | Self::Failed { .. })
             | (ToPage::Boxes { .. }, Self::Boxes { .. } | Self::Failed { .. })
             | (ToPage::HitTest { .. }, Self::HitTest { .. } | Self::Failed { .. })
             | (ToPage::ClientRects { .. }, Self::ClientRects { .. } | Self::Failed { .. })

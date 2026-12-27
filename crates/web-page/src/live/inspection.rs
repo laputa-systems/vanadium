@@ -9,6 +9,12 @@ use web_css::{SelectorError, SelectorQuery};
 use web_dom::{Data, Node};
 use web_protocol::{NodeKind, MAX_DOM, MAX_LISTENERS, MAX_NODES, MAX_SELECTOR};
 
+const _: () = {
+    assert!(web_dom::MAX_NODES == web_protocol::MAX_NODES);
+    assert!(web_dom::MAX_CHANGES == web_protocol::MAX_CHANGES);
+    assert!(web_dom::MAX_CHANGE_BYTES == web_protocol::MAX_CHANGE_BYTES);
+};
+
 struct Entry {
     number: usize,
     parent: usize,
@@ -97,6 +103,29 @@ impl Page<'_> {
     /// On [`web_dom::Changes::Overflow`] discard the old snapshot and call
     /// [`Self::observe_changes`] to obtain a fresh one and resume recording.
     pub fn drain_changes(&self) -> web_dom::Changes { self.loaded.tree.nodes().drain_changes() }
+
+    /// Drain the same stream as [`Self::drain_changes`] into an owned protocol result.
+    ///
+    /// Use [`web_protocol::encode_changes`] for the sealed attachment. If
+    /// delivery fails, start a fresh observation before applying more changes.
+    pub fn drain_protocol_changes(&self) -> web_protocol::Changes {
+        use web_dom::{Change, Changes};
+        use web_protocol::{Change as Record, Changes as Reply};
+
+        match self.drain_changes() {
+            Changes::Disabled => Reply::Disabled,
+            Changes::Overflow => Reply::Overflow,
+            Changes::Batch(batch) => Reply::Batch(batch.as_slice().iter().map(|edit| match edit {
+                Change::Attribute { node, name, value } => Record::Attribute {
+                    node: *node, name: name.clone(), value: value.clone(),
+                },
+                Change::CharacterData { node, data } => Record::CharacterData { node: *node, data: data.clone() },
+                Change::Move { node, parent, before } => Record::Move {
+                    node: *node, parent: *parent, before: *before,
+                },
+            }).collect()),
+        }
+    }
 
     /// Copy the current DOM without running script. The document is node zero
     /// and its own parent. Node numbers and parents are preorder indices in this

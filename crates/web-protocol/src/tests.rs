@@ -92,6 +92,9 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x0a\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Preload { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x09\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::ObserveChanges { id }, &b"VP\x01\x01\x2a\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::DrainChanges { id }, &b"VP\x01\x01\x2b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::DisableChanges { id }, &b"VP\x01\x01\x2c\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Snapshot { id }, &b"VP\x01\x01\x0b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Query { id, scope: 258, bytes: 4 },
             &b"VP\x01\x01\x0c\x01\x02\x03\x04\x05\x06\x07\x08\x02\x01\0\0\x04\0\0\0"[..], Some(4)),
@@ -157,6 +160,8 @@ fn version_one_page_packets() {
         (FromPage::Failed { id, reason: Failure::Interrupted }, &[3, 6][..], None),
         (FromPage::Stopped { id }, &[4][..], None),
         (FromPage::Prepared { id }, &[10][..], None),
+        (FromPage::Changes { id, bytes: 258 }, &[37, 2, 1, 0, 0][..], Some(258)),
+        (FromPage::ChangesDisabled { id }, &[38][..], None),
         (FromPage::Snapshot { id, bytes: 258 }, &[12, 2, 1, 0, 0][..], Some(258)),
         (FromPage::Boxes { id, bytes: 139 }, &[14, 139, 0, 0, 0][..], Some(139)),
         (FromPage::MouseProcessed { id }, &[15][..], None),
@@ -204,11 +209,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=41).contains(&tag) {
+        if !(1..=44).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=36).contains(&tag) {
+        if !(1..=38).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -451,6 +456,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::CreateWorld { id, slot },
         ToPage::EvaluateWorld { id, slot, bytes: 0 },
         ToPage::EvaluateWorldByValue { id, slot, bytes: 0 },
+        ToPage::ObserveChanges { id }, ToPage::DrainChanges { id }, ToPage::DisableChanges { id },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
@@ -500,6 +506,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::ContentQuads { id, bytes: 7 }, 30),
         (FromPage::InspectorBounds { id, bytes: 7 }, 31),
         (FromPage::WorldCreated { id, slot }, 32),
+        (FromPage::Changes { id, bytes: 4 }, 36),
+        (FromPage::ChangesDisabled { id }, 37),
         (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
@@ -514,7 +522,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                     FromPage::Evaluated { .. } | FromPage::Thrown { .. }));
             let copied = matches!((request, &reply),
                 (ToPage::EvaluateWorldByValue { .. }, FromPage::ByValue { .. } | FromPage::ValueError { .. }));
-            let expected = if i == request_index || outer || failed_get || scroll || primitive || copied {
+            let baseline = matches!((request, &reply), (ToPage::ObserveChanges { .. }, FromPage::Snapshot { .. }));
+            let expected = if i == request_index || outer || failed_get || scroll || primitive || copied || baseline {
                 Ok(())
             } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
@@ -552,6 +561,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
                   FromPage::IdentitySet { id }, FromPage::AddressSet { id },
                   FromPage::ByValue { id, bytes: 8 }, FromPage::ValueError { id, reason: ValueFailure::Chain },
+                  FromPage::Changes { id, bytes: 4 }, FromPage::ChangesDisabled { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -2317,4 +2327,144 @@ fn isolated_evaluations_require_exact_script_lengths_and_correlated_callbacks() 
             assert_eq!(storage.validate_storage(&parent, NonZeroU32::MIN), wrong, "{parent:?} {storage:?}");
         }
     }
+}
+
+#[test]
+fn sealed_change_states_and_records_have_distinct_canonical_forms() {
+    let node = NonZeroU32::new(2).unwrap();
+    let parent = NonZeroU32::MIN;
+    let before = NonZeroU32::new(8192).unwrap();
+    let batch = Changes::Batch(vec![
+        Change::Attribute { node, name: "x".into(), value: Some("".into()) },
+        Change::Attribute { node, name: "x".into(), value: None },
+        Change::CharacterData { node: before, data: "é".into() },
+        Change::Move { node, parent, before: Some(before) },
+        Change::Move { node, parent, before: None },
+    ]);
+    for (changes, bytes) in [
+        (Changes::Disabled, &b"VC\x01\x00"[..]),
+        (Changes::Overflow, &b"VC\x01\x01"[..]),
+        (Changes::Batch(vec![]), &b"VC\x01\x02"[..]),
+        (batch, &b"VC\x01\x03\x05\0\0\0\
+            \x01\x02\0\0\0\x01\0\0\0x\0\0\0\0\
+            \x02\x02\0\0\0\x01\0\0\0x\
+            \x03\0\x20\0\0\x02\0\0\0\xc3\xa9\
+            \x04\x02\0\0\0\x01\0\0\0\0\x20\0\0\
+            \x04\x02\0\0\0\x01\0\0\0\0\0\0\0"[..]),
+    ] {
+        assert_eq!(encode_changes(&changes).unwrap(), bytes);
+        assert_eq!(decode_changes(bytes).unwrap(), changes);
+        let response = FromPage::Changes { id: ID, bytes: bytes.len() as u32 };
+        response.validate_reply(&ToPage::DrainChanges { id: ID }).unwrap();
+        assert_eq!(response.attachment_len(), Ok(Some(bytes.len())));
+        for end in 0..bytes.len() { assert!(decode_changes(&bytes[..end]).is_err(), "prefix {end}"); }
+        let mut trailing = bytes.to_vec();
+        trailing.push(0);
+        assert!(decode_changes(&trailing).is_err());
+    }
+    let snapshot = encode_snapshot(&[
+        Node { key: parent, parent: 0, kind: NodeKind::Document },
+        Node { key: node, parent: 0, kind: NodeKind::Element { tag: "html".into(), attributes: vec![] } },
+    ]).unwrap();
+    assert_eq!(decode_changes(&snapshot), Err(Error::InvalidHeader));
+    assert!(decode_snapshot(b"VC\x01\x02").is_err());
+}
+
+#[test]
+fn change_keys_relationships_and_attribute_spelling_are_checked_in_both_directions() {
+    let key = |n| NonZeroU32::new(n).unwrap();
+    let node = key(2);
+    let one = |edit| Changes::Batch(vec![edit]);
+    let move_to = |parent, before| one(Change::Move { node, parent, before });
+    let valid = move_to(key(1), Some(key(3)));
+    let encoded = encode_changes(&valid).unwrap();
+    for invalid in [
+        move_to(node, None), move_to(key(8193), None), move_to(key(1), Some(key(1))),
+        move_to(key(3), Some(key(3))), move_to(key(1), Some(node)), move_to(key(1), Some(key(8193))),
+        one(Change::CharacterData { node: key(1), data: "x".into() }),
+        one(Change::Attribute { node: key(8193), name: "x".into(), value: None }),
+    ] {
+        assert_eq!(encode_changes(&invalid), Err(Error::InvalidChanges));
+    }
+    for (field, value) in [(9, 0u32), (9, 1), (9, 8193), (13, 0), (13, 2), (13, 8193),
+                           (17, 1), (17, 2), (17, 8193), (4, 0), (4, 4097), (4, u32::MAX)] {
+        let mut invalid = encoded.clone();
+        invalid[field..field + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(decode_changes(&invalid), Err(Error::InvalidChanges));
+    }
+    let attribute = |name: &str, value| one(Change::Attribute { node, name: name.into(), value });
+    for name in ["", "x y", "X", "/x", "x>", "x\0", "x=y", "=x=", &"a".repeat(129)] {
+        assert_eq!(encode_changes(&attribute(name, None)), Err(Error::InvalidChanges));
+    }
+    let remove = attribute("=x", None);
+    assert_eq!(decode_changes(&encode_changes(&remove).unwrap()).unwrap(), remove);
+    assert_eq!(encode_changes(&attribute("=x", Some(String::new()))), Err(Error::InvalidChanges));
+    let mut bad = encode_changes(&attribute("x", Some("y".into()))).unwrap();
+    bad[17] = b'X';
+    assert_eq!(decode_changes(&bad), Err(Error::InvalidChanges));
+    bad[17] = 0xff;
+    assert_eq!(decode_changes(&bad), Err(Error::InvalidUtf8));
+    bad[17] = b'x';
+    bad[22] = 0xff;
+    assert_eq!(decode_changes(&bad), Err(Error::InvalidUtf8));
+    bad[18..22].fill(255);
+    assert_eq!(decode_changes(&bad), Err(Error::AttachmentTooLarge));
+}
+
+#[test]
+fn change_discriminants_reject_unknown_versions_aliases_and_missing_payloads() {
+    let mut bytes = b"VC\x01\x03\x01\0\0\0\x03\x02\0\0\0\0\0\0\0".to_vec();
+    assert!(decode_changes(&bytes).is_ok());
+    for tag in 0..=255 {
+        if tag != 1 {
+            bytes[2] = tag;
+            assert_eq!(decode_changes(&bytes), Err(Error::InvalidHeader));
+            bytes[2] = 1;
+        }
+        if tag != 3 {
+            bytes[3] = tag;
+            assert!(decode_changes(&bytes).is_err());
+            bytes[3] = 3;
+        }
+        if !(1..=4).contains(&tag) {
+            bytes[8] = tag;
+            assert_eq!(decode_changes(&bytes), Err(Error::InvalidChanges));
+            bytes[8] = 3;
+        }
+    }
+    for len in (0..4).chain(5..17).chain([MAX_CHANGE_ATTACHMENT as u32 + 1, u32::MAX]) {
+        let message = FromPage::Changes { id: ID, bytes: len };
+        assert!(message.encode().is_err());
+        let mut packet = FromPage::Changes { id: ID, bytes: 4 }.encode().unwrap();
+        packet[13..].copy_from_slice(&len.to_le_bytes());
+        assert!(FromPage::decode(&packet).is_err());
+    }
+}
+
+#[test]
+fn maximum_change_attachment_and_aggregate_utf8_budget_are_independent() {
+    let node = NonZeroU32::new(2).unwrap();
+    let record = Change::Attribute { node, name: "x".into(), value: Some("y".repeat(255)) };
+    let changes = Changes::Batch(vec![record.clone(); MAX_CHANGES]);
+    let bytes = encode_changes(&changes).unwrap();
+    assert_eq!(bytes.len(), MAX_CHANGE_ATTACHMENT);
+    assert_eq!(decode_changes(&bytes).unwrap(), changes);
+    let message = FromPage::Changes { id: ID, bytes: MAX_CHANGE_ATTACHMENT as u32 };
+    assert_eq!(message.attachment_len(), Ok(Some(bytes.len())));
+    assert_eq!(FromPage::decode(&message.encode().unwrap()).unwrap(), message);
+    assert_eq!(decode_changes(&vec![0; bytes.len() + 1]), Err(Error::AttachmentTooLarge));
+    assert_eq!(encode_changes(&Changes::Batch(vec![record; MAX_CHANGES + 1])), Err(Error::InvalidChanges));
+
+    let data = "é".repeat(MAX_CHANGE_BYTES / 4);
+    let pair = Changes::Batch(vec![Change::CharacterData { node, data }; 2]);
+    let mut encoded = encode_changes(&pair).unwrap();
+    assert_eq!(decode_changes(&encoded).unwrap(), pair);
+    let mut oversized = pair;
+    let Changes::Batch(edits) = &mut oversized else { unreachable!() };
+    edits.push(Change::CharacterData { node, data: "x".into() });
+    assert_eq!(encode_changes(&oversized), Err(Error::AttachmentTooLarge));
+    encoded[4] = 3;
+    encoded.extend_from_slice(b"\x03\x02\0\0\0\x01\0\0\0x");
+    assert!(encoded.len() < MAX_CHANGE_ATTACHMENT);
+    assert_eq!(decode_changes(&encoded), Err(Error::AttachmentTooLarge));
 }
