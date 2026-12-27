@@ -40,8 +40,8 @@ lint:
 	shellcheck --shell=sh --enable=check-extra-masked-returns scripts/*.sh tools/climb/tests/*.sh
 
 check-heap:
-	@tree=$$(git rev-parse --verify HEAD:crates/js-heap) && \
-		changes=$$(git status --porcelain=v1 --untracked-files=all -- crates/js-heap) && \
+	@set -e; tree=$$(git rev-parse --verify HEAD:crates/js-heap); \
+		changes=$$(git status --porcelain=v1 --untracked-files=all -- crates/js-heap); \
 		test "$$tree" = 2b9636edf6e8340ed999fa7eb9c2eaad4ddfd59b && test -z "$$changes" || \
 		{ echo 'js-heap differs from the pending independent review at 9501d68' >&2; exit 1; }
 
