@@ -18,6 +18,8 @@ mod values;
 pub use border::Border;
 use border::{Component, Ink, Specified};
 #[doc(inline)]
+pub use color::ComputedColor;
+#[doc(inline)]
 pub use selector::SelectorError;
 use selector::{Parsed, Selector, charge};
 #[doc(inline)]
@@ -111,6 +113,9 @@ pub struct Style {
     pub margin_trim: MarginTrim,
     pub padding: [Length; 4],
     pub border: [Border; 4],
+    /// Preserve this value when resolving children with [Styles::resolve].
+    pub foreground: ComputedColor,
+    /// Text paint color clipped and rounded to the byte surface.
     pub color: Color,
     pub background: Color,
     pub background_clip: BackgroundClip,
@@ -239,7 +244,7 @@ fn background(value: &str) -> Result<(Ink, BackgroundClip)> {
             return Err(Unsupported("CSS background"));
         }
     }
-    Ok((color.unwrap_or(Ink::Literal(Color::default())), clip.unwrap_or_default()))
+    Ok((color.unwrap_or(Ink::Literal(ComputedColor::default())), clip.unwrap_or_default()))
 }
 
 fn declaration_parts(text: &str) -> Result<(&str, &str, bool)> {
@@ -322,6 +327,7 @@ impl Cascade {
             "p" => [values::DEFAULT_FONT_SIZE, 0., values::DEFAULT_FONT_SIZE, 0.].map(Length::Px),
             _ => [Length::Px(0.); 4],
         };
+        let color = Color([0, 0, 0, 255]);
         let style = Style {
             display: if element.attr("hidden").is_some() { Display::None } else { Display::for_tag(&element.tag) },
             width: Length::Auto,
@@ -334,7 +340,8 @@ impl Cascade {
             margin_trim: MarginTrim::default(),
             padding: [Length::Px(0.); 4],
             border: [Border::default(); 4],
-            color: Color([0, 0, 0, 255]),
+            foreground: color.into(),
+            color,
             background: Color::default(),
             background_clip: BackgroundClip::default(),
             border_box: false,
@@ -343,18 +350,19 @@ impl Cascade {
             viewport,
             style,
             foreground: Ink::Current,
-            background: Ink::Literal(Color::default()),
+            background: Ink::Literal(ComputedColor::default()),
             borders: [Specified::default(); 4],
             ranks: [(false, Source::Sheet([0; 3])); 32],
         }
     }
 
-    fn compute(&self, inherited: Option<Color>) -> Style {
-        let color = self.foreground.resolve(inherited.unwrap_or(self.style.color));
+    fn compute(&self, inherited: Option<ComputedColor>) -> Style {
+        let foreground = self.foreground.resolve(inherited.unwrap_or(self.style.foreground));
         Style {
-            color,
-            background: self.background.resolve(color),
-            border: self.borders.map(|b| b.compute(color, self.viewport)),
+            foreground,
+            color: foreground.to_color(),
+            background: self.background.resolve(foreground).to_color(),
+            border: self.borders.map(|b| b.compute(foreground, self.viewport)),
             ..self.style
         }
     }
@@ -517,12 +525,13 @@ impl Styles {
     }
 
     /// Resolve an element for the current viewport and its parent's computed foreground color.
+    /// Pass [Style::foreground] to descendants. The byte colors in the style are for painting.
     /// The root uses the default canvas text color. Non-elements produce no style.
     ///
     /// # Errors
     /// Rejects unsupported styles, invalid indices and excessive matching work.
     pub fn resolve(
-        &mut self, tree: &Tree<'_>, i: usize, inherited: Option<Color>, viewport: Viewport,
+        &mut self, tree: &Tree<'_>, i: usize, inherited: Option<ComputedColor>, viewport: Viewport,
     ) -> Result<Option<Style>> {
         let data = tree.node(i)?.data();
         let Data::Element(element) = &*data else { return Ok(None) };
@@ -589,7 +598,7 @@ mod tests {
         assert_eq!(cascade.style.background_clip, BackgroundClip::Padding);
         cascade.apply(declarations("background:padding-box content-box currentColor!important")?.as_slice(), Source::Inline);
         let color = Color([10, 20, 30, 80]);
-        assert_eq!(cascade.compute(Some(color)).background, color);
+        assert_eq!(cascade.compute(Some(color.into())).background, color);
         assert_eq!(cascade.style.background_clip, BackgroundClip::Content);
         cascade.apply(declarations("background:border-box!important")?.as_slice(), Source::Inline);
         assert_eq!(cascade.compute(None).background, Color::default());

@@ -320,7 +320,6 @@ struct Block {
     rect: LayoutBox,
     background: Color,
     background_insets: [f64; 4],
-    color: Color,
     borders: [Border; 4],
     content_x: f64,
     content_width: f64,
@@ -403,7 +402,7 @@ impl Block {
             height: 0.,
         };
         Ok(Self {
-            rect, background: style.background, background_insets, color: style.color, borders: style.border,
+            rect, background: style.background, background_insets, borders: style.border,
             content_x: rect.x + left, content_width: inner,
             definite_height, height_limits, before: Margin::new(before), after: Margin::new(after),
             margin: [before, end, after, offset],
@@ -480,7 +479,7 @@ impl Block {
                             let Data::Text(text) = &*data else { return Err(Limit); };
                             lines.append(&mut content, text, *color)?;
                         }
-                        Inline::Span(_) | Inline::Break => {
+                        Inline::Span | Inline::Break => {
                             content.mark_element(index, tree.node(index)?.end());
                             if matches!(piece, Inline::Break) { content.line_break()?; }
                         }
@@ -533,7 +532,7 @@ impl Block {
 
 #[derive(Clone, Copy)]
 enum Inline {
-    Span(Color),
+    Span,
     Text(Color),
     Break,
 }
@@ -564,9 +563,9 @@ fn plain_inline(element: &Element, style: Style) -> Result<Inline> {
     }
     match element.tag.as_str() {
         "br" if element.attr("clear").is_none() => Ok(Inline::Break),
-        "span" | "data" | "time" | "div" | "section" => Ok(Inline::Span(style.color)),
-        "a" if element.attr("href").is_none() => Ok(Inline::Span(style.color)),
-        tag if ordinary_flow(tag) => Ok(Inline::Span(style.color)),
+        "span" | "data" | "time" | "div" | "section" => Ok(Inline::Span),
+        "a" if element.attr("href").is_none() => Ok(Inline::Span),
+        tag if ordinary_flow(tag) => Ok(Inline::Span),
         _ => Err(Unsupported("inline formatting")),
     }
 }
@@ -690,9 +689,12 @@ fn arrange(
         } else {
             blocks.as_slice().get(parent).ok_or(Limit)?.get()
         };
-        let inherited = match inline.as_slice().get(parent) {
-            Some(Some(Inline::Span(color))) => Some(*color),
-            _ => parent_block.map(|p| p.color),
+        let parent_inline = matches!(inline.as_slice().get(parent), Some(Some(Inline::Span)));
+        let (inherited, text_color) = if parent_block.is_some() || parent_inline {
+            let style = computed.as_slice().get(parent).and_then(Option::as_ref).ok_or(Limit)?;
+            (Some(style.foreground), Some(style.color))
+        } else {
+            (None, None)
         };
         // Only containing blocks change across passes. Keep viewport units,
         // selector matching and inline style charges fixed for the update.
@@ -710,7 +712,7 @@ fn arrange(
                 Data::Text(text) if parent == 0 && text.split_ascii_whitespace().next().is_some() => {
                     return Err(Unsupported("text layout"));
                 }
-                Data::Text(_) => piece = inherited.map(Inline::Text),
+                Data::Text(_) => piece = text_color.map(Inline::Text),
                 Data::Element(element) => {
                     let style = style.ok_or(Limit)?;
                     if style.display == Display::Inline {
@@ -806,6 +808,7 @@ mod tests {
             margin_trim: MarginTrim::default(),
             padding: [Length::Px(2.); 4],
             border: [1., 2., 3., 4.].map(|width| Border { width, color: Color::default() }),
+            foreground: Color([0, 0, 0, 255]).into(),
             color: Color([0, 0, 0, 255]),
             background: Color::default(),
             background_clip: BackgroundClip::default(),

@@ -1,12 +1,29 @@
 mod mix;
 
 pub(super) use mix::Mix;
-use web_dom::Error::Unsupported;
+use web_dom::Error::{Limit, Unsupported};
 use web_dom::Result;
 
 use crate::Color;
 
-pub(super) fn parse(text: &str) -> Result<Color> {
+/// Straight extended sRGB with unrounded components for inheritance and interpolation.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ComputedColor([f64; 4]);
+
+impl From<Color> for ComputedColor {
+    fn from(color: Color) -> Self {
+        Self(color.0.map(|v| f64::from(v) / 255.))
+    }
+}
+
+impl ComputedColor {
+    /// Clip and quantize once the final paint color is known.
+    pub fn to_color(self) -> Color {
+        Color(self.0.map(byte))
+    }
+}
+
+pub(super) fn parse(text: &str) -> Result<ComputedColor> {
     let error = Unsupported("CSS color");
     if let Some(hex) = text.strip_prefix('#') {
         if !matches!(hex.len(), 3 | 4 | 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -18,14 +35,20 @@ pub(super) fn parse(text: &str) -> Result<Color> {
             let value = u8::from_str_radix(&hex[i * width..(i + 1) * width], 16).map_err(|_| error)?;
             *channel = if width == 1 { value * 17 } else { value };
         }
-        return Ok(Color(channels));
+        return Ok(Color(channels).into());
     }
     if let Some((name, args)) = text.split_once('(') {
-        let channels = function(name, args.strip_suffix(')').ok_or(error)?).ok_or(error)?;
-        return Ok(Color(channels.map(byte)));
+        let mut channels = function(name, args.strip_suffix(')').ok_or(error)?).ok_or(error)?;
+        if !channels.iter().all(|v| v.is_finite()) { return Err(Limit); }
+        if matches!(name, "rgb" | "rgba" | "hsl" | "hsla" | "hwb") {
+            // Legacy sRGB colors have bounded channels and byte alpha in Hydrogen.
+            channels = channels.map(|v| v.clamp(0., 1.));
+            channels[3] = f64::from(byte(channels[3])) / 255.;
+        }
+        return Ok(ComputedColor(channels));
     }
     let packed: u32 = match text {
-        "transparent" => return Ok(Color::default()),
+        "transparent" => return Ok(ComputedColor::default()),
         "aliceblue" => 0xf0f8ff,
         "antiquewhite" => 0xfaebd7,
         "aqua" | "cyan" => 0x00ffff,
@@ -165,10 +188,10 @@ pub(super) fn parse(text: &str) -> Result<Color> {
         "whitesmoke" => 0xf5f5f5,
         "yellow" => 0xffff00,
         "yellowgreen" => 0x9acd32,
-        _ => return system_color(text).ok_or(error),
+        _ => return system_color(text).map(ComputedColor::from).ok_or(error),
     };
     let [_, r, g, b] = packed.to_be_bytes();
-    Ok(Color([r, g, b, 255]))
+    Ok(Color([r, g, b, 255]).into())
 }
 
 // Fixed light desktop palette measured in Hydrogen. Keep roles separate even
@@ -503,7 +526,7 @@ mod tests {
     use crate::{Buf, Cascade, Element, Source, Styles, declarations};
 
     fn check(input: &str, expected: [u8; 4]) {
-        assert_eq!(parse(input), Ok(Color(expected)), "{input}");
+        assert_eq!(parse(input).map(ComputedColor::to_color), Ok(Color(expected)), "{input}");
     }
 
     #[test]
@@ -708,7 +731,8 @@ mod tests {
         check("hwb(320deg 30% 40%)", [153, 77, 128, 255]);
         check("hwb(220 30% 10%)", [77, 128, 230, 255]);
         check("hwb(220 30% 10% / 35%)", [77, 128, 230, 89]);
-        assert_eq!(parse("hwb(220 30% 10% / 35%)"), parse("rgb(30% 50% 90% / 35%)"));
+        check("hwb(220 30% 10% / 35%)", [77, 128, 230, 89]);
+        check("rgb(30% 50% 90% / 35%)", [77, 128, 230, 89]);
     }
 
     #[test]
