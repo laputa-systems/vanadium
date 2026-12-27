@@ -1,0 +1,34 @@
+#ifndef LIBWEB_PROBE_H
+#define LIBWEB_PROBE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct lb_page;
+
+// Trusted, self-contained UTF-8 fixtures only. One page per fresh process.
+// Call once on the initial thread before handing any input to the probe.
+int lb_initialize(void);
+struct lb_page* lb_open(const uint8_t* html, size_t length);
+
+// Runs once. On success copies exactly *written UTF-8 bytes without a terminator.
+// 1 invalid input, 2 no string completion, 3 insufficient capacity (*written
+// gives the required size). A short output buffer does not undo script effects.
+int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
+    uint8_t* output, size_t capacity, size_t* written);
+
+// Same output contract as lb_eval. Serializes the live HTML document.
+int lb_serialize(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
+
+// Pass NULL after a failed open. The window agent lives until process exit.
+void lb_close(struct lb_page* page);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
