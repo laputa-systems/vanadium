@@ -2,6 +2,8 @@
 //! open ancestors as the insertion modes. Each table hides the surrounding
 //! flow scopes until its own end tag, including tables inside cells.
 
+mod foster;
+
 use super::{ButtonScope, Flow, Start, implied, open_tag};
 use crate::token::Token;
 use std::num::NonZeroU32;
@@ -41,10 +43,14 @@ struct Scope {
 pub(super) struct Tables {
     scopes: Buf<Scope>,
     current: Option<usize>,
+    foster: Option<NonZeroU32>,
+    copy_work: usize,
 }
 
 impl Tables {
-    pub(super) fn new() -> Self { Self { scopes: Buf::new(), current: None } }
+    pub(super) fn new() -> Self {
+        Self { scopes: Buf::new(), current: None, foster: None, copy_work: 8 << 20 }
+    }
 
     fn active(&self) -> Result<Option<&Scope>> {
         self.current.map(|index| self.scopes.as_slice().get(index).ok_or(Limit)).transpose()
@@ -58,7 +64,7 @@ impl Tables {
 impl Flow {
     pub(crate) fn in_table(&self) -> bool { self.tables.current.is_some() }
 
-    pub(super) fn restricted_table_parent(&self, tree: &Tree<'_>) -> Result<bool> {
+    pub(crate) fn restricted_table_parent(&self, tree: &Tree<'_>) -> Result<bool> {
         Ok(self.in_table() && matches!(at(tree, tree.current())?,
             Some(Part::Table | Part::Columns | Part::Section | Part::Row)))
     }
@@ -68,11 +74,8 @@ impl Flow {
         // In column group mode keep comments, whitespace and columns in
         // place. Reprocess other tags after the implied colgroup end.
         match token {
-            Token::Text(text) if !text.chars().all(crate::space) => {
-                return Err(Unsupported("table foster parenting"));
-            }
             Token::Start(element) if matches!(element.tag.as_str(), "title" | "link" | "meta") => {
-                return Err(Unsupported("table foster parenting"));
+                return Err(Unsupported("misplaced table metadata"));
             }
             Token::Start(element) if element.tag != "col" => {}
             Token::End(tag) if !matches!(tag.as_str(), "col" | "colgroup") => {}
@@ -114,6 +117,7 @@ impl Flow {
             return Ok(Start::Insert);
         }
         if !self.in_table() { return Err(Unsupported("misplaced table element")); }
+        self.clear_foster(tree)?;
 
         // Reprocessing after implied ends only walks as far as the nearest
         // legal parent. Close its outermost open child in one operation.
@@ -144,6 +148,7 @@ impl Flow {
             self.work = self.work.checked_sub(1).ok_or(Limit)?;
             let node = tree.node(index)?;
             if open_tag(&node.data())? == tag {
+                self.clear_foster(tree)?;
                 return self.close_part(tree, index);
             }
             // Ignore unmatched ends within this table without splitting text.
@@ -331,10 +336,133 @@ mod tests {
     }
 
     #[test]
+    fn table_character_runs_keep_only_all_space_runs_in_place() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        check(&cx, "prefix<table> &#9;A &#32;<tr>B<td>C</td>D<td>E</td></tr> F </table>",
+            "prefix \tA  BD F <table><tbody><tr><td>C</td><td>E</td></tr></tbody></table>");
+        check(&cx, "<table> \n<!--x-->&#32;é <tbody> <tr>\t<td>Z</td> stray </tr></tbody>!</table>",
+            " é  stray !<table> \n<!--x--><tbody> <tr>\t<td>Z</td></tr></tbody></table>");
+        check(&cx, "<table><tr>x", "x<table><tbody><tr></tr></tbody></table>");
+        check(&cx, "<table><colgroup>  misplaced<col><tr><td>A</table>",
+            concat!("misplaced<table><colgroup>  </colgroup><colgroup><col></colgroup>",
+                "<tbody><tr><td>A</td></tr></tbody></table>"));
+        check(&cx, "<table><td>outer<table>inner<td>X</table>end</td>next</table>",
+            concat!("next<table><tbody><tr><td>outerinner<table><tbody><tr><td>X</td></tr></tbody>",
+                "</table>end</td></tr></tbody></table>"));
+    }
+
+    #[test]
+    fn foster_branches_continue_until_closed_or_cleared_for_cells() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        check(&cx, "<table>stray<div>outside</div>", "stray<div>outside</div><table></table>");
+        check(&cx, "<table><div>", "<div></div><table></table>");
+        check(&cx, "<table><p>outside", "<p>outside</p><table></table>");
+        check(&cx, "<table><colgroup><div>", "<div></div><table><colgroup></colgroup></table>");
+        check(&cx, "<table><tr><input>", "<input><table><tbody><tr></tr></tbody></table>");
+        check(&cx, "<table><input type=HIDDEN>text", "text<table><input type=\"HIDDEN\"></table>");
+        check(&cx, "<table><div>x<p>y<div>z<tr><td>cell</table>",
+            "<div>x<p>y</p><div>z</div></div><table><tbody><tr><td>cell</td></tr></tbody></table>");
+        check(&cx, "<table><div class=x>before<span>middle</span>after</div><tr><td>cell</table>",
+            concat!("<div class=\"x\">before<span>middle</span>after</div>",
+                "<table><tbody><tr><td>cell</td></tr></tbody></table>"));
+        check(&cx, "<table><div> <!--c--><br> </div>end<tr><td>A</table>",
+            "<div> <!--c--><br> </div>end<table><tbody><tr><td>A</td></tr></tbody></table>");
+    }
+
+    #[test]
+    fn checkpoints_preserve_table_and_mutated_text_across_collection() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let html = concat!("<div><table><script>start</script>first<script>edit</script>",
+            "<tr><td>A</td></tr>next<script>read</script><tr><td>B</table></div>");
+        let mut retained = None;
+        let mut edited = None;
+        let mut checkpoints = 0;
+        let tree = parse_with_scripts(&cx, html.as_bytes(), |tree, script| -> Result<()> {
+            cx.heap().collect();
+            checkpoints += 1;
+            let mut children = tree.nodes().children(4)?;
+            let (_, table) = children.next_back().unwrap()?;
+            assert_eq!(table.end(), tree.count());
+            if script == "start" {
+                assert_eq!(children.len(), 0);
+                table.set_wrapper(cx.object().unwrap());
+                retained = Some(table);
+                return Ok(());
+            }
+            assert!(table.wrapper().same_bits(retained.as_ref().unwrap().wrapper()));
+            assert_eq!(children.len(), 1);
+            let (_, text) = children.next().unwrap()?;
+            if script == "edit" {
+                assert!(matches!(&*text.data(), Data::Text(t) if t == "first"));
+                text.set_wrapper(cx.object().unwrap());
+                text.replace_character_data(&[0xd83d, 0xde00], web_dom::CHARACTER_DATA_BUDGET)?;
+                edited = Some(text);
+            } else {
+                assert_eq!(script, "read");
+                assert!(text.wrapper().same_bits(edited.as_ref().unwrap().wrapper()));
+                assert!(matches!(&*text.data(), Data::Text(t) if t == "😀next"));
+            }
+            Ok(())
+        }).unwrap();
+        assert_eq!(checkpoints, 3);
+        assert_eq!(tree.nodes().position(&retained.unwrap()).unwrap(), 6);
+        assert_eq!(tree.nodes().position(&edited.unwrap()).unwrap(), 5);
+        assert!(serialize(&tree).unwrap().contains("<tr><td>B</td></tr>"));
+    }
+
+    #[test]
+    fn scripts_in_cells_and_foster_branches_see_their_own_prefix() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let source = concat!("<!doctype html><table><td><link rel=stylesheet href=a.css><script>1</script>",
+            "</td></tr><div><span>x</span></div><td>cell</table>");
+        let tree = parse_with_scripts(&cx, source.as_bytes(), |tree, _| -> Result<()> {
+            cx.heap().collect();
+            assert!(current_is(tree, "td")?);
+            assert_eq!(tree.nodes().children(4)?.len(), 1);
+            Ok(())
+        }).unwrap();
+        assert_eq!(serialize(&tree).unwrap(), concat!("<!DOCTYPE html><html><head></head><body>",
+            "<div><span>x</span></div><table><tbody><tr><td><link rel=\"stylesheet\" href=\"a.css\">",
+            "<script>1</script></td></tr><tr><td>cell</td></tr></tbody></table></body></html>"));
+        let tree = parse_with_scripts(&cx, b"<table><div>A<script>1</script>B</div><td>C", |tree, _| -> Result<()> {
+            cx.heap().collect();
+            assert_eq!(tree.nodes().children(4)?.len(), 2);
+            assert_eq!(tree.node(4)?.end(), tree.current());
+            Ok(())
+        }).unwrap();
+        assert!(serialize(&tree).unwrap().contains("<div>A<script>1</script>B</div><table>"));
+    }
+
+    #[test]
+    fn foster_work_is_bounded_and_pending_cancellation_stays_observable() {
+        let cx = Context::new(32 << 20, false).unwrap();
+        let deep = format!("<table>{}x<tr><td>y", "<span>".repeat(256));
+        let tree = parse(&cx, deep.as_bytes()).unwrap();
+        assert_eq!(serialize(&tree).unwrap().matches("</span>").count(), 256);
+        let too_deep = format!("<table>{}", "<span>".repeat(1600));
+        assert!(matches!(parse(&cx, too_deep.as_bytes()), Err(Limit)));
+        let copies = format!("<table>{}", format!("{}<tr>", "x".repeat(4096)).repeat(80));
+        assert!(matches!(parse(&cx, copies.as_bytes()), Err(Limit)));
+        for suffix in ["next", "<div>next", " <td>cell", "</table>"] {
+            let html = format!("<table>first<script>stop</script>{suffix}");
+            let mut index = None;
+            let result = parse_with_scripts(&cx, html.as_bytes(), |tree, _| -> Result<()> {
+                index = tree.index().borrow();
+                cx.termination_flag().request();
+                Ok(())
+            });
+            assert!(matches!(result, Err(Limit)));
+            assert_eq!(cx.take_stop(), Some(js_engine::Stop::Terminated));
+            let index = index.unwrap();
+            assert!(matches!(&*index.node(4).unwrap().data(), Data::Text(text) if text == "first"));
+            assert_eq!(index.count(), 8);
+        }
+    }
+
+    #[test]
     fn unsupported_reparenting_and_misplaced_tables_stop_explicitly() {
         let cx = Context::new(8 << 20, false).unwrap();
-        for source in ["<table>stray<div>outside</div>", "<table><p>outside", "<table><tr>x",
-            "<table><tr><input>", "<table><meta>", "<table><table>", "<table><colgroup><div>",
+        for source in ["<table><select>", "<table><b>outside<tr>", "<table><meta>", "<table><table>",
             "<td>stray</td><tr>row</tr>", "</table>", "<tr>", "<select><table>", "<table><td><select><td>"] {
             assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported(_))), "{source}");
         }

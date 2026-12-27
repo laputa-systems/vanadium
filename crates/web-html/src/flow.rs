@@ -93,7 +93,7 @@ struct SelectScope {
     outer_button: Option<ButtonScope>,
 }
 
-pub(super) enum Start { Insert, Ignore, InsertClosed }
+pub(super) enum Start { Insert, Ignore, InsertClosed, Foster }
 
 pub(super) struct Flow {
     paragraph: Option<NonZeroU32>,
@@ -221,7 +221,8 @@ impl Flow {
                 self.form = FormPointer::Popped;
                 return Ok(Start::InsertClosed);
             }
-            return Err(Unsupported("table foster parenting"));
+            self.prepare_foster_start(tree, tag)?;
+            return Ok(Start::Foster);
         }
         if matches!(tag, "select" | "input") && let Some(select) = &self.select {
             self.close(tree, tree.parser_position(select.key)?)?;
@@ -278,7 +279,7 @@ impl Flow {
             }
             return self.close(tree, form);
         }
-        if self.restricted_table_parent(tree)? { return Err(Unsupported("table end tag")); }
+        if self.restricted_table_parent(tree)? { return self.foster_end(tree, tag); }
         if tag == "button" {
             let Some(button) = &self.button else { return Ok(()) };
             return self.close(tree, tree.parser_position(button.key)?);
@@ -530,7 +531,7 @@ mod tests {
         let cx = Context::new(8 << 20, false).unwrap();
         for source in ["<span onclick=x>", "<script>x</script>", "<img src=x>", "<iframe src=x>",
             "<select><table>", "<select><template>", "<select oninput=x>", "<select><option><b>x</select>",
-            "<svg></svg>", "<select><selectedcontent>", "<table><div>", "<template>", "<fieldset>", "<b><i>x</b></i>",
+            "<svg></svg>", "<select><selectedcontent>", "<table><div><img src=x>", "<template>", "<fieldset>", "<b><i>x</b></i>",
             "<p><strong>x<p>y", "<div></aside>", "<form onsubmit=x>", "<input type=ImAgE src=x>",
             "<input onchange=x>", "<form><div></form>", "<button><b>x<button>y"] {
             assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported(_))), "{source}");
