@@ -77,8 +77,11 @@ fuzzing variant do not count as tests.
 For `climb run` and `climb mjsunit`, Ctrl-C or SIGTERM stops new cases,
 kills and reaps the active shells and removes their scratch directories.
 A second signal forces exit. The first signal is raised again after
-cleanup, so Ctrl-C gives status 130. Discard any printed rows and
-restart the batch from the beginning.
+cleanup, so Ctrl-C gives status 130. In an unfiltered `climb run`
+this also covers the web contracts that follow Test262. Stopping
+the last page does not turn an interrupted capture into a failed
+case. Discard any printed rows and restart the batch from the
+beginning.
 
 After [building the harness](roadmap.md#resume) on Threadripper, set
 `SHELL_UNDER_TEST` to the absolute path of an executable implementing

@@ -552,6 +552,9 @@ pub fn grade(
             Protocol::Testharness => shell.control(layout)?,
             Protocol::Reftest => shell.paint_control(layout)?,
         };
+        if shell_interrupt::interrupted() {
+            return Err("interrupted during the WPT control".into());
+        }
         if !ok {
             println!("WPT {protocol:?} control failed: no {protocol:?} passes can be credited");
             unproven.push(protocol);

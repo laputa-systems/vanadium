@@ -269,18 +269,44 @@ fn mjsunit_needs_its_own_helper_and_accounts_for_every_selected_file() {
     project.climb(&selected).fails_with("pinned v8 tree was edited");
 }
 
+fn interrupted_trial(project: &Project, args: &[&str], signal: i32) -> String {
+    let mut command = vec!["-c", r#"export CLIMB_PARENT=$$; exec "$@""#, "trial", CLIMB];
+    command.extend_from_slice(args);
+    let result = project.command(".", "sh", &command);
+    assert_eq!(result.signal, Some(signal), "{}", result.text);
+    assert!(result.text.contains("Interrupted."), "{}", result.text);
+    let scratch = project.root.join(".work/tmp");
+    let shell: u32 = fs::read_to_string(scratch.join("shell.pid")).unwrap().trim().parse().unwrap();
+    let alive = |pid: u32| Command::new("kill").arg("-0").arg(pid.to_string()).output().unwrap().status.success();
+    assert!(alive(std::process::id()));
+    assert!(!alive(shell), "engine {shell} survived interruption");
+    assert!(fs::read_dir(scratch).unwrap().all(|entry| !entry.unwrap().file_name().as_encoded_bytes().starts_with(b"run-")));
+    result.text
+}
+
 #[test]
 fn mjsunit_interrupt_reaps_the_active_shell_before_signal_exit() {
     for (name, signal) in [("INT", 2), ("TERM", 15)] {
         let project = Project::new(&format!("interrupt-{name}"));
-        let result = project.climb(&["mjsunit", "mjsunit/es6"]);
-        assert_eq!(result.signal, Some(signal), "{}", result.text);
-        assert!(result.text.contains("Interrupted."), "{}", result.text);
-        assert!(!result.text.contains("cases:"), "{}", result.text);
-        let scratch = project.root.join(".work/tmp");
-        let shell = fs::read_to_string(scratch.join("shell.pid")).unwrap();
-        assert!(!Path::new("/proc").join(shell.trim()).exists());
-        assert!(fs::read_dir(scratch).unwrap().all(|entry| !entry.unwrap().file_name().as_encoded_bytes().starts_with(b"run-")));
+        let text = interrupted_trial(&project, &["mjsunit", "mjsunit/es6", "--timeout", "30"], signal);
+        assert!(!text.contains("cases:"), "{text}");
+    }
+}
+
+#[test]
+fn run_interrupt_does_not_score_a_web_control_or_the_last_case() {
+    for arm in ["page.html)", "dom/sample.html)"] {
+        let project = Project::new("lacks-everything-else");
+        project.web();
+        let page = fs::read_to_string(project.root.join("target/debug/wsh")).unwrap();
+        let stop = format!(r#"{arm}
+    printf '%s\n' "$$" >../shell.pid
+    kill -TERM "$CLIMB_PARENT"
+    exec sleep 30"#);
+        project.write("target/debug/wsh", &page.replace(arm, &stop));
+        let text = interrupted_trial(&project, &["run", "--timeout", "30", "--jobs", "2"], 15);
+        assert!(text.contains("cases:"), "{text}");
+        assert!(!text.contains("WPT") && !text.contains("dom/sample.html"), "{text}");
     }
 }
 
