@@ -6,6 +6,11 @@
  */
 
 #include "probe.h"
+#ifdef LB_REQUESTS
+#    include "requests.h"
+#    include <LibWeb/HTML/Scripting/Agent.h>
+#    include <LibWeb/Platform/EventLoopPlugin.h>
+#endif
 #ifdef LB_PIXELS
 #    include "raster.h"
 #endif
@@ -43,7 +48,14 @@ int lb_initialize()
     static Core::EventLoop loop;
     Gfx::FontDatabase::install_fonts_of_this_process(StringView(LB_FONT_URI, sizeof(LB_FONT_URI) - 1));
     install_font_plugin();
+#ifdef LB_REQUESTS
+    // create_a_window_for_testing leaves a realm on the execution stack.
+    // A real event loop needs an empty stack at its microtask checkpoints.
+    Web::Platform::EventLoopPlugin::install(*new Web::Platform::EventLoopPlugin);
+    Web::Bindings::initialize_agent(Web::HTML::AgentType::SimilarOriginWindow);
+#else
     (void)Web::Bindings::create_a_window_for_testing();
+#endif
     auto client = GC::Heap::the().allocate<TestPageClient>();
     auto page = Web::Page::create(client);
     client->m_page = page.ptr();
@@ -55,6 +67,9 @@ int lb_initialize()
     if (!document)
         return 1;
 
+#ifdef LB_REQUESTS
+    install_requests(*document);
+#endif
     Web::CSS::prepare_non_author_stylesheets(*document);
     document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     // Resolve the document bindings and create the window's interaction
@@ -180,10 +195,20 @@ int lb_render(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
 }
 #endif
 
+#ifdef LB_REQUESTS
+bool is_open_page(lb_page* page)
+{
+    return page == &active && opened && active.document;
+}
+#endif
+
 void lb_close(lb_page* page)
 {
     if ((page && page != &active) || !active.traversable)
         return;
+#ifdef LB_REQUESTS
+    clear_requests();
+#endif
     active.traversable->destroy_top_level_traversable();
     active.document = nullptr;
     active.traversable = nullptr;
