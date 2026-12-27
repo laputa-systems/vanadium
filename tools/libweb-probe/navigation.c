@@ -70,8 +70,14 @@ static bool fetch(uint32_t kind, const uint8_t* path, size_t size, void* context
     return false;
 }
 
-int main(void)
+int main(int argc, char** argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--without-page-tables")) {
+        CHECK(!getenv("MANGANESE_PAGE_TABLES"));
+        CHECK(lb_initialize() == 1);
+        return 0;
+    }
+    CHECK(argc == 1);
     CHECK(lb_initialize() == 0);
     char const* markers = getenv("LIBGC_MARKER_THREADS");
     CHECK(markers && !strcmp(markers, "1"));

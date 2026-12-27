@@ -67,6 +67,9 @@ if [ "$mode" = --static-page ]; then
     trap 'interrupted TERM' TERM
     stage=$(mktemp -d "$out/build.XXXXXXXX")
     cd "$stage"
+    mkdir -p Tests/LibWeb
+    cp "$root/Tests/LibWeb/TestPageClient.h" Tests/LibWeb/
+    patch -s --batch --forward -F0 -p1 <"$src/client.patch"
 else
     cd "$out"
 fi
@@ -96,7 +99,7 @@ case $mode in
     '') set -- ;;
     --requests) set -- ;;
     --pixels) raster=raster; set -- -DLB_PIXELS ;;
-    --static-page) raster=local-raster; set -- -DLB_PIXELS -DLB_LOCAL_PIXELS -DLB_REQUESTS ;;
+    --static-page) raster=local-raster; set -- -DLB_PIXELS -DLB_LOCAL_PIXELS -DLB_REQUESTS -DLB_MANUAL_TICK -I"$stage" ;;
     --local-pixels|--local-page)
         variant=$TMPDIR/libweb-variant
         case "$variant" in
@@ -123,7 +126,7 @@ if [ -n "$raster" ]; then
     compile Services/Compositor/ConnectionFromWebContent.cpp \
         Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster"
     if [ "$mode" = --static-page ]; then
-        compile_web requests
+        compile_web requests -DLB_MANUAL_TICK
         compile_web inspect-page
         llvm-ar rcs libweb-probe.a probe.o "$raster.o" requests.o inspect-page.o
         mv libweb-probe.a "$out/"
