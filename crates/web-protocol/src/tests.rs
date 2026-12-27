@@ -33,6 +33,7 @@ fn corruptions<T: fmt::Debug + PartialEq>(packet: &[u8], decode: fn(&[u8]) -> Re
 
 #[test]
 fn version_one_browser_packets() {
+    let slot = WorldSlot::new(32).unwrap();
     let id = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
     let serial = NonZeroU64::new(0x1817_1615_1413_1211).unwrap();
     let cookie = NonZeroU32::new(0x1413_1211).unwrap();
@@ -78,6 +79,11 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x12\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18"[..], None),
         (ToPage::Commit { id, path: "/é".into(), bytes: 0x0001_0203 },
             &b"VP\x01\x01\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\x00\x03\x00/\xc3\xa9"[..], Some(0x0001_0203)),
+        (ToPage::CreateWorld { id, slot }, &b"VP\x01\x01\x27\x01\x02\x03\x04\x05\x06\x07\x08\x20"[..], None),
+        (ToPage::EvaluateWorld { id, slot, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x28\x01\x02\x03\x04\x05\x06\x07\x08\x20\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::EvaluateWorldByValue { id, slot, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x29\x01\x02\x03\x04\x05\x06\x07\x08\x20\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Evaluate { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x04\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::EvaluateByValue { id, bytes: 0x0001_0204 },
@@ -158,6 +164,7 @@ fn version_one_page_packets() {
         (FromPage::Selected { id, node: None }, &[13, 0, 0, 0, 0][..], None),
         (FromPage::Selected { id, node: NonZeroU32::new(258) }, &[13, 2, 1, 0, 0][..], None),
         (FromPage::Executed { id }, &[11][..], None),
+        (FromPage::WorldCreated { id, slot: WorldSlot::new(32).unwrap() }, &[36, 32][..], None),
         (FromPage::Evaluated { id, value: Primitive::Undefined }, &[5, 1][..], None),
         (FromPage::Evaluated { id, value: Primitive::Null }, &[5, 2][..], None),
         (FromPage::Evaluated { id, value: Primitive::Boolean(false) }, &[5, 3][..], None),
@@ -197,11 +204,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=38).contains(&tag) {
+        if !(1..=41).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=35).contains(&tag) {
+        if !(1..=36).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -414,6 +421,7 @@ fn evaluation_replies_reject_mismatched_ids_and_operations() {
 fn inspection_and_evaluation_replies_match_only_their_operations() {
     let id = ID;
     let value = Primitive::Undefined;
+    let slot = WorldSlot::new(1).unwrap();
     let requests = [
         commit("/", 0), ToPage::Render { id, width: 1, height: 1 }, ToPage::Stop { id },
         ToPage::Evaluate { id, bytes: 0 }, ToPage::Title { id }, ToPage::Serialize { id },
@@ -440,11 +448,15 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::EvaluateByValue { id, bytes: 0 },
         ToPage::ContentQuads { id, width: 1, height: 1, node: 1 },
         ToPage::InspectorBounds { id, width: 1, height: 1, node: 1 },
+        ToPage::CreateWorld { id, slot },
+        ToPage::EvaluateWorld { id, slot, bytes: 0 },
+        ToPage::EvaluateWorldByValue { id, slot, bytes: 0 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
             | ToPage::EvaluateByValue { .. }
+            | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. }
             | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
         let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
         let storage = FromPage::LocalStorage { id, serial, request: StorageRequest::Length };
@@ -487,6 +499,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::ByValue { id, bytes: 8 }, 29),
         (FromPage::ContentQuads { id, bytes: 7 }, 30),
         (FromPage::InspectorBounds { id, bytes: 7 }, 31),
+        (FromPage::WorldCreated { id, slot }, 32),
         (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
@@ -497,8 +510,11 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
             let scroll = matches!((request, &reply),
                 (ToPage::Scroll { .. } | ToPage::Reveal { .. }, FromPage::Viewport { .. }));
             let primitive = matches!((request, &reply),
-                (ToPage::EvaluateByValue { .. }, FromPage::Evaluated { .. } | FromPage::Thrown { .. }));
-            let expected = if i == request_index || outer || failed_get || scroll || primitive {
+                (ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
+                    FromPage::Evaluated { .. } | FromPage::Thrown { .. }));
+            let copied = matches!((request, &reply),
+                (ToPage::EvaluateWorldByValue { .. }, FromPage::ByValue { .. } | FromPage::ValueError { .. }));
+            let expected = if i == request_index || outer || failed_get || scroll || primitive || copied {
                 Ok(())
             } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
@@ -507,7 +523,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let exception = FromPage::Failed { id, reason: Failure::Exception };
     for request in &requests {
         let expected = match request {
-            ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. } | ToPage::Execute { .. } => Ok(()),
+            ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. } | ToPage::Execute { .. }
+            | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. } => Ok(()),
             _ => Err(Error::UnexpectedReply),
         };
         assert_eq!(exception.validate_reply(request), expected, "{request:?}");
@@ -529,6 +546,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
                   FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
                   FromPage::ContentQuads { id, bytes: 7 }, FromPage::InspectorBounds { id, bytes: 7 },
+                  FromPage::WorldCreated { id, slot },
                   FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
@@ -708,6 +726,7 @@ fn resource_success_requires_an_exact_sealed_body_and_a_decoded_path() {
 
 #[test]
 fn one_fetch_at_a_time_never_finishes_the_commit() {
+    let slot = WorldSlot::new(1).unwrap();
     let id = ID;
     let serial = NonZeroU32::MIN;
     let next = serial.checked_add(1).unwrap();
@@ -751,6 +770,9 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::EvaluateByValue { id, bytes: 0 },
         ToPage::ContentQuads { id, width: 1, height: 1, node: 1 },
         ToPage::InspectorBounds { id, width: 1, height: 1, node: 1 },
+        ToPage::CreateWorld { id, slot },
+        ToPage::EvaluateWorld { id, slot, bytes: 0 },
+        ToPage::EvaluateWorldByValue { id, slot, bytes: 0 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -2221,5 +2243,78 @@ fn inspector_queries_validate_the_viewport_node_and_reply_cardinality() {
         assert_eq!(bounds.validate_reply(&query), Err(Error::InvalidBoxes), "length {bytes}");
         let quads = FromPage::ContentQuads { id: ID, bytes };
         assert_eq!(quads.attachment_len(), Ok(Some(bytes as usize)), "length {bytes}");
+    }
+}
+
+#[test]
+fn isolated_slot_range_and_exact_creation_echo_apply_in_both_directions() {
+    assert_eq!(MAX_WORLDS, 32);
+    let id = ID;
+    let first = WorldSlot::new(1).unwrap();
+    let created = FromPage::WorldCreated { id, slot: first };
+    let create = ToPage::CreateWorld { id, slot: first };
+    let mut reply = created.encode().unwrap();
+    for number in 0..=u8::MAX {
+        reply[13] = number;
+        if (1..=32).contains(&number) {
+            let slot = WorldSlot::new(number).unwrap();
+            assert_eq!(slot.get(), number);
+            let ack = FromPage::WorldCreated { id, slot };
+            assert_eq!(FromPage::decode(&reply).as_ref(), Ok(&ack), "slot {number}");
+            let request = ToPage::CreateWorld { id, slot };
+            assert_eq!(ack.validate_reply(&request), Ok(()), "slot {number}");
+            let expected = if slot == first { Ok(()) } else { Err(Error::UnexpectedReply) };
+            assert_eq!(ack.validate_reply(&create), expected, "slot {number}");
+            assert_eq!(created.validate_reply(&request), expected, "slot {number}");
+        } else {
+            assert_eq!(WorldSlot::new(number), Err(Error::InvalidWorldSlot), "slot {number}");
+            assert_eq!(FromPage::decode(&reply), Err(Error::InvalidWorldSlot), "slot {number}");
+            for request in [
+                ToPage::CreateWorld { id, slot: first },
+                ToPage::EvaluateWorld { id, slot: first, bytes: 0 },
+                ToPage::EvaluateWorldByValue { id, slot: first, bytes: 0 },
+            ] {
+                let mut packet = request.encode().unwrap();
+                packet[13] = number;
+                assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWorldSlot), "{request:?} slot {number}");
+            }
+        }
+    }
+}
+
+#[test]
+fn isolated_evaluations_require_exact_script_lengths_and_correlated_callbacks() {
+    let id = ID;
+    let slot = WorldSlot::new(MAX_WORLDS).unwrap();
+    let evaluations = |bytes| [
+        ToPage::EvaluateWorld { id, slot, bytes },
+        ToPage::EvaluateWorldByValue { id, slot, bytes },
+    ];
+    for len in [0, MAX_SCRIPT] {
+        for request in evaluations(len as u32) {
+            assert_eq!(request.attachment_len(), Ok(Some(len)), "{request:?}");
+            assert_eq!(ToPage::decode(&request.encode().unwrap()).as_ref(), Ok(&request), "{request:?}");
+        }
+    }
+    for (len, error) in [(1, Error::OddUtf16Length), (MAX_SCRIPT as u32 + 2, Error::AttachmentTooLarge)] {
+        for (request, invalid) in evaluations(0).into_iter().zip(evaluations(len)) {
+            let mut packet = request.encode().unwrap();
+            packet[14..].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(invalid.encode(), Err(error), "{invalid:?}");
+            assert_eq!(ToPage::decode(&packet), Err(error), "{invalid:?}");
+            let reply = FromPage::Evaluated { id, value: Primitive::Undefined };
+            assert_eq!(reply.validate_reply(&invalid), Err(error), "{invalid:?}");
+        }
+    }
+    let pending = FromPage::Request { id, serial: ID, reference: "/resource".into() };
+    for parent in evaluations(0) {
+        let wrong = Err(Error::UnexpectedReply);
+        assert_eq!(parent.validate_completion(&pending), wrong, "{parent:?}");
+        for (owner, serial) in [(NonZeroU64::MAX, NonZeroU32::MIN), (id, NonZeroU32::MAX)] {
+            let cookie = FromPage::ReadCookie { id: owner, serial };
+            let storage = FromPage::LocalStorage { id: owner, serial, request: StorageRequest::Length };
+            assert_eq!(cookie.validate_cookie(&parent, NonZeroU32::MIN), wrong, "{parent:?} {cookie:?}");
+            assert_eq!(storage.validate_storage(&parent, NonZeroU32::MIN), wrong, "{parent:?} {storage:?}");
+        }
     }
 }
