@@ -130,7 +130,7 @@ if [ -n "$raster" ]; then
     if [ "$mode" = --static-page ]; then
         compile_web requests -DLB_MANUAL_TICK
         compile_web inspect-page
-        compile_web lifetime -I"$build/Libraries/LibGC"
+        compile_web lifetime -DLB_MANUAL_TICK -I"$build/Libraries/LibGC"
         llvm-ar rcs libweb-probe.a probe.o "$raster.o" requests.o inspect-page.o
         llvm-nm --defined-only libweb-probe.a >symbols
         awk '$NF ~ /^manganese_page_/ { exit 1 }' symbols || fail "page imports belong to the host"
