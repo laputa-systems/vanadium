@@ -5,19 +5,24 @@ use ValueFailure::{Chain, Internal, Unsupported};
 
 impl Page<'_> {
     /// Copy an already evaluated object in this page's realm. Getters can
-    /// execute script. Their jobs run after the entire traversal.
+    /// execute script. Their jobs run after traversal, even after an ordinary
+    /// exception. A retained storage or cookie failure prevents further
+    /// getters and jobs from running during this inspection.
     ///
     /// # Errors
     /// Cycles and depth overflow return [`Chain`]. Primitive roots, unsupported
     /// children, oversized output and more than twice [`MAX_VALUE_NODES`]
     /// own keys across all object snapshots return [`Unsupported`].
-    /// Getter exceptions and runtime failures return [`Internal`]. Check
-    /// [`Page::cookie_error`] and [`Context::take_stop`] at the turn boundary.
+    /// Uncaught getter or job exceptions, host failures and runtime stops
+    /// return [`Internal`]. Check [`Page::storage_error`], [`Page::cookie_error`]
+    /// and [`Context::take_stop`] before starting another turn. Catchable
+    /// storage access and quota exceptions leave no retained host failure.
     pub fn inspect_value(&self, value: Value) -> Result<InspectorValue, ValueFailure> {
         let _root = value.downcast::<Object>().and_then(Gc::borrow).ok_or(Unsupported)?;
         self.scroll.invalidate();
         self.cx.in_realm(self.scripts.realm(), || {
-            if self.cookie_error().is_some() { return Ok(Err(Internal)); }
+            let host_failed = || self.cookie_error().is_some() || self.storage_error().is_some();
+            if host_failed() { return Ok(Err(Internal)); }
             let mut copy = CopyTree {
                 cx: self.cx,
                 ancestors: [Value::undefined(); MAX_VALUE_DEPTH],
@@ -26,7 +31,7 @@ impl Page<'_> {
                 keys: MAX_VALUE_NODES * 2,
             };
             let result = copy.visit(value, 0);
-            if self.cookie_error().is_some() { return Ok(Err(Internal)); }
+            if host_failed() { return Ok(Err(Internal)); }
             self.cx.poll()?;
             self.cx.run_jobs()?;
             Ok(result)
