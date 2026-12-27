@@ -39,23 +39,39 @@ int lb_versions(lb_page* page, uint64_t* tree, uint64_t* text)
     return 0;
 }
 
+#ifdef LB_RUST_DOM
+struct DocumentCounts {
+    size_t nodes;
+    size_t listeners;
+};
+
+extern "C" DocumentCounts lb_document_counts(Web::DOM::Node const*);
+extern "C" bool lb_document_snapshot(Web::DOM::Node const*, void*, lb_visit);
+#else
+static lb_span span(String const& text)
+{
+    return { text.bytes().data(), text.bytes().size() };
+}
+#endif
+
 int lb_counters(lb_page* page, size_t* nodes, size_t* listeners)
 {
     auto* document = open_document(page);
     if (!document || !nodes || !listeners)
         return 1;
+#ifdef LB_RUST_DOM
+    auto counts = lb_document_counts(document);
+    *nodes = counts.nodes;
+    *listeners = counts.listeners;
+#else
     *nodes = 0;
     *listeners = document->window() ? document->window()->event_listener_count() : 0;
     for (Web::DOM::Node* node = document; node; node = node->next_in_pre_order()) {
         ++*nodes;
         *listeners += node->event_listener_count();
     }
+#endif
     return 0;
-}
-
-static lb_span span(String const& text)
-{
-    return { text.bytes().data(), text.bytes().size() };
 }
 
 int lb_snapshot(lb_page* page, void* context, lb_visit visit)
@@ -63,6 +79,9 @@ int lb_snapshot(lb_page* page, void* context, lb_visit visit)
     auto* document = open_document(page);
     if (!document || !visit)
         return 1;
+#ifdef LB_RUST_DOM
+    return lb_document_snapshot(document, context, visit) ? 0 : 2;
+#else
     for (Web::DOM::Node* node = document; node; node = node->next_in_pre_order()) {
         auto id = node->unique_id().value();
         auto parent = node == document ? id : node->parent_node()->unique_id().value();
@@ -91,4 +110,5 @@ int lb_snapshot(lb_page* page, void* context, lb_visit visit)
             return 2;
     }
     return 0;
+#endif
 }

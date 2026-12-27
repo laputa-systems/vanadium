@@ -540,15 +540,16 @@ impl ToPage {
             Self::Keyboard { id, input } => {
                 let len = if let KeyboardInput::Text(text) = input { 3 + text.len() } else { 2 };
                 let mut out = header(Direction::To, KEYBOARD, *id, len);
+                let key = |c| u8::try_from(c).map_err(|_| Error::InvalidKeyboardInput);
                 match input {
                     KeyboardInput::Text(text) => {
                         out.push(0);
                         append_text(&mut out, text)?;
                     }
-                    KeyboardInput::RawDown(c) => out.extend_from_slice(&[1, *c as u8]),
-                    KeyboardInput::Down(c) => out.extend_from_slice(&[2, *c as u8]),
-                    KeyboardInput::Character(c) => out.extend_from_slice(&[3, *c as u8]),
-                    KeyboardInput::Up(c) => out.extend_from_slice(&[4, *c as u8]),
+                    KeyboardInput::RawDown(c) => out.extend_from_slice(&[1, key(*c)?]),
+                    KeyboardInput::Down(c) => out.extend_from_slice(&[2, key(*c)?]),
+                    KeyboardInput::Character(c) => out.extend_from_slice(&[3, key(*c)?]),
+                    KeyboardInput::Up(c) => out.extend_from_slice(&[4, key(*c)?]),
                 }
                 out
             }

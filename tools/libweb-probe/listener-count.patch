@@ -1,0 +1,17 @@
+Copyright (c) 2020-2022, Andreas Kling <andreas@ladybird.org>
+Copyright (c) 2026-present, the Ladybird developers.
+SPDX-License-Identifier: BSD-2-Clause
+See LICENSE.ladybird.
+
+--- a/Libraries/LibWeb/Rust/src/dom/event_listeners.rs
++++ b/Libraries/LibWeb/Rust/src/dom/event_listeners.rs
+@@ -826,6 +826,10 @@
+ #[unsafe(no_mangle)]
+ pub extern "C" fn rust_dom_event_listener_count(target: EntryEventTarget<'_>) -> usize {
+     let (_, target) = target.enter();
++    event_listener_count(target)
++}
++
++pub(super) fn event_listener_count(target: EventTargetRef) -> usize {
+     listener_list(&target).map_or(0, EventListenerList::len)
+ }

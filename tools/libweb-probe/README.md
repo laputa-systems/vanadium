@@ -400,6 +400,29 @@ object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
 
+### Reading the live document
+
+For the static build, append `mod probe_snapshot;` to the donor's
+`Libraries/LibWeb/Rust/src/dom/mod.rs`, place [snapshot.rs](snapshot.rs)
+beside it as `probe_snapshot.rs` and apply [listener-count.patch](listener-count.patch)
+at the source root before compiling LibWeb. The shared build still
+uses [the C++ traversal](inspect-page.cpp). Both expose the same
+[callbacks](probe.h). The static facade checks the page and passes
+its active document to Rust. One entry token covers the traversal.
+Names and values live through one callback. Listener counts include
+the window. The heap and version queries still use C++.
+
+Run `navigation --snapshot` and `lifetime` with the static page
+libraries. The former checks all 13 records for ten connected nodes
+and three attributes. It includes a lazily synchronized inline
+style, a qualified SVG attribute, a comment and a lone surrogate
+converted to the replacement character. It repeats the walk,
+refuses each callback in turn and rejects a closed page. The latter
+checks that both the parent and pending text keep their IDs through
+young and full collections. Completing the request replaces the
+text and preserves the parent. Both tests passed against the old
+and new traversals.
+
 ### Keyboard and text input
 
 The static trial accepts [one focused input](../../crates/web-protocol/src/input.rs)
@@ -411,8 +434,10 @@ matching ID even if a listener prevented the edit. Unsupported input
 cannot be truncated or treated as another key. The production pin
 predates this command.
 
-At the [facade](probe.h) only an insertion lends UTF-16, with a non-null
-pointer even for empty text. Key phases use a null pointer and length
+The [facade](probe.h) accepts at most 4096 UTF-16 code units.
+This is a bound on the memory it may borrow. The browser and wire
+separately limit UTF-8 bytes before conversion. Only an insertion
+lends UTF-16, with a non-null pointer even for empty text. Key phases use a null pointer and length
 zero. Validation precedes dispatch and request polling. Combined
 keydown and keyup go through LibWeb's Page handlers. They supply
 the default action and release held scroll keys. For split input,
@@ -430,7 +455,12 @@ again. Each path scopes script edits to the user interaction.
 trusted key order, Unicode, cancellation, focus changes and a
 synchronous script edit. Manganese's private build uses this same
 protocol revision. It also checks a released Space scroll on the
-browser side. The keyboard trial leaves modifiers, repeat, IME,
+browser side. The adapter requires the donor's abort-on-panic profile.
+The host cannot resume an interrupted event dispatch. It treats
+renderer exit as failure. This fixture needs Manganese's page
+link. Vanadium's workspace checks only exercise the wire.
+The [static replay](https://github.com/laputa-systems/manganese/blob/2b2e97ee/oracle/harness/engine-page/check-static.sh)
+runs the linked navigation test. The keyboard trial leaves modifiers, repeat, IME,
 shortcuts and platform key bindings open.
 
 ### Viewport and interaction
