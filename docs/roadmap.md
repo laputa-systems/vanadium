@@ -2,9 +2,11 @@
 
 ## Status
 
-**2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. Run [E1](#engine-selection) next. Defer H4 and broader JavaScript dispatch until the engine comparison and independent heap review are resolved. Continue W1 and the shared page protocol.
+**2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) is in progress. Defer H4 and broader JavaScript dispatch until the engine comparison and independent heap review are resolved. Continue W1 and the shared page protocol.
 
-At `38344ee`, all 93004 JavaScript cases had the same results as the previous full run at `06771e6`. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
+The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `406df7b` handles mouse input in one live document. Next try local display list replay. Check browser-mediated requests, storage, navigation, cancellation and the ten-tab capture before selecting a runtime.
+
+At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
 
@@ -12,7 +14,7 @@ At `eedb47b`, 28 of the 32 top-level helpers loaded. Two of the four others belo
 
 At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupported results with no crash, timeout or lost protected pass. Ten former passes were false positives from missing iterator properties. Completing numeric conversion at `a03d8ef` addressed all 174 unexpected BigInt conversion errors. At `8d8d9d3` the suite had 28255 passes, 93 failures and 64656 unsupported results. It gained 164 passes and lost none. Unicode backreferences and mapped arguments were corrected in `86a905c` and `e5e0041`. The arguments and descriptor selection gained 35 passes with no loss. After the property evaluation fixes, `79526fe` passed 28337 cases with eight failures. At `afd5b4e` the full run passed 28349 with 64655 unsupported and no ordinary failures, lost passes, crashes or timeouts. The helper counts were unchanged. The shell tests exercise interruption and fatal signals against both built tools.
 
-Manganese `11299422` exports two [page targets](page-shell.md#grading-a-page). The canary tracks 173804 of 176585 subtests in 1699 DOM and HTML documents and 3492 of 3848 CSS reference pairs. At `57dd52e`, the shell with the pinned Noto Sans face passed 178 required reference pairs. It kept all 173 from `7dfb39f` and gained five CSS Box cases. No area passed its full set. The mean of the 30 area scores was 3.53%. The paint control passed. Of the 3848 pairs, 3661 reported unsupported features. Seven observations passed and two missed. The control prevents credit for scripted cases until the upstream harness runs. The shell now handles the reporting callbacks. The script control and all 1699 testharness documents still need more JavaScript, including async functions. Extend both targets across the kept surface.
+Manganese `11299422` exports two [page targets](page-shell.md#grading-a-page). The canary tracks 173804 of 176585 subtests in 1699 DOM and HTML documents and 3492 of 3848 CSS reference pairs. At `cdb363f`, the shell with the pinned Noto Sans face passed the same 178 required reference pairs as `f75a160` and `57dd52e`. It kept all 173 from `7dfb39f` and gained five CSS Box cases. No area passed its full set. The mean of the 30 area scores was 3.53%. The paint control passed. Of the 3848 pairs, 3661 reported unsupported features. Seven observations passed and two missed. The control prevents credit for scripted cases until the upstream harness runs. The shell now handles the reporting callbacks. The script control and all 1699 testharness documents still need more JavaScript, including async functions. Extend both targets across the kept surface.
 
 For W1, use the [area scores](page-shell.md#grading-a-page) and track the number with every applicable case passing. Contracts guard day-to-day changes. A closing area and the release build have to pass the entire applicable set. A missing harness or an unimplemented operation keeps the area open.
 
@@ -71,6 +73,22 @@ Try retaining LibWeb, LibJS, LibGC and LibWasm together first. The goal
 is the least remaining work to a qualified browser. Treat the current
 engine as the control, the reduced browser fork as an alternative and
 Ladybird as the first source for ports that can stand alone.
+
+Manganese's current results for the [four builds](https://github.com/laputa-systems/manganese/blob/main/docs/roadmap.md#engine-selection)
+use Ladybird `1f8ec02`. The LibJS interpreter left 21 of 93004 cases
+failing with the same helpers, modes and negative phases. These are
+experimental results. Keep all failures and keep the control ledger.
+
+With the system allocator, Manganese sent sealed HTML, evaluated
+JavaScript, verified live node identity and layout, read back Unicode
+edits and delivered trusted clicks. The worker returned the clicked
+text and acknowledged shutdown. The test used the production syscall
+filter with an experimental 384 MiB no-swap memory charge limit for
+the whole group. The normal virtual address limit cannot accommodate
+LibGC's reservations. Two frames matched exact color samples with the
+upstream compositor in a standalone run. The confined frame request
+timed out after a denied thread creation. Try replay on the page thread.
+The document still has an opaque origin and uses a test client.
 
 1. Build the pinned LibJS runner. Replay the admitted test262 files in
    the same modes, with the same helpers, negative phases and async
