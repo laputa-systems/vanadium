@@ -68,6 +68,7 @@ web-lines
 web-live-input
 web-local-storage
 web-markup
+web-move-child
 web-navigator
 web-node-api
 web-node-handles

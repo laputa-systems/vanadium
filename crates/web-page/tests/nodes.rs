@@ -125,8 +125,11 @@ fn receiver_and_argument_validation_precedes_observable_dictionary_reads() {
             false }} catch (e) {{ e instanceof TypeError }}"));
     }
     check(&page, "try { text.getRootNode({get composed(){throw 42}}); false } catch (e) { e === 42 }");
-    for expression in ["document.body.textContent='new'", "document.body.removeChild(text)", "document.body.appendChild(text)",
-        "document.body.insertBefore(text, null)", "document.body.replaceChild(text, text.nextSibling)"] {
+    check(&page, "let body = document.body, comment = text.nextSibling; \
+        body.appendChild(text) === text && text.previousSibling === comment && body.insertBefore(text,null) === text && \
+        body.insertBefore(text,comment) === text && body.firstChild === text");
+    for expression in ["document.body.textContent='new'", "document.body.removeChild(text)",
+        "document.body.replaceChild(text, text.nextSibling)"] {
         assert!(page.evaluate(source(expression).as_slice()).is_err());
         assert_eq!(cx.take_stop(), Some(Stop::Unsupported("DOM mutation")));
     }

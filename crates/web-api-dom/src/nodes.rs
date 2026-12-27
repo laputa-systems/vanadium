@@ -75,10 +75,8 @@ const NODE: &[js_engine::Entry] = &[
     method("contains", 1, contains).attributes(Attributes::ORDINARY),
     method("getRootNode", 0, root).attributes(Attributes::ORDINARY),
     method("hasChildNodes", 0, |cx, args| relative(cx, args, Relative::Any)).attributes(Attributes::ORDINARY),
-    method("appendChild", 1, mutate_child).attributes(Attributes::ORDINARY),
-    method("removeChild", 1, mutate_child).attributes(Attributes::ORDINARY),
-    method("insertBefore", 2, |cx, args| mutate_pair(cx, args, Mutation::Insert)).attributes(Attributes::ORDINARY),
-    method("replaceChild", 2, |cx, args| mutate_pair(cx, args, Mutation::Replace)).attributes(Attributes::ORDINARY),
+    method("removeChild", 1, remove_child).attributes(Attributes::ORDINARY),
+    method("replaceChild", 2, replace_child).attributes(Attributes::ORDINARY),
 ];
 
 const DOCTYPE: &[js_engine::Entry] = &[
@@ -99,7 +97,7 @@ const CHARACTER_DATA: &[js_engine::Entry] = &[
     getter("nextElementSibling", |cx, args| sibling(cx, args, Child::After)).attributes(PROPERTY),
 ];
 
-pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
+pub(super) fn install(cx: &Context, exception: Value) -> JsResult<Prototypes> {
     let (target, event, mouse, wheel) = super::events::install(cx)?;
     if cx.global().downcast::<super::events::Window>().is_some() {
         let window = interface(cx, "Window", Some(&target), illegal)?;
@@ -118,6 +116,7 @@ pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
             define(cx, target, key, Value::number((i + 1) as f64), Attributes::ENUMERABLE)?;
         }
     }
+    super::move_child::install(cx, base.prototype, exception)?;
     cx.defer(base.prototype, NODE)?;
     let document = interface(cx, "Document", Some(&base), detached)?.prototype;
     let element = interface(cx, "Element", Some(&base), illegal)?.prototype;
@@ -134,7 +133,7 @@ pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
     Ok(Prototypes { event, mouse, wheel, document, element, text, comment, doctype, list })
 }
 
-fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, js_engine::Lease<Node>)> {
+pub(super) fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, js_engine::Lease<Node>)> {
     if let Some(document) = value.downcast::<Document>() {
         return Ok((document, node(&index(document), 0)));
     }
@@ -200,7 +199,7 @@ fn connected(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     Ok(Value::bool(number < node(&index(document), 0).end()))
 }
 
-fn nullish(value: Value) -> bool {
+pub(super) fn nullish(value: Value) -> bool {
     value.same_bits(Value::null()) || value.same_bits(Value::undefined())
 }
 
@@ -344,18 +343,16 @@ fn set_node_value(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     Ok(Value::undefined())
 }
 
-fn mutate_child(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+fn remove_child(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     receiver(cx, args.this())?;
     receiver(cx, args.get(0))?;
     Err(cx.unsupported("DOM mutation"))
 }
 
-enum Mutation { Insert, Replace }
-
-fn mutate_pair(cx: &Context, args: Args<'_>, operation: Mutation) -> JsResult<Value> {
+fn replace_child(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     receiver(cx, args.this())?;
     if args.count() < 2 { return Err(cx.type_error("2 arguments required")); }
     receiver(cx, args.get(0))?;
-    if matches!(operation, Mutation::Replace) || !nullish(args.get(1)) { receiver(cx, args.get(1))?; }
+    receiver(cx, args.get(1))?;
     Err(cx.unsupported("DOM mutation"))
 }

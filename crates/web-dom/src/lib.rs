@@ -251,6 +251,7 @@ cell! {
         created: u16,
         complete: bool,
         revision: u64,
+        pressed: Option<Gc<Node>>,
     }
 }
 
@@ -271,6 +272,26 @@ impl Index {
 
     /// Number of nodes including the document.
     pub fn count(&self) -> usize { self.nodes.get().len() }
+
+    /// Retain the pressed node until release or removal from this document.
+    ///
+    /// # Errors
+    /// Returns [`Error::Limit`] for an unavailable target.
+    pub fn begin_press(&self, number: usize) -> Result<()> {
+        let target = self.handle(number)?;
+        self.pressed.set(Some(target));
+        Ok(())
+    }
+
+    /// Consume the press and return the target's current position if still eligible.
+    ///
+    /// Moving the target or any ancestor cancels the press, even if the
+    /// final tree order is unchanged. Moving a sibling preserves it.
+    pub fn take_press(&self) -> Option<usize> {
+        let target = self.pressed.get()?;
+        self.pressed.set(None);
+        Some(target.borrow().expect("the index traces the pressed target").number.get())
+    }
 
     /// Look up a node without exposing the mutable backing list.
     ///
@@ -374,7 +395,7 @@ impl<'a> Tree<'a> {
     /// Returns [`Error::Limit`] if the index or root cannot be allocated.
     pub fn new(cx: &'a Context) -> Result<Self> {
         let heap = cx.heap();
-        let handle = heap.try_alloc(Index::new(heap.list_of(), 0, false, 0))?;
+        let handle = heap.try_alloc(Index::new(heap.list_of(), 0, false, 0, None))?;
         let index = handle.borrow().ok_or(Error::Limit)?;
         let root = Node::new(
             index.allocate_ordinal()?, 0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined(),

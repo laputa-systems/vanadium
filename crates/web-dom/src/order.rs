@@ -118,6 +118,8 @@ impl Index {
     /// caller handles HTML-specific effects, such as stylesheet invalidation.
     /// A move preserves creation keys, wrappers and the node budget. Obtain
     /// fresh preorder numbers and child iterators after a successful move.
+    /// Reinserting the [pressed node](Index::begin_press) or any ancestor
+    /// cancels a pending click even when its index stays the same.
     ///
     /// # Errors
     /// Returns [`MoveError`] for an unfinished document, invalid membership
@@ -125,8 +127,15 @@ impl Index {
     /// tree is unchanged on every error.
     pub fn move_before(&self, cx: &Context, parent: &Node, child: &Node, before: Option<&Node>)
         -> Result<(), MoveError> {
-        let Some(plan) = self.plan(cx, parent, child, before)? else { return Ok(()) };
-        self.apply_move(cx, parent, child, plan)
+        let plan = self.plan(cx, parent, child, before)?;
+        let removes_target = self.pressed.get().is_some_and(|handle| {
+            let target = handle.borrow().expect("the index traces the pressed target");
+            (child.number.get()..child.end()).contains(&target.number.get())
+        });
+        if let Some(plan) = plan { self.apply_move(cx, parent, child, plan)?; }
+        // DOM insertion removes the child even when its position does not change.
+        if removes_target { self.pressed.set(None); }
+        Ok(())
     }
 
     fn plan(&self, cx: &Context, parent: &Node, child: &Node, before: Option<&Node>)
@@ -431,6 +440,7 @@ mod tests {
         let main = tree.node(1).unwrap();
         let first = tree.node(2).unwrap();
         let mut current = index.children(1).unwrap();
+        index.begin_press(2).unwrap();
         cx.termination_flag().request();
         assert!(matches!(index.validate_move(&cx, &main, &first, None), Err(MoveError::Stopped)));
         assert!(matches!(index.move_before(&cx, &main, &first, None), Err(MoveError::Stopped)));
@@ -444,8 +454,11 @@ mod tests {
         assert_eq!(index.position(&first).unwrap(), 2);
         assert_eq!(main.end(), 258);
         assert_eq!(first.parent(), Some(1));
+        assert_eq!(index.take_press(), Some(2));
+        index.begin_press(2).unwrap();
         index.move_before(&cx, &main, &first, Some(&first)).unwrap();
         assert_eq!(cx.take_stop(), None);
+        assert_eq!(index.take_press(), None);
         drop(hold);
     }
 }
