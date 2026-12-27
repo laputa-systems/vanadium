@@ -46,18 +46,26 @@ fi
 # Reject command strings requiring shell interpretation before splitting.
 mkdir -p "$out"
 if [ "$mode" = --static-page ]; then
-    stage=$(mktemp -d "$out/build.XXXXXXXX")
+    stage=
+    cleanup() {
+        if [ -n "$stage" ]; then
+            rm -rf "$stage" || echo "libweb-probe: could not remove $stage" >&2
+        fi
+    }
     interrupted() {
-        trap - EXIT
         trap ':' HUP INT QUIT TERM
-        rm -rf "$stage" || echo "libweb-probe: could not remove $stage" >&2
+        trap - EXIT
+        cleanup
+        echo 'libweb-probe interrupted. Kept the last complete archive if present. Rerun to rebuild.' >&2
+        trap - "$1"
         exec kill "-$1" "$$"
     }
-    trap 'rm -rf "$stage"' EXIT
+    trap cleanup EXIT
     trap 'interrupted HUP' HUP
     trap 'interrupted INT' INT
     trap 'interrupted QUIT' QUIT
     trap 'interrupted TERM' TERM
+    stage=$(mktemp -d "$out/build.XXXXXXXX")
     cd "$stage"
 else
     cd "$out"
