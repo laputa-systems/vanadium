@@ -120,11 +120,14 @@ int main(void)
     }
     EVAL("String(frames)", "1");
     CHECK(!delay || delay > 50);
+    EVAL("const later=setTimeout(()=>++frames,400); 'later'", "later");
+    CHECK(lb_next_wake(page, &delay) == 0 && delay > 50 && delay <= 400);
     EVAL("const alarm=setTimeout(()=>++frames,30); 'armed'", "armed");
     CHECK(lb_next_wake(page, &delay) == 0 && delay && delay <= 30);
     EVAL("clearTimeout(alarm); 'cleared'", "cleared");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
-    CHECK(lb_next_wake(page, &delay) == 0);
+    CHECK(lb_next_wake(page, &delay) == 0 && delay > 50 && delay <= 400);
+    EVAL("clearTimeout(later); String(frames)", "1");
 #endif
     lb_close(page);
 #ifdef LB_MANUAL_TICK
