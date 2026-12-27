@@ -33,14 +33,51 @@ done
 mkdir -p "$out"
 cd "$out"
 cxx=$(command -v clang++)
-jaq -er --arg root "$root" --arg build "$build" --arg cxx "$cxx" -f "$src/flags.jq" "$build/compile_commands.json" > flags || fail "unexpected TestInlineStyle compile command"
-set --
-while IFS= read -r argument; do
-    set -- "$@" "$argument"
-done < flags
-"$cxx" "$@" -DLB_FONT_URI="\"file://$build/share/Lagom/fonts\"" -fPIC -c "$src/probe.cpp" -o probe.o
+compile() {
+    unit=$1
+    object=$2
+    probe=$3
+    shift 3
+    jaq -er --arg root "$root" --arg build "$build" --arg cxx "$cxx" \
+        --arg unit "$unit" --arg object "$object" -f "$src/flags.jq" \
+        "$build/compile_commands.json" > flags || fail "unexpected $unit compile command"
+    while IFS= read -r argument; do
+        set -- "$@" "$argument"
+    done < flags
+    "$cxx" "$@" -fPIC -c "$src/$probe.cpp" -o "$probe.o"
+}
+
+test "$#" -le 2 || fail "expected checkout and optional --pixels"
+case ${2:-} in
+    '') set -- ;;
+    --pixels) set -- -DLB_PIXELS ;;
+    *) fail "expected optional --pixels" ;;
+esac
+compile Tests/LibWeb/TestInlineStyle.cpp Tests/LibWeb/CMakeFiles/TestLibWeb.dir/TestInlineStyle.cpp.o probe \
+    -DLB_FONT_URI="\"file://$build/share/Lagom/fonts\"" "$@"
+name=web-probe
+if test "$#" -gt 0; then
+    name=web-probe-pixels
+    service=$build/lib/libcompositorservice.a
+    core=$build/cargo/build/x86_64-unknown-linux-musl/release/libcompositor_core.a
+    for archive in "$service" "$core"; do
+        test -r "$archive" || fail "missing compositor archive $archive"
+    done
+    compile Services/Compositor/ConnectionFromWebContent.cpp \
+        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o raster
+    set -- raster.o -Wl,--exclude-libs,ALL "$service" "$core" \
+        -llagom-compositing -llagom-webcommon -llagom-mediacodecs -llagom-platformfeatures \
+        -llagom-threading -lharfbuzz -lfreetype -licuuc -llibEGL_angle -llibGLESv2_angle \
+        -lskia -lfontconfig -lexpat -ldl -lpthread -lvulkan
+fi
 rpath=$build/lib:$deps/lib
-clang++ -shared -fuse-ld=lld -Wl,-z,defs,-rpath,"$rpath" -L"$build/lib" -L"$deps/lib" \
-    -o libweb-probe.so probe.o -llagom-web -llagom-gc -llagom-gfx -llagom-ipc -llagom-core -llagom-url -llagom-ak
-clang -std=c11 -Wall -Wextra -Werror "$src/smoke.c" -o smoke -L. -lweb-probe \
-    -Wl,-rpath,\$ORIGIN -Wl,-rpath-link,"$build/lib" -Wl,-rpath-link,"$deps/lib"
+"$cxx" -shared -fuse-ld=lld -Wl,-z,defs,-rpath,"$rpath" -L"$build/lib" -L"$deps/lib" \
+    -o "lib$name.so" probe.o "$@" -llagom-web -llagom-gc -llagom-gfx -llagom-ipc -llagom-core -llagom-url -llagom-ak
+build_test() {
+    clang -std=c11 -Wall -Wextra -Werror "$src/$1.c" -o "$1" -L. "-l$name" \
+        -Wl,-rpath,\$ORIGIN -Wl,-rpath-link,"$build/lib" -Wl,-rpath-link,"$deps/lib"
+}
+build_test smoke
+if test "$name" = web-probe-pixels; then
+    build_test pixels
+fi

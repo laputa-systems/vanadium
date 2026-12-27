@@ -3,7 +3,7 @@
 This standalone experiment tests a C caller against a prebuilt Ladybird
 [1f8ec02](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
 musl checkout. No product build uses it. Run only the trusted in-memory
-fixtures in `smoke.c`. The probe provides no sandbox, network service or
+fixtures in `smoke.c` and `pixels.c`. The probe provides no sandbox, network service or
 file service for documents.
 
 On Threadripper, set `LADYBIRD` to the absolute checkout path. From this
@@ -35,9 +35,8 @@ non-string completion, a short buffer and use after close.
 
 Closing destroys the traversable and releases both roots. The window agent
 lives until process exit. Ladybird's `shut_down_agent` rejects window agents.
-The event loop is not pumped. This test does not cover navigation, async
-completion, cancellation or raster output. Element snapshots need a compositor
-host absent from TestPageClient. Fontconfig can report a missing default
+The page event loop is not pumped. This test does not cover navigation,
+async completion or cancellation. Fontconfig can report a missing default
 configuration even when the bundled fonts load successfully.
 
 The standalone smoke trace showed host file opens including fonts and cgroup
@@ -47,3 +46,43 @@ This does not establish that page operations fit a confined host.
 
 The page setup follows Ladybird's `Tests/LibWeb/TestInlineStyle.cpp` and
 includes its `TestPageClient.h` directly. See [the upstream license](LICENSE.ladybird).
+
+## Optional software raster
+
+The extra build reads the pinned ConnectionFromWebContent compilation
+command and links the existing compositor service and Rust core archives.
+It also needs the release build's Skia, ANGLE, Vulkan and font dependencies.
+Run both checks in separate processes under the same admission limits.
+
+```sh
+agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
+    tools/libweb-probe/build.sh "$LADYBIRD" --pixels
+agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
+    timeout 15s "$TMPDIR/libweb-probe/smoke"
+agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
+    timeout 20s "$TMPDIR/libweb-probe/pixels"
+```
+
+`libweb-probe-pixels.so` adds `lb_render` to the original ABI. Each call
+records the current document's display list after layout. The public
+raster API sends that recording to Ladybird's compositor over private
+paired IPC. A local thread runs its event loop with a null GPU context,
+selecting software rendering. The caller waits for the ordered
+synchronization reply, shuts down the channel and joins the thread before
+copying the shared BGRA bitmap into 1,920,000 bytes of premultiplied RGBA.
+The compositor posts this raster without an individual success reply.
+The test checks actual pixels before and after a DOM mutation.
+
+The box grows from 32 to 64 pixels wide. The samples at (8, 9) and
+(40, 9) change to (5, 172, 222, 255), while (8, 32) stays at
+(20, 40, 60, 255). The test also checks invalid handles and buffers,
+including every byte of an undersized destination. Use an external
+timeout. The synchronous IPC wait and thread join have no local deadline.
+
+One traced two-frame run on Threadripper had seven thread clones, six
+memfd creations and two Unix socket pairs across the process lifetime.
+No connect call, GPU device open, child exec, anonymous executable mapping
+or executable mprotect was observed. The pixel library was 17.4 MiB versus
+102 KiB for the default probe. This path would require the host to account
+for IPC, threads, shared memory and the extra linked libraries even with
+CPU-only rasterization.

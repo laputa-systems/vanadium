@@ -6,6 +6,9 @@
  */
 
 #include "probe.h"
+#ifdef LB_PIXELS
+#    include "raster.h"
+#endif
 #include <Tests/LibWeb/TestPageClient.h>
 #include <LibCore/EventLoop.h>
 #include <LibGC/Root.h>
@@ -42,7 +45,7 @@ int lb_initialize()
     client->m_page = page.ptr();
     auto traversable = Web::HTML::LocalTraversableNavigable::create_a_new_top_level_traversable(page, nullptr, {});
     page->set_top_level_traversable(traversable);
-    traversable->set_viewport_size({ 800, 600 });
+    traversable->set_viewport_size({ LB_WIDTH, LB_HEIGHT });
     active.traversable = traversable;
     active.document = traversable->active_document();
     return active.document ? 0 : 1;
@@ -103,6 +106,26 @@ int lb_serialize(lb_page* page, uint8_t* output, size_t capacity, size_t* writte
     auto html = page->document->serialize_fragment(Web::HTML::RequireWellFormed::No);
     return copy_result(html, output, capacity, written);
 }
+
+#ifdef LB_PIXELS
+int lb_render(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
+{
+    if (!written)
+        return 1;
+    *written = 0;
+    if (page != &active || !opened || !active.document || !output)
+        return 1;
+    constexpr size_t size = LB_WIDTH * LB_HEIGHT * 4;
+    if (capacity < size) {
+        *written = size;
+        return 3;
+    }
+    if (!rasterize(*page->document, output))
+        return 2;
+    *written = size;
+    return 0;
+}
+#endif
 
 void lb_close(lb_page* page)
 {
