@@ -1,5 +1,4 @@
-($root + "/Tests/LibWeb/TestInlineStyle.cpp") as $source |
-"Tests/LibWeb/CMakeFiles/TestLibWeb.dir/TestInlineStyle.cpp.o" as $object |
+($root + "/" + $unit) as $source |
 [.[] | select(.file == $source and .directory == $build and .output == ($build + "/" + $object))] |
 select(length == 1) | .[0].command |
 select(test("^[a-zA-Z0-9_.,/:+= -]+$")) |

@@ -24,6 +24,14 @@ int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
 // Same output contract as lb_eval. Serializes the live HTML document.
 int lb_serialize(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
+#define LB_WIDTH 800
+#define LB_HEIGHT 600
+
+// Available in the --pixels build. Writes a tightly packed, top-down,
+// premultiplied RGBA8 viewport. 0 success, 1 invalid input, 2 raster
+// failure, 3 insufficient capacity (*written gives the required size).
+int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
+
 // Pass NULL after a failed open. The window agent lives until process exit.
 void lb_close(struct lb_page* page);
 
