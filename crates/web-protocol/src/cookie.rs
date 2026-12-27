@@ -60,10 +60,7 @@ impl FromPage {
     pub fn validate_cookie(&self, parent: &ToPage, expected_serial: NonZeroU32) -> Result<(), Error> {
         parent.attachment_len()?;
         self.attachment_len()?;
-        if !matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
-            | ToPage::Mouse { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. }) {
-            return Err(Error::UnexpectedReply);
-        }
+        if !parent.can_run_script() { return Err(Error::UnexpectedReply); }
         match self {
             Self::ReadCookie { id, serial } | Self::WriteCookie { id, serial, .. }
                 if *id == parent.id() && *serial == expected_serial => Ok(()),

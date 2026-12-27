@@ -113,9 +113,11 @@ fn invalid_scopes_limits_and_cancellation_do_not_leave_pending_stops() {
     for node in [7, u32::MAX] {
         assert!(matches!(page.outer_html(node), Err(Error::Failed(_))));
     }
-    for selector in [&[0xd800][..], &[], &[42, 44]] {
-        assert!(matches!(page.query_selector(0, selector), Err(Error::Unsupported(_))));
+    for selector in ["", "*,", "body)", ":not(p,)", "[x"] {
+        assert!(matches!(page.query_selector(0, source(selector).as_slice()), Err(Error::Failed(_))));
     }
+    assert!(matches!(page.query_selector(0, &[0xd800]), Err(Error::Unsupported(_))));
+    assert!(matches!(page.query_selector(0, source(":hover").as_slice()), Err(Error::Unsupported(_))));
     let oversized = source(&" ".repeat(web_protocol::MAX_SELECTOR / 2 + 1));
     assert_eq!(page.query_selector(0, oversized.as_slice()), Err(Error::Limit));
     cx.termination_flag().request();
@@ -159,6 +161,10 @@ fn deep_subtrees_unwind_to_the_next_sibling_at_the_node_limit() {
     let last = web_protocol::MAX_NODES - 1;
     assert_eq!(snapshot.as_slice()[last].parent, 3);
     assert_eq!(snapshot.as_slice()[last].key.get(), web_protocol::MAX_NODES as u32);
+    let bytes = web_protocol::encode_snapshot(snapshot.as_slice()).unwrap();
+    let decoded = web_protocol::decode_snapshot(&bytes).unwrap();
+    assert_eq!(decoded[0].key, std::num::NonZeroU32::MIN);
+    assert_eq!(decoded[last].key, snapshot.as_slice()[last].key);
     assert_eq!(query(&page, 4, "input"), None);
     assert_eq!(query(&page, 3, "input"), Some(last as u32));
     assert_eq!(page.outer_html(4).unwrap(), html.strip_suffix("<input>").unwrap());

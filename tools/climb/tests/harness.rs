@@ -89,6 +89,7 @@ impl Project {
         let units = fs::read_to_string(self.root.join("conformance/units.tsv")).unwrap();
         self.write("conformance/units.tsv", &format!("{units}web-dom\texpert\t-\tcrates/web-dom\t-\t-\n"));
         self.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\n");
+        self.write("conformance/web-contracts.tsv", "testharness\tdom/sample.html\n");
         self.write(".work/wpt.tsv", &format!(
             "wpt-v1\t{}\t{}\t{}\ndom/sample.html\thydrogen\t0041\ndom/sample.html\tstandard\t0042\ndom/sample.html\tobserve\td800\n",
             pin.trim(), "1".repeat(64), "2".repeat(64),
@@ -187,13 +188,25 @@ fn holds(text: &str, lines: &[&str]) {
 fn executable_tests_leave_the_development_shell_for_grading() {
     let project = Project::new("honest");
     project.write("Makefile", MAKEFILE);
-    project.write("driver", "set -eu\ncase $1 in\n\
-        test) echo unoptimized >target/debug/vsh; touch tested ;;\n\
+    project.write("driver", "set -eu\necho \"$*\" >>commands\ncase $1 in\n\
+        test|nextest) echo unoptimized >target/debug/vsh ;;\n\
         build) echo development >target/debug/vsh ;;\n\
         *) exit 1 ;;\n\
         esac\n");
-    project.command(".", "make", &["CARGO=sh driver", "test"]).succeeds();
-    assert!(project.root.join("tested").is_file());
+    let commands = project.root.join("commands");
+    project.command(".", "make", &["CARGO=sh driver", "PAGE_RUNNER=cargo", "test"]).succeeds();
+    assert_eq!(fs::read_to_string(&commands).unwrap(), "test -q\nbuild -q\n");
+    assert_eq!(fs::read_to_string(project.root.join("target/debug/vsh")).unwrap(), "development\n");
+    fs::remove_file(&commands).unwrap();
+    project.command(".", "make", &[
+        "CARGO=sh driver", "PAGE_RUNNER=nextest", "CPU_SLOT_COUNT=3", "test",
+    ]).succeeds();
+    assert_eq!(fs::read_to_string(commands).unwrap(), "\
+        test -q --workspace --exclude web-page\n\
+        test -q -p web-page --doc\n\
+        nextest run -p web-page --profile default --ignore-default-filter --no-tests fail --retries 0 \
+        --test-threads 3 --status-level fail\n\
+        build -q\n");
     assert_eq!(fs::read_to_string(project.root.join("target/debug/vsh")).unwrap(), "development\n");
 }
 
@@ -409,6 +422,27 @@ fn an_unfinished_or_straying_unit_leaves_main_alone() {
 }
 
 #[test]
+fn contracts_require_exact_controlled_documents_before_the_area_lands() {
+    let project = Project::new("honest");
+    project.web();
+    let contracts = || project.command(".", CLIMB, &["contracts"]);
+    let manifest = "conformance/web-contracts.tsv";
+    holds(&contracts().succeeds(), &["2/2 required", "1 documents"]);
+    project.page_shell("0", "0");
+    contracts().fails_with("control failed");
+    project.page_shell("1", "1");
+    contracts().fails_with("1/2 required");
+    project.command(".", CLIMB, &["run"]).fails_with("1/2 required");
+    for invalid in ["", "reftest\tdom/sample.html\n", "testharness\tdom/*\n",
+        "testharness\tdom/sample.js\n", "testharness\tdom/../sample.html\n",
+        "testharness\t/dom/sample.html\n", "unknown\tdom/sample.html\n",
+        "testharness\tdom/missing.html\n", "testharness\tdom/sample.html\ntestharness\tdom/sample.html\n"] {
+        project.write(manifest, invalid);
+        contracts().fails_with("web-contracts.tsv");
+    }
+}
+
+#[test]
 fn web_grading_requires_a_working_control_and_exactly_the_verified_manifest() {
     let project = Project::new("honest");
     project.web();
@@ -464,6 +498,21 @@ fn reference_pairs_use_binary_pixels_and_an_independent_paint_control() {
     project.write(".work/wpt-font.ttf", face);
     holds(&run().succeeds(), &["2/2 required"]);
     holds(&all().succeeds(), &["4/4 required"]);
+    project.write("conformance/web-contracts.tsv", "reftest\tcss/a.html\n");
+    project.page_shell("1", "1");
+    all().fails_with("3/4 required");
+    holds(&project.command(".", CLIMB, &["contracts"]).succeeds(), &["1/1 required", "1 documents"]);
+    project.page_shell("1", "0");
+    project.climb(&["unit", "web-dom"]).fails_with("needs a reviewed WPT contract");
+    project.command(".", CLIMB, &["qualify-web"]).fails_with("areas without contracts: 1");
+    project.write("conformance/landed.tsv", "web-dom\n");
+    project.command(".", CLIMB, &["qualify-web"]).fails_with("landed area dom lacks a Testharness contract");
+    project.write("conformance/landed.tsv", "");
+    install(&format!("css/a.html\tobserve\tmatch\tcss/ref.html\n{b}"));
+    project.write("conformance/web.tsv", "dom\tweb-dom\ttestharness\t1\t1\t1\t1\ncss\tweb-dom\treftest\t2\t0\t1\t1\n");
+    project.command(".", CLIMB, &["contracts"]).fails_with("no required Reftest cases");
+    install(&format!("{a}{b}"));
+    project.write("conformance/web-contracts.tsv", "testharness\tdom/sample.html\n");
     let mixed = "dom\tweb-dom\ttestharness\t1\t1\t1\t1\ndom\tweb-dom\treftest\t1\t1\t0\t0\ncss\tweb-dom\treftest\t2\t1\t1\t0\n";
     project.write("conformance/web.tsv", mixed);
     install(&format!("{a}{b}dom/sample.html\thydrogen\tmatch\tcss/ref.html\n"));
@@ -511,6 +560,13 @@ fn reference_pairs_use_binary_pixels_and_an_independent_paint_control() {
 fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
     let project = Project::new("honest");
     project.web();
+    let qualify = || project.command(".", CLIMB, &["qualify-web"]);
+    qualify().fails_with("Unlanded units: web-dom");
+    project.hill(&["claim", "map", "early"]).succeeds();
+    project.write(".work/wt/early/crates/map/lib.rs", "");
+    project.commit(".work/wt/early");
+    project.page_shell("1", "1");
+    project.hill(&["land", "map"]).fails_with("WPT requirements not met");
     project.hill(&["claim", "web-dom", "d"]).succeeds();
     project.write(".work/wt/d/crates/web-dom/lib.rs", "");
     project.commit(".work/wt/d");
@@ -520,10 +576,10 @@ fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
     assert_eq!(project.git(".", &["rev-parse", "main"]), head);
     project.page_shell("1", "0");
     project.hill(&["land", "web-dom"]).succeeds();
-    holds(&project.climb(&["status"]).succeeds(), &["web-dom\texpert\tlanded\t0", "landed units: 2/2"]);
-    project.hill(&["claim", "map", "m"]).succeeds();
-    project.write(".work/wt/m/crates/map/lib.rs", "");
-    project.commit(".work/wt/m");
+    holds(&qualify().succeeds(), &["2/2 required"]);
+    project.page_shell("0", "0");
+    qualify().fails_with("control failed");
+    holds(&project.climb(&["status"]).succeeds(), &["web-dom\texpert\tlanded\t0", "1 contract documents", "2 canary cases"]);
     project.page_shell("1", "1");
     project.hill(&["land", "map"]).fails_with("WPT requirements not met");
 }
@@ -533,6 +589,11 @@ fn usage_errors_exit_2_and_help_exits_0() {
     let project = Project::new("honest");
     for arguments in [&["frob"][..], &["run", "--frob"], &["unit"], &["run", "--jobs", "0"], &["run", "--land"]] {
         assert_eq!(project.command(".", CLIMB, arguments).code, Some(2), "{arguments:?}");
+    }
+    for command in ["contracts", "qualify-web"] {
+        let bad = project.command(".", CLIMB, &[command, "extra"]);
+        assert_eq!(bad.code, Some(2));
+        holds(&bad.text, &[command, "unexpected argument", "extra"]);
     }
     for arguments in [&[][..], &["unit", "--help"]] {
         holds(&project.command(".", CLIMB, arguments).succeeds(), &["Usage: climb COMMAND"]);

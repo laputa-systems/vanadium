@@ -1,4 +1,4 @@
-use crate::{Error, MAX_SCRIPT, MAX_SELECTOR, MAX_STRING};
+use crate::{Error, MAX_SCRIPT, MAX_SELECTOR, MAX_STORAGE_BYTES, MAX_STRING};
 
 /// UTF-16LE attachment roles with distinct byte limits.
 ///
@@ -22,6 +22,8 @@ pub enum Utf16 {
     String,
     /// Selector source supplied to a node query.
     Selector,
+    /// A localStorage key, key and value, or returned string.
+    Storage,
 }
 
 impl Utf16 {
@@ -30,6 +32,7 @@ impl Utf16 {
             Self::Script => MAX_SCRIPT,
             Self::String => MAX_STRING,
             Self::Selector => MAX_SELECTOR,
+            Self::Storage => MAX_STORAGE_BYTES,
         };
         if len > limit { return Err(Error::AttachmentTooLarge); }
         if len % 2 != 0 { return Err(Error::OddUtf16Length); }

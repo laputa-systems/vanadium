@@ -1,8 +1,11 @@
+#[path = "result.rs"]
+mod result;
+
 use super::{Error, Page};
 use crate::scripts::{failure, poll};
 use js_engine::{Buf, Lease};
 use std::num::NonZeroU32;
-use web_css::SelectorQuery;
+use web_css::{SelectorError, SelectorQuery};
 use web_dom::{Data, Node};
 use web_protocol::{NodeKind, MAX_DOM, MAX_LISTENERS, MAX_NODES, MAX_SELECTOR};
 
@@ -90,7 +93,7 @@ impl Page<'_> {
         };
         charge(web_protocol::Node::snapshot_overhead(self.loaded.tree.count()))?;
         let mut nodes = Buf::new();
-        let key = NonZeroU32::new(self.loaded.tree.node(0)?.key()).ok_or(Error::Limit)?;
+        let key = self.loaded.tree.node(0)?.key();
         nodes.push(web_protocol::Node { key, parent: 0, kind: NodeKind::Document });
         for entry in self.descendants(0)? {
             let Entry { parent, node, .. } = entry?;
@@ -116,18 +119,18 @@ impl Page<'_> {
                     }
                 }
             };
-            let key = NonZeroU32::new(node.key()).ok_or(Error::Limit)?;
-            nodes.push(web_protocol::Node { key, parent: parent as u32, kind });
+            nodes.push(web_protocol::Node { key: node.key(), parent: parent as u32, kind });
         }
         poll(self.cx)?;
         Ok(nodes)
     }
 
-    /// Return the first matching descendant in document order, excluding the
-    /// scope itself. Use zero for the document or an element's snapshot index.
+    /// Return the first matching descendant in document order.
+    ///
+    /// The scope itself is excluded. Use zero for the document or an element's snapshot index.
     ///
     /// # Errors
-    /// Returns [Error::Failed] for an invalid scope, [Error::Unsupported] for
+    /// Returns [Error::Failed] for an invalid scope or selector, [Error::Unsupported] for
     /// unsupported selector syntax, [Error::Limit] for resource limits and
     /// [Error::Interrupted] on cancellation.
     pub fn query_selector(&self, scope: u32, selector: &[u16]) -> Result<Option<NonZeroU32>, Error> {
@@ -136,7 +139,12 @@ impl Page<'_> {
         let descendants = self.descendants(scope)?;
         if std::mem::size_of_val(selector) > MAX_SELECTOR { return Err(Error::Limit); }
         let source = String::from_utf16(selector).map_err(|_| Error::Unsupported("unpaired surrogate in selector"))?;
-        let mut query = SelectorQuery::parse(self.loaded.tree.nodes(), scope, &source)?;
+        let parsed = SelectorQuery::parse(self.loaded.tree.nodes(), scope, &source);
+        poll(self.cx)?;
+        let mut query = parsed.map_err(|error| match error {
+            SelectorError::Invalid => Error::Failed("invalid selector"),
+            SelectorError::Failed(error) => Error::from(error),
+        })?;
         for entry in descendants {
             let number = entry?.number;
             if query.matches(number)? {

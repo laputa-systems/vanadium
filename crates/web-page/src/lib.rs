@@ -24,11 +24,15 @@ mod window;
 #[doc(inline)]
 pub use live::Page;
 #[doc(inline)]
+pub use web_api_dom::{CookieError, CookieHooks};
+#[doc(inline)]
 pub use web_protocol::Destination;
 #[doc(inline)]
 pub use window::navigator::NavigatorIdentity;
 #[doc(inline)]
 pub use window::request::{NetworkError, TextRequest, TextResponse};
+#[doc(inline)]
+pub use window::storage::{StorageError, StorageHooks};
 
 /// Host interfaces for [`Page::layout_with_text`], [`Page::render_with_text`] and [`run_in_with_text`].
 pub mod text {
@@ -128,6 +132,10 @@ pub enum Answer<'a> {
 pub enum Error {
     /// The host interrupted loading or execution. Discard the partial document.
     Interrupted,
+    /// The browser could not complete a document cookie exchange.
+    CookieHost,
+    /// The browser could not complete a localStorage exchange.
+    StorageHost,
     Limit,
     Unavailable(String),
     Failed(&'static str),
@@ -138,6 +146,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Interrupted => f.write_str("page execution interrupted"),
+            Self::CookieHost => CookieError::Internal.fmt(f),
+            Self::StorageHost => StorageError::Internal.fmt(f),
             Self::Limit => f.write_str("page resource limit"),
             Self::Unavailable(path) => write!(f, "unavailable resource {path:?}"),
             Self::Failed(reason) => f.write_str(reason),
@@ -146,11 +156,43 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::CookieHost => Some(&CookieError::Internal),
+            Self::StorageHost => Some(&StorageError::Internal),
+            _ => None,
+        }
+    }
+}
 
 /// The embedder owns all resource bytes and result sinks.
 pub trait Host {
     type Bytes: AsRef<[u8]>;
+
+    /// Supply the committed URL after redirects, including query and fragment.
+    ///
+    /// The page snapshots this serialized text before any initialization script.
+    /// It conveys no authority for requests or cookies. A supplied address must
+    /// be nonempty, free of control characters and at most [`web_protocol::MAX_ADDRESS`]
+    /// UTF-8 bytes. Without an address, location reads are explicitly unsupported.
+    fn document_address(&self) -> Option<&str> { None }
+
+    /// Supply synchronous localStorage operations before initialization scripts run.
+    ///
+    /// The browser selects the storage area from the active document on every
+    /// exchange, bounds operations per turn and enforces atomic writes. Without
+    /// hooks, localStorage access is explicitly unsupported.
+    fn storage_hooks(&self) -> Option<StorageHooks> { None }
+
+    /// Supply synchronous document cookie hooks for this window.
+    ///
+    /// The window copies the functions before any initialization scripts run.
+    /// The host must scope access to the active document, bound the number of
+    /// exchanges in a turn and limit each UTF-8 value to [`web_protocol::MAX_COOKIE`]
+    /// bytes. Return [`CookieError::Internal`] if that scope is no longer active.
+    /// The default leaves cookie access explicitly unsupported.
+    fn cookie_hooks(&self) -> Option<CookieHooks> { None }
 
     /// Resolve a reference against the decoded path of its requesting resource.
     /// The requesting element specifies the destination independently of the URL.

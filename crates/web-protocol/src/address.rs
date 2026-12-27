@@ -1,0 +1,35 @@
+use crate::{Error, ToPage};
+
+/// Maximum UTF-8 bytes in a serialized document URL, including query and fragment.
+/// Allows a percent-escaped HTML data URL with room for the media type.
+pub const MAX_ADDRESS: usize = 4 << 20;
+
+impl ToPage {
+    /// Borrow the exact script-visible address from a transport-verified sealed attachment.
+    /// The browser serializes the URL and retains authority for resource and cookie access.
+    ///
+    /// ```
+    /// use std::num::NonZeroU64;
+    /// use web_protocol::{Error, FromPage, ToPage};
+    /// let id = NonZeroU64::MIN;
+    /// let url = "https://example.org/page?q=1#heading";
+    /// let bytes = u32::try_from(url.len()).map_err(|_| Error::AttachmentTooLarge)?;
+    /// let request = ToPage::SetAddress { id, bytes };
+    /// assert_eq!(request.address_text(url.as_bytes())?, url);
+    /// FromPage::AddressSet { id }.validate_reply(&request)?;
+    /// # Ok::<(), Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Rejects other operations, zero or excessive byte counts, mismatched
+    /// lengths, invalid UTF-8 and control characters.
+    pub fn address_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
+        if !matches!(self, Self::SetAddress { .. }) { return Err(Error::UnexpectedReply); }
+        let len = self.attachment_len()?.ok_or(Error::UnexpectedReply)?;
+        if body.len() < len { return Err(Error::Truncated); }
+        if body.len() > len { return Err(Error::TrailingData); }
+        let text = std::str::from_utf8(body).map_err(|_| Error::InvalidUtf8)?;
+        if text.chars().any(char::is_control) { return Err(Error::InvalidAddress); }
+        Ok(text)
+    }
+}

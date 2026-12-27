@@ -40,8 +40,7 @@ impl<'a> NavigatorIdentity<'a> {
     pub fn new(user_agent: &'a str, platform: &'a str, languages: &'a [&'a str]) -> Result<Self, Error> {
         Identity::validate(user_agent, platform, languages).map_err(|error| match error {
             IdentityError::Limit => Error::Limit,
-            IdentityError::InvalidValue => Error::Failed("invalid navigator value"),
-            IdentityError::MissingLanguage => Error::Failed("missing navigator language"),
+            IdentityError::InvalidValue | IdentityError::MissingLanguage => Error::Failed(error.message()),
         })?;
         Ok(Self { user_agent, platform, languages })
     }
@@ -139,4 +138,22 @@ pub(super) fn install(cx: &Context, identity: NavigatorIdentity<'_>) -> JsResult
     let object = Navigator::new(cx.object_base(proto, None)?, cx.string(identity.user_agent)?,
         cx.string(identity.platform)?, frozen_languages(cx, identity.languages)?);
     Ok(cx.heap().try_alloc(object)?.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_preserves_identity_diagnostics_and_resource_limits() {
+        for (languages, reason) in [
+            (&[][..], IdentityError::MissingLanguage),
+            (&["fr", ""][..], IdentityError::InvalidValue),
+        ] {
+            let result = NavigatorIdentity::new("A", "B", languages);
+            assert_eq!(result, Err(Error::Failed(reason.message())), "{reason:?}");
+            assert_eq!(reason.to_string(), reason.message(), "{reason:?}");
+        }
+        assert_eq!(NavigatorIdentity::new("A", "B", &["fr"; 33]), Err(Error::Limit));
+    }
 }

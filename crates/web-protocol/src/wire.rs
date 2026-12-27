@@ -7,6 +7,8 @@
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings.
+//! EvaluateByValue and ByValue carry a u32 attachment byte count.
+//! ValueError carries a single value failure code.
 //! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
 //! the serial. FetchFailed carries one failure code after the serial.
@@ -17,6 +19,8 @@
 //! Boxes requests carry two u32 dimensions and replies a u32 byte count.
 //! Mouse carries two u32 dimensions, little-endian binary64 x and y, an
 //! action byte and a click count byte. MouseProcessed has no payload.
+//! Wheel carries two u32 viewport dimensions and four little-endian binary64
+//! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
 //! TakeRequest, Idle and Completed have no payload. Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
@@ -26,8 +30,13 @@
 //! Cookie messages begin with a nonzero u32 cookie serial. WriteCookie and
 //! CookieValue append a u32 byte count. CookieFailed appends one reason byte.
 //! ReadCookie and CookieWritten carry only the serial.
+//! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
+//! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
+//! u32 key then value byte counts. Length and Text results add a u32 key
+//! count or byte count respectively. Other storage variants add no fields.
 //! SetIdentity carries u16-prefixed UTF-8 user agent and platform, then a u8
 //! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
+//! SetAddress carries the u32 byte count of the UTF-8 address. AddressSet is empty.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
@@ -37,8 +46,8 @@
 
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
-    MAX_RESOURCE_PACKET,
-    MouseAction, MouseInput, Primitive, RequestState, ToPage, ViewportMetrics,
+    MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, StorageRequest,
+    StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -81,6 +90,10 @@ const SET_IDENTITY: u8 = 29;
 const COOKIE_VALUE: u8 = 30;
 const COOKIE_WRITTEN: u8 = 31;
 const COOKIE_FAILED: u8 = 32;
+const WHEEL: u8 = 33;
+const SET_ADDRESS: u8 = 34;
+const STORAGE_RESULT: u8 = 35;
+const EVALUATE_BY_VALUE: u8 = 36;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -110,6 +123,11 @@ const GARBAGE_COLLECTED: u8 = 25;
 const IDENTITY_SET: u8 = 26;
 const READ_COOKIE: u8 = 27;
 const WRITE_COOKIE: u8 = 28;
+const WHEEL_PROCESSED: u8 = 29;
+const ADDRESS_SET: u8 = 30;
+const LOCAL_STORAGE: u8 = 31;
+const BY_VALUE: u8 = 32;
+const VALUE_ERROR: u8 = 33;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -171,6 +189,88 @@ impl Destination {
             Self::CLASSIC_SCRIPT => Ok(Self::ClassicScript),
             _ => Err(Error::UnknownDestination(code)),
         }
+    }
+}
+
+fn storage_packet(
+    direction: Direction, tag: u8, id: NonZeroU64, serial: NonZeroU32, code: u8, fields: &[u32],
+) -> Vec<u8> {
+    let mut out = header(direction, tag, id, 5 + std::mem::size_of_val(fields));
+    out.extend_from_slice(&serial.get().to_le_bytes());
+    out.push(code);
+    for field in fields { out.extend_from_slice(&field.to_le_bytes()); }
+    out
+}
+
+impl StorageRequest {
+    const LENGTH: u8 = 1;
+    const KEY: u8 = 2;
+    const GET: u8 = 3;
+    const SET: u8 = 4;
+    const REMOVE: u8 = 5;
+    const CLEAR: u8 = 6;
+
+    fn packet(self, id: NonZeroU64, serial: NonZeroU32) -> Vec<u8> {
+        let packet = |code, fields: &[u32]| storage_packet(Direction::From, LOCAL_STORAGE, id, serial, code, fields);
+        match self {
+            Self::Length => packet(Self::LENGTH, &[]),
+            Self::Key { index } => packet(Self::KEY, &[index]),
+            Self::Get { key_bytes } => packet(Self::GET, &[key_bytes]),
+            Self::Set { key_bytes, value_bytes } => packet(Self::SET, &[key_bytes, value_bytes]),
+            Self::Remove { key_bytes } => packet(Self::REMOVE, &[key_bytes]),
+            Self::Clear => packet(Self::CLEAR, &[]),
+        }
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(match reader.byte()? {
+            Self::LENGTH => Self::Length,
+            Self::KEY => Self::Key { index: reader.number()? },
+            Self::GET => Self::Get { key_bytes: reader.number()? },
+            Self::SET => Self::Set { key_bytes: reader.number()?, value_bytes: reader.number()? },
+            Self::REMOVE => Self::Remove { key_bytes: reader.number()? },
+            Self::CLEAR => Self::Clear,
+            code => return Err(Error::UnknownStorageRequest(code)),
+        })
+    }
+}
+
+impl StorageResult {
+    const LENGTH: u8 = 1;
+    const TEXT: u8 = 2;
+    const MISSING: u8 = 3;
+    const DONE: u8 = 4;
+    const DENIED: u8 = 5;
+    const QUOTA: u8 = 6;
+    const LIMIT: u8 = 7;
+    const INTERNAL: u8 = 8;
+
+    fn packet(self, id: NonZeroU64, serial: NonZeroU32) -> Vec<u8> {
+        let packet = |code, fields: &[u32]| storage_packet(Direction::To, STORAGE_RESULT, id, serial, code, fields);
+        match self {
+            Self::Length(count) => packet(Self::LENGTH, &[count]),
+            Self::Text { bytes } => packet(Self::TEXT, &[bytes]),
+            Self::Missing => packet(Self::MISSING, &[]),
+            Self::Done => packet(Self::DONE, &[]),
+            Self::Denied => packet(Self::DENIED, &[]),
+            Self::Quota => packet(Self::QUOTA, &[]),
+            Self::Limit => packet(Self::LIMIT, &[]),
+            Self::Internal => packet(Self::INTERNAL, &[]),
+        }
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        Ok(match reader.byte()? {
+            Self::LENGTH => Self::Length(reader.number()?),
+            Self::TEXT => Self::Text { bytes: reader.number()? },
+            Self::MISSING => Self::Missing,
+            Self::DONE => Self::Done,
+            Self::DENIED => Self::Denied,
+            Self::QUOTA => Self::Quota,
+            Self::LIMIT => Self::Limit,
+            Self::INTERNAL => Self::Internal,
+            code => return Err(Error::UnknownStorageResult(code)),
+        })
     }
 }
 
@@ -237,6 +337,21 @@ impl Primitive {
             }
         }
         out
+    }
+}
+
+impl ValueFailure {
+    fn code(self) -> u8 {
+        match self {
+            Self::Chain => 1,
+            Self::Unsupported => 2,
+            Self::Internal => 3,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self, Error> {
+        [Self::Chain, Self::Unsupported, Self::Internal].into_iter()
+            .find(|reason| reason.code() == code).ok_or(Error::UnknownFailure(code))
     }
 }
 
@@ -369,7 +484,17 @@ impl ToPage {
                 out.extend_from_slice(&input.action().bytes());
                 out
             }
+            Self::Wheel { id, width, height, input } => {
+                let mut out = header(Direction::To, WHEEL, *id, 8 + 4 * 8);
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
+                for value in [input.x(), input.y(), input.delta_x(), input.delta_y()] {
+                    out.extend_from_slice(&value.to_le_bytes());
+                }
+                out
+            }
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
+            Self::EvaluateByValue { id, bytes } => word(Direction::To, EVALUATE_BY_VALUE, *id, *bytes),
             Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
             Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
@@ -401,6 +526,7 @@ impl ToPage {
             }
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
+            Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
             Self::SetIdentity { id, identity } => {
                 let mut out = header(Direction::To, SET_IDENTITY, *id, identity.payload_len());
                 identity.write(&mut out)?;
@@ -432,6 +558,7 @@ impl ToPage {
                 append_text(&mut out, path)?;
                 out
             }
+            Self::StorageResult { id, serial, result } => result.packet(*id, *serial),
             Self::CookieValue { id, serial, bytes } => pair(Direction::To, COOKIE_VALUE, *id, serial.get(), *bytes),
             Self::CookieWritten { id, serial } => word(Direction::To, COOKIE_WRITTEN, *id, serial.get()),
             Self::CookieFailed { id, serial, reason } => {
@@ -476,7 +603,17 @@ impl ToPage {
                     MouseAction::decode(reader.read()?)?,
                 )?,
             },
+            WHEEL => Self::Wheel {
+                id, width: reader.number()?, height: reader.number()?,
+                input: WheelInput::new(
+                    f64::from_le_bytes(reader.read()?),
+                    f64::from_le_bytes(reader.read()?),
+                    f64::from_le_bytes(reader.read()?),
+                    f64::from_le_bytes(reader.read()?),
+                )?,
+            },
             STOP => Self::Stop { id },
+            EVALUATE_BY_VALUE => Self::EvaluateByValue { id, bytes: reader.number()? },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             GET_SNAPSHOT => Self::Snapshot { id },
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
@@ -493,6 +630,7 @@ impl ToPage {
             },
             GET_COUNTERS => Self::Counters { id },
             GET_HEAP_USAGE => Self::HeapUsage { id },
+            SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
@@ -507,6 +645,9 @@ impl ToPage {
             CHECK_REQUEST => Self::CheckRequest { id, serial: reader.request_serial()? },
             NETWORK_ERROR => Self::NetworkError { id, serial: reader.request_serial()? },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
+            STORAGE_RESULT => Self::StorageResult {
+                id, serial: reader.serial()?, result: StorageResult::read(&mut reader)?,
+            },
             COOKIE_VALUE => Self::CookieValue { id, serial: reader.serial()?, bytes: reader.number()? },
             COOKIE_WRITTEN => Self::CookieWritten { id, serial: reader.serial()? },
             COOKIE_FAILED => Self::CookieFailed {
@@ -541,10 +682,17 @@ impl FromPage {
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
             Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
+            Self::WheelProcessed { id } => header(Direction::From, WHEEL_PROCESSED, id, 0),
             Self::MouseProcessed { id } => header(Direction::From, MOUSE_PROCESSED, id, 0),
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
             Self::Prepared { id } => header(Direction::From, PREPARED, id, 0),
+            Self::ByValue { id, bytes } => word(Direction::From, BY_VALUE, id, bytes),
+            Self::ValueError { id, reason } => {
+                let mut out = header(Direction::From, VALUE_ERROR, id, 1);
+                out.push(reason.code());
+                out
+            }
             Self::Evaluated { id, value } => value.reply(EVALUATED, id),
             Self::Title { id, bytes } => word(Direction::From, TITLE, id, bytes),
             Self::Thrown { id, value } => value.reply(THROWN, id),
@@ -554,8 +702,10 @@ impl FromPage {
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
+            Self::LocalStorage { id, serial, request } => request.packet(id, serial),
             Self::ReadCookie { id, serial } => word(Direction::From, READ_COOKIE, id, serial.get()),
             Self::WriteCookie { id, serial, bytes } => pair(Direction::From, WRITE_COOKIE, id, serial.get(), bytes),
+            Self::AddressSet { id } => header(Direction::From, ADDRESS_SET, id, 0),
             Self::IdentitySet { id } => header(Direction::From, IDENTITY_SET, id, 0),
             Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
@@ -608,10 +758,13 @@ impl FromPage {
             STOPPED => Self::Stopped { id },
             SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
             BOXES => Self::Boxes { id, bytes: reader.number()? },
+            WHEEL_PROCESSED => Self::WheelProcessed { id },
             MOUSE_PROCESSED => Self::MouseProcessed { id },
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },
             PREPARED => Self::Prepared { id },
+            BY_VALUE => Self::ByValue { id, bytes: reader.number()? },
+            VALUE_ERROR => Self::ValueError { id, reason: ValueFailure::from_code(reader.byte()?)? },
             EVALUATED => Self::Evaluated { id, value: Primitive::read(&mut reader)? },
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
@@ -622,8 +775,12 @@ impl FromPage {
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
+            LOCAL_STORAGE => Self::LocalStorage {
+                id, serial: reader.serial()?, request: StorageRequest::read(&mut reader)?,
+            },
             READ_COOKIE => Self::ReadCookie { id, serial: reader.serial()? },
             WRITE_COOKIE => Self::WriteCookie { id, serial: reader.serial()?, bytes: reader.number()? },
+            ADDRESS_SET => Self::AddressSet { id },
             IDENTITY_SET => Self::IdentitySet { id },
             GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {

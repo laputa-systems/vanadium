@@ -140,6 +140,7 @@ There are three: a missing feature, the memory limit, and termination by the emb
 - Each is noted in the context when it occurs. `cx.poll()?` returns it every time until the embedder has received it. The outermost call reports a noted stop even if the code in between returned a value.
 - The interpreter polls at calls and backward jumps. Every native loop whose count a script controls calls `cx.poll()?`, and so do `js-regexp` and `js-numbers` through a callback that they are given.
 - After a stop, running generators are completed, waiting jobs stay queued, and the context can be used again.
+- A failed browser transaction has a separate lifetime. If a cookie or storage exchange fails internally or hits a transport limit, the page must discard that turn's unstarted jobs once script execution unwinds. They must never borrow authority from the next command. Preserve the failure until the embedder receives it. Denied access and quota errors are ordinary script exceptions.
 
 ### Stack depth
 
@@ -358,7 +359,7 @@ Rules for the browser side:
 5. Apply CORS, `HttpOnly` and response blocking before data enters a page process. What the page may not read, it never receives.
 6. A message from a content script proves only that the extension may run in that document. Never give it the extension's own privileges.
 
-A page waits for the answer in only these cases: dialogs, synchronous `XMLHttpRequest`, `document.cookie`, and the first use of local storage.
+A page may wait for dialogs, synchronous `XMLHttpRequest`, `document.cookie` and synchronous first-party local storage operations. The browser owns each storage mutation and derives the origin from the committed document. In the current implementation a read also visits the browser, so a change by another tab is immediately visible. A page cache must preserve ordering and invalidation across tabs, quota failures and restart. It must never become the authority for a write.
 
 ## Credentials
 

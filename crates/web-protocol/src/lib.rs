@@ -33,6 +33,21 @@
 //! only. The page runs accepted scripts in order on the empty document at
 //! commit. The codec checks each packet independently of this phase and budget.
 //!
+//! [ToPage::SetAddress] supplies the browser's serialized URL for scripts.
+//! The receiver must reject it once commit starts. The browser retains
+//! authority over resource requests and cookies. The [ToPage::Commit] path
+//! remains origin-relative and independent of this address.
+//!
+//! # Synchronous localStorage
+//!
+//! [FromPage::LocalStorage] uses the ID of a pending script turn. Before
+//! allocating attachment buffers or touching storage, the browser checks
+//! [FromPage::validate_storage], verifies any sealed attachment against
+//! [FromPage::attachment_len] and checks access for the current document.
+//! It selects the storage area and key order and applies quota atomically.
+//! [ToPage::StorageResult] completes only that exchange. The page checks
+//! [ToPage::validate_storage_reply] before accepting the result.
+//!
 //! # Parser-blocking resources
 //!
 //! Only a pending [ToPage::Commit] can receive a [FromPage::Fetch]. The
@@ -64,16 +79,21 @@
 //! # Ok::<(), web_protocol::Error>(())
 //! ```
 
+mod address;
 mod boxes;
 mod cookie;
 mod identity;
 mod input;
 mod request;
+mod result;
 mod scroll;
 mod snapshot;
+mod storage;
 mod utf16;
 mod wire;
 
+#[doc(inline)]
+pub use address::MAX_ADDRESS;
 #[doc(inline)]
 pub use boxes::{
     BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, MAX_RECT_BYTES, MAX_RECTS, Rect,
@@ -84,12 +104,18 @@ pub use cookie::{CookieFailure, MAX_COOKIE};
 #[doc(inline)]
 pub use identity::{Identity, IdentityError};
 #[doc(inline)]
-pub use input::{MouseAction, MouseInput};
+pub use input::{MouseAction, MouseInput, WheelInput};
 #[doc(inline)]
 pub use request::RequestState;
 #[doc(inline)]
+pub use result::{
+    InspectorValue, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, ValueFailure, decode_value, encode_value,
+};
+#[doc(inline)]
 pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
+#[doc(inline)]
+pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
 
 use std::fmt;
@@ -141,6 +167,9 @@ pub enum Error {
     ZeroSerial,
     UnknownDestination(u8),
     UnknownRequestState(u8),
+    UnknownStorageRequest(u8),
+    UnknownStorageResult(u8),
+    InvalidStorageLength,
     InvalidReference,
     InvalidStatus,
     InvalidCounters,
@@ -148,10 +177,13 @@ pub enum Error {
     InvalidIdentity(IdentityError),
     InvalidUtf8,
     InvalidPath,
+    InvalidAddress,
     InvalidNode,
     InvalidSnapshot,
+    InvalidValue,
     InvalidBoxes,
     InvalidMouseInput,
+    InvalidWheelInput,
     AttachmentTooLarge,
     OddUtf16Length,
     UnknownPrimitive(u8),
@@ -175,6 +207,9 @@ impl fmt::Display for Error {
             Self::ZeroSerial => "zero operation serial",
             Self::UnknownDestination(code) => return write!(f, "unknown fetch destination {code}"),
             Self::UnknownRequestState(code) => return write!(f, "unknown request state {code}"),
+            Self::UnknownStorageRequest(code) => return write!(f, "unknown storage request {code}"),
+            Self::UnknownStorageResult(code) => return write!(f, "unknown storage result {code}"),
+            Self::InvalidStorageLength => "storage key count exceeds the limit",
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidStatus => "invalid response status",
             Self::InvalidCounters => "invalid document counters",
@@ -183,9 +218,12 @@ impl fmt::Display for Error {
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
+            Self::InvalidValue => "invalid inspector value",
             Self::InvalidBoxes => "invalid box geometry",
             Self::InvalidMouseInput => "invalid mouse input",
+            Self::InvalidWheelInput => "invalid wheel input",
             Self::InvalidPath => "invalid origin-relative document path",
+            Self::InvalidAddress => "empty document address or control character",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
             Self::UnknownPrimitive(tag) => return write!(f, "unknown primitive tag {tag}"),
@@ -211,8 +249,8 @@ pub enum Failure {
     Resource,
     Limit,
     Internal,
-    /// A script threw during [ToPage::Execute], or [ToPage::Evaluate] failed
-    /// without a representable thrown primitive, such as a syntax error or object.
+    /// A script threw during [ToPage::Execute], or [ToPage::Evaluate] or
+    /// [ToPage::EvaluateByValue] failed without a representable thrown primitive.
     Exception,
     /// The page observed host cancellation and discarded the pending answer.
     Interrupted,
@@ -276,7 +314,7 @@ impl fmt::Display for FetchFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Failure::from(*self).fmt(f) }
 }
 
-/// Browser requests and replies to nested fetches and document cookie operations.
+/// Browser requests and replies to nested fetch, cookie and storage operations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToPage {
     /// One sealed HTML attachment. The UTF-8 path begins with a single slash.
@@ -307,10 +345,14 @@ pub enum ToPage {
     ClientRects { id: NonZeroU64, width: u32, height: u32, node: u32 },
     /// Process mouse input against current layout at this CSS viewport.
     Mouse { id: NonZeroU64, width: u32, height: u32, input: MouseInput },
+    /// Process wheel input at the current viewport without a button transition.
+    Wheel { id: NonZeroU64, width: u32, height: u32, input: WheelInput },
     /// Stop the page and acknowledge with [FromPage::Stopped].
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
     Evaluate { id: NonZeroU64, bytes: u32 },
+    /// Like [ToPage::Evaluate], also accepting [FromPage::ByValue] and [FromPage::ValueError].
+    EvaluateByValue { id: NonZeroU64, bytes: u32 },
     /// Run a sealed [Utf16::Script] on the current document and discard its
     /// completion value. A normal return, including an object, requires
     /// [FromPage::Executed]. Report throws with [Failure::Exception].
@@ -340,6 +382,8 @@ pub enum ToPage {
     CookieWritten { id: NonZeroU64, serial: NonZeroU32 },
     /// Report a denied or over-limit read or write without an attachment.
     CookieFailed { id: NonZeroU64, serial: NonZeroU32, reason: CookieFailure },
+    /// Complete the page's synchronous localStorage operation.
+    StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Take one queued GET. Expect [FromPage::Request] or [FromPage::Idle].
     TakeRequest { id: NonZeroU64 },
     /// Check a taken GET without completing it or authorizing any transfer.
@@ -352,6 +396,8 @@ pub enum ToPage {
     CollectGarbage { id: NonZeroU64 },
     /// Set effective navigator values before commit or on a loaded page.
     SetIdentity { id: NonZeroU64, identity: Identity },
+    /// Install the script-visible URL before commit from one sealed UTF-8 attachment.
+    SetAddress { id: NonZeroU64, bytes: u32 },
     /// Complete a page-local request with HTTP status 200 through 599.
     /// Supply one sealed UTF-8 attachment even when the response body is empty.
     Response { id: NonZeroU64, serial: NonZeroU64, status: u16, bytes: u32 },
@@ -372,6 +418,10 @@ pub enum FromPage {
     Stopped { id: NonZeroU64 },
     /// The script completed with a primitive value.
     Evaluated { id: NonZeroU64, value: Primitive },
+    /// One sealed object or array attachment. Validate with [decode_value].
+    ByValue { id: NonZeroU64, bytes: u32 },
+    /// Evaluation returned an object that could not be copied by value.
+    ValueError { id: NonZeroU64, reason: ValueFailure },
     /// [ToPage::Execute] completed normally. No attachment or object handle.
     Executed { id: NonZeroU64 },
     /// One sealed [Utf16::String] attachment containing the document title.
@@ -392,6 +442,8 @@ pub enum FromPage {
     ClientRects { id: NonZeroU64, bytes: u32 },
     /// Processing finished. This grants no gesture authority and reports no target.
     MouseProcessed { id: NonZeroU64 },
+    /// Acknowledge [`ToPage::Wheel`] even if script canceled its default action.
+    WheelProcessed { id: NonZeroU64 },
     /// A matching element number or no match. No attachment in either case.
     Selected { id: NonZeroU64, node: Option<NonZeroU32> },
     /// Acknowledge [ToPage::Preload] without an attachment or execution result.
@@ -417,10 +469,14 @@ pub enum FromPage {
     GarbageCollected { id: NonZeroU64 },
     /// Acknowledge application of [`ToPage::SetIdentity`].
     IdentitySet { id: NonZeroU64 },
+    /// Acknowledge installation of [`ToPage::SetAddress`].
+    AddressSet { id: NonZeroU64 },
     /// Read the current document's script-visible cookie string.
     ReadCookie { id: NonZeroU64, serial: NonZeroU32 },
     /// Process one sealed UTF-8 document cookie assignment, including when empty.
     WriteCookie { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
+    /// Request a synchronous localStorage operation under the browser's authority.
+    LocalStorage { id: NonZeroU64, serial: NonZeroU32, request: StorageRequest },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -450,6 +506,11 @@ fn validate_path(path: &str) -> Result<(), Error> {
 }
 
 impl ToPage {
+    fn can_run_script(&self) -> bool {
+        matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
+            | Self::Mouse { .. } | Self::Wheel { .. } | Self::Response { .. } | Self::NetworkError { .. })
+    }
+
     /// Return the request identifier.
     pub fn id(&self) -> NonZeroU64 {
         match self {
@@ -457,10 +518,12 @@ impl ToPage {
             | Self::Capture { id, .. }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
-            | Self::Mouse { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
+            | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
+            | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
-            | Self::Evaluate { id, .. } | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
+            | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. }
+            | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -499,7 +562,8 @@ impl ToPage {
                 Ok(None)
             }
             Self::Render { width, height, .. } | Self::Boxes { width, height, .. }
-            | Self::Viewport { width, height, .. } | Self::Mouse { width, height, .. } => {
+            | Self::Viewport { width, height, .. } | Self::Mouse { width, height, .. }
+            | Self::Wheel { width, height, .. } => {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
@@ -512,9 +576,13 @@ impl ToPage {
                 validate_node(*node)?;
                 Ok(None)
             }
-            Self::Evaluate { bytes, .. } | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
+            Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. }
+            | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
+            Self::SetAddress { bytes: 0, .. } => Err(Error::InvalidAddress),
+            Self::SetAddress { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
+            Self::StorageResult { result, .. } => result.attachment_len(),
             Self::CookieValue { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::CookieWritten { .. } | Self::CookieFailed { .. } => Ok(None),
             Self::Fetched { path, bytes, .. } => {
@@ -554,12 +622,14 @@ impl FromPage {
         match self {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
+            | Self::ByValue { id, .. } | Self::ValueError { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
-            | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id }
+            | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
+            | Self::AddressSet { id } | Self::LocalStorage { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -586,6 +656,11 @@ impl FromPage {
                 boxes::record_count(len)?;
                 Ok(Some(len))
             }
+            Self::ByValue { bytes, .. } => {
+                if *bytes < result::MIN_BYTES { return Err(Error::InvalidValue); }
+                attachment(*bytes, MAX_VALUE_BYTES)
+            }
+            Self::ValueError { .. } => Ok(None),
             Self::Snapshot { bytes, .. } => {
                 if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
                 attachment(*bytes, MAX_DOM)
@@ -601,8 +676,9 @@ impl FromPage {
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
-            | Self::MouseProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
-            | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. } => Ok(None),
+            | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
+            | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
+            | Self::AddressSet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
                 if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
                 Ok(None)
@@ -613,6 +689,7 @@ impl FromPage {
                 }
                 Ok(None)
             }
+            Self::LocalStorage { request, .. } => request.attachment_len(),
             Self::ReadCookie { .. } => Ok(None),
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
@@ -650,7 +727,9 @@ impl FromPage {
         self.attachment_len()?;
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
-            (ToPage::Evaluate { .. }, Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. },
+                Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::EvaluateByValue { .. }, Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
             (ToPage::Query { scope, .. }, Self::Selected { node, .. })
@@ -673,9 +752,11 @@ impl FromPage {
             | (ToPage::HitTest { .. }, Self::HitTest { .. } | Self::Failed { .. })
             | (ToPage::ClientRects { .. }, Self::ClientRects { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
+            | (ToPage::Wheel { .. }, Self::WheelProcessed { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
+            | (ToPage::SetAddress { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })

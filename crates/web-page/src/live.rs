@@ -41,6 +41,19 @@ impl<'a> Loaded<'a> {
             remaining = remaining.checked_sub(std::mem::size_of_val(source)).ok_or(Error::Limit)?;
         }
         let mut scripts = None;
+        scripts::poll(cx)?;
+        let address = match host.document_address() {
+            Some(url) if url.len() > web_protocol::MAX_ADDRESS => return Err(Error::Limit),
+            Some(url) if url.is_empty() || url.chars().any(char::is_control) => {
+                return Err(Error::Failed("invalid document address"));
+            }
+            address => address.map(str::to_owned),
+        };
+        let hooks = host.cookie_hooks();
+        let storage = host.storage_hooks();
+        let initialize = |tree: &web_dom::Tree<'_>| {
+            Scripts::with_identity(cx, tree, identity, hooks, storage, address.as_deref())
+        };
         let mut loader = Loader::new(cx, host, path, bytes.len())?;
         let mut styles = web_css::Styles::default();
         let mut next = 1;
@@ -48,7 +61,7 @@ impl<'a> Loaded<'a> {
             let source = match event {
                 web_html::ParseEvent::DocumentStart => {
                     if !initial.is_empty() {
-                        let window = scripts.insert(Scripts::with_identity(cx, tree, identity)?);
+                        let window = scripts.insert(initialize(tree)?);
                         for &source in initial {
                             window.execute_units(cx, source)?;
                         }
@@ -78,7 +91,7 @@ impl<'a> Loaded<'a> {
             };
             let window = match &scripts {
                 Some(window) => window,
-                None => scripts.insert(Scripts::with_identity(cx, tree, identity)?),
+                None => scripts.insert(initialize(tree)?),
             };
             window.execute(cx, text, binding)?;
             if let Some(report) = report { report.deliver(cx, loader.host)?; }
@@ -86,7 +99,7 @@ impl<'a> Loaded<'a> {
         })?;
         sheets(&tree, next, &mut loader, &mut styles)?;
         if scripts.is_none() && matches!(delivery, Delivery::Live(_)) {
-            scripts = Some(Scripts::with_identity(cx, &tree, identity)?);
+            scripts = Some(initialize(&tree)?);
         }
         if let Some(window) = &scripts {
             window.requests().charge_load(loader.requests_left, loader.bytes_left)?;
@@ -158,7 +171,9 @@ impl<'a> Page<'a> {
     /// The host, decoded document path and input bytes are borrowed only for loading.
     ///
     /// # Errors
-    /// Returns the first resource, parsing, style or realm initialization error.
+    /// Returns [`Error::Failed`] for an empty address or control characters,
+    /// [`Error::Limit`] for an oversized address, or the first resource, parsing,
+    /// style or realm initialization error.
     pub fn load(cx: &'a Context, path: &str, bytes: &[u8], host: &mut impl Host) -> Result<Self, Error> {
         Self::load_with_scripts(cx, path, bytes, host, &[])
     }
@@ -263,7 +278,7 @@ impl<'a> Page<'a> {
     pub fn complete_request(&self, serial: NonZeroU64, result: Result<TextResponse<'_>, NetworkError>)
         -> Result<(), Error> {
         self.scroll.invalidate();
-        self.scripts.requests().complete(self.cx, self.scripts.realm(), serial, result)
+        self.scripts.turn(|| self.scripts.requests().complete(self.cx, self.scripts.realm(), serial, result))
     }
 
     /// Read the normalized title directly from the live tree without running script.
@@ -335,13 +350,27 @@ impl<'a> Page<'a> {
         self.frame(viewport, Some(font))?.paint(cx, Some(font))
     }
 
+    /// Identify a host cookie failure after a failed [`Self::evaluate`] call.
+    ///
+    /// Returns a limit or internal failure until the next script turn starts.
+    /// Denied access is an ordinary SecurityError exception and returns `None`.
+    pub fn cookie_error(&self) -> Option<crate::CookieError> { self.scripts.cookie_error() }
+
+    /// Identify an uncatchable storage failure in the current script turn.
+    ///
+    /// Inspect this after a failed evaluation or a subsequent getter invoked
+    /// while copying its result. The next script turn clears the failure.
+    /// SecurityError and QuotaExceededError are ordinary exceptions and
+    /// return `None` here.
+    pub fn storage_error(&self) -> Option<crate::StorageError> { self.scripts.storage_error() }
+
     /// Evaluate a UTF-16 classic script and run the agent's job checkpoint.
     /// Declarations persist across calls. Retain returned values according to
     /// the usual engine rooting rules if further allocations can occur.
     ///
     /// # Errors
     /// Returns syntax errors, script or job exceptions and uncatchable stops.
-    /// Check [`Context::take_stop`] before describing an exception.
+    /// Check [`Self::cookie_error`], [`Self::storage_error`] and [`Context::take_stop`] before describing an exception.
     pub fn evaluate(&self, source: &[u16]) -> Result<Value, EvaluationError> {
         self.scroll.invalidate();
         self.scripts.evaluate(self.cx, source)

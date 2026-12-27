@@ -2,19 +2,22 @@
 //! Its pinned realm follows the parsed tree into the live page.
 
 use super::report::Report;
-use super::{Error, NavigatorIdentity, window};
-use super::window::request;
-use js_engine::{Buf, Context, EvaluationError, Gc, Goal, JsResult, Lease, Realm, Stop, Throw, Value, cell};
+use super::{CookieError, CookieHooks, Error, NavigatorIdentity, StorageError, StorageHooks, window};
+use super::window::{request, storage};
+use js_engine::{Buf, Context, EvaluationError, Gc, Goal, JsResult, Lease, Realm, Shared, Stop, Throw, Value, cell};
+use web_api_dom::CookieAccess;
 
 cell! { struct Root { realm: Gc<Realm>, requests: Gc<request::Queue> } }
 
 pub(super) struct Press {
-    pub target: usize,
+    pub target: std::num::NonZeroU32,
     pub count: u8,
 }
 
 pub(super) struct Scripts {
     root: Lease<Root>,
+    cookies: Option<Shared<CookieAccess>>,
+    storage: Option<Shared<storage::Access>>,
     pub pressed: Option<Press>,
 }
 
@@ -56,7 +59,7 @@ impl Scripts {
 
     #[cfg(test)]
     pub(super) fn new(cx: &Context, tree: &web_dom::Tree<'_>) -> Result<Self, Error> {
-        Self::with_identity(cx, tree, NavigatorIdentity::default())
+        Self::with_identity(cx, tree, NavigatorIdentity::default(), None, None, None)
     }
 
     pub(super) fn set_identity(&self, cx: &Context, identity: NavigatorIdentity<'_>) -> Result<(), Error> {
@@ -64,19 +67,51 @@ impl Scripts {
             .map_err(|_| failure(cx, "navigator update"))
     }
 
-    pub(super) fn with_identity(cx: &Context, tree: &web_dom::Tree<'_>, identity: NavigatorIdentity<'_>)
-        -> Result<Self, Error> {
+    pub(super) fn with_identity(cx: &Context, tree: &web_dom::Tree<'_>, identity: NavigatorIdentity<'_>,
+        hooks: Option<CookieHooks>, storage: Option<StorageHooks>, address: Option<&str>) -> Result<Self, Error> {
         let initialize = || -> JsResult<Self> {
             cx.poll()?;
             let realm = cx.new_realm()?;
             cx.in_realm(realm, || {
                 window::initialize(cx, identity)?;
-                web_api_dom::install(cx, tree)?;
+                let cookies = hooks.map(|hooks| Shared::new(CookieAccess::new(hooks, web_protocol::MAX_COOKIE)));
+                web_api_dom::install_with_address(cx, tree, cookies.clone(), address)?;
+                let storage = storage::install(cx, storage)?;
                 let root = cx.heap().try_alloc(Root::new(realm, request::install(cx)?))?;
-                Ok(Self { root: root.borrow().expect("the new page root is live"), pressed: None })
+                Ok(Self { root: root.borrow().expect("the new page root is live"), cookies, storage, pressed: None })
             })
         };
         initialize().map_err(|_| failure(cx, "page initialization"))
+    }
+
+    fn begin_turn(&self) {
+        if let Some(access) = &self.cookies { access.get().begin_turn(); }
+        if let Some(access) = &self.storage { access.get().begin_turn(); }
+    }
+
+    pub(super) fn cookie_error(&self) -> Option<CookieError> {
+        self.cookies.as_ref()?.get().error()
+    }
+
+    pub(super) fn storage_error(&self) -> Option<StorageError> {
+        self.storage.as_ref()?.get().error()
+    }
+
+    pub(super) fn turn<T>(&self, run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        self.begin_turn();
+        let result = run();
+        if matches!(result, Err(Error::Interrupted)) { return result; }
+        match self.storage_error() {
+            Some(StorageError::Limit) => return Err(Error::Limit),
+            Some(StorageError::Internal) => return Err(Error::StorageHost),
+            Some(StorageError::Denied | StorageError::Quota) | None => {}
+        }
+        match self.cookie_error() {
+            Some(CookieError::Limit) => Err(Error::Limit),
+            Some(CookieError::Internal) => Err(Error::CookieHost),
+            // Denial is an ordinary, catchable DOM exception.
+            Some(CookieError::Denied) | None => result,
+        }
     }
 
     pub(super) fn execute(&self, cx: &Context, text: &str, report: Option<&Report>) -> Result<(), Error> {
@@ -104,7 +139,7 @@ impl Scripts {
 
     fn run(&self, cx: &Context, source: &[u16], report: Option<&Report>) -> Result<(), Error> {
         poll(cx)?;
-        let failed = cx.in_realm(self.realm(), || -> JsResult<bool> {
+        let failed = self.turn(|| cx.in_realm(self.realm(), || -> JsResult<bool> {
             let result = js_engine::evaluate(cx, source, Goal::Script).map_err(Throw::from);
             let result = match report {
                 Some(report) => result.and_then(|script| {
@@ -117,7 +152,7 @@ impl Scripts {
             if let Err(error) = result { error.exception()?; }
             let jobs_failed = checkpoint(cx)?;
             Ok(result.is_err() || jobs_failed)
-        }).map_err(|_| failure(cx, "script execution"))?;
+        }).map_err(|_| failure(cx, "script execution")))?;
         if failed && let Some(report) = report {
             report.check()?;
             return Err(Error::Failed("host script execution"));
@@ -126,17 +161,19 @@ impl Scripts {
     }
 
     pub(super) fn event(&self, cx: &Context, dispatch: impl FnOnce(&Context) -> JsResult<()>) -> Result<(), Error> {
-        cx.in_realm(self.realm(), || {
+        self.turn(|| cx.in_realm(self.realm(), || {
             cx.poll()?;
             dispatch(cx)?;
             checkpoint(cx)?;
             cx.poll()
-        }).map_err(|_| failure(cx, "DOM event delivery"))
+        }).map_err(|_| failure(cx, "DOM event delivery")))
     }
 
     pub(super) fn evaluate(&self, cx: &Context, source: &[u16]) -> Result<Value, EvaluationError> {
+        self.begin_turn();
         cx.in_realm(self.realm(), || {
             let result = js_engine::evaluate(cx, source, Goal::Script);
+            if self.cookie_error().is_some() || self.storage_error().is_some() { return Ok(result); }
             cx.poll()?;
             cx.run_jobs()?;
             Ok(result)

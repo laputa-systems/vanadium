@@ -59,6 +59,8 @@ fn version_one_browser_packets() {
         (ToPage::CollectGarbage { id }, &b"VP\x01\x01\x1b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::SetIdentity { id, identity: identity() },
             &b"VP\x01\x01\x1d\x01\x02\x03\x04\x05\x06\x07\x08\x01\0A\x01\0B\x02\x02\0fr\x02\0\xc3\xa9"[..], None),
+        (ToPage::SetAddress { id, bytes: 0x010203 },
+            &b"VP\x01\x01\x22\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
         (ToPage::Capture { id, width: 800, height: 600, content_width: 785, content_height: 1200 },
             &b"VP\x01\x01\x1c\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x11\x03\0\0\xb0\x04\0\0"[..], None),
         (ToPage::HitTest { id, width: 800, height: 600, x: 799, y: 599 },
@@ -74,6 +76,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x01\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\x00\x03\x00/\xc3\xa9"[..], Some(0x0001_0203)),
         (ToPage::Evaluate { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x04\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::EvaluateByValue { id, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x24\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Execute { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x0a\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Preload { id, bytes: 0x0001_0204 },
@@ -116,6 +120,11 @@ fn version_one_page_packets() {
             &[24, 4, 3, 2, 1, 5, 6, 7, 8][..], None),
         (FromPage::GarbageCollected { id }, &[25][..], None),
         (FromPage::IdentitySet { id }, &[26][..], None),
+        (FromPage::AddressSet { id }, &[30][..], None),
+        (FromPage::ByValue { id, bytes: 0x010203 }, &[32, 3, 2, 1, 0][..], Some(0x010203)),
+        (FromPage::ValueError { id, reason: ValueFailure::Chain }, &[33, 1][..], None),
+        (FromPage::ValueError { id, reason: ValueFailure::Unsupported }, &[33, 2][..], None),
+        (FromPage::ValueError { id, reason: ValueFailure::Internal }, &[33, 3][..], None),
         (FromPage::Viewport { id, metrics: metrics([85, 65, 258, 515, 1, 300]) },
             &[23, 85, 0, 0, 0, 65, 0, 0, 0, 2, 1, 0, 0, 3, 2, 0, 0, 1, 0, 0, 0, 44, 1, 0, 0][..], None),
         (FromPage::RequestState { id, serial, state: RequestState::Live },
@@ -139,6 +148,7 @@ fn version_one_page_packets() {
         (FromPage::Snapshot { id, bytes: 258 }, &[12, 2, 1, 0, 0][..], Some(258)),
         (FromPage::Boxes { id, bytes: 139 }, &[14, 139, 0, 0, 0][..], Some(139)),
         (FromPage::MouseProcessed { id }, &[15][..], None),
+        (FromPage::WheelProcessed { id }, &[29][..], None),
         (FromPage::Selected { id, node: None }, &[13, 0, 0, 0, 0][..], None),
         (FromPage::Selected { id, node: NonZeroU32::new(258) }, &[13, 2, 1, 0, 0][..], None),
         (FromPage::Executed { id }, &[11][..], None),
@@ -176,14 +186,19 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut primitive = FromPage::Evaluated { id: ID, value: Primitive::Undefined }.encode().unwrap();
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
+    let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=32).contains(&tag) {
+        if !(1..=36).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=28).contains(&tag) {
+        if !(1..=33).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
+        }
+        if !(1..=3).contains(&tag) {
+            value_error[13] = tag;
+            assert_eq!(FromPage::decode(&value_error), Err(Error::UnknownFailure(tag)));
         }
         if !(1..=6).contains(&tag) {
             failure[13] = tag;
@@ -307,7 +322,7 @@ fn valid_packets_can_be_impossible_replies() {
 fn script_and_string_attachments_preserve_raw_utf16() {
     let units = [0xfeff, 0xd801, 0x0000, 0xdc00, 0xd83d, 0xde00];
     let bytes = [0xff, 0xfe, 1, 0xd8, 0, 0, 0, 0xdc, 0x3d, 0xd8, 0, 0xde];
-    for role in [Utf16::Script, Utf16::String] {
+    for role in [Utf16::Script, Utf16::String, Utf16::Storage] {
         assert_eq!(role.encode(&units).unwrap(), bytes);
         assert_eq!(role.decode(&bytes).unwrap(), units);
         assert!(role.encode(&[]).unwrap().is_empty());
@@ -317,7 +332,9 @@ fn script_and_string_attachments_preserve_raw_utf16() {
     let medium = vec![0; MAX_SCRIPT + 2];
     assert_eq!(Utf16::Script.decode(&medium), Err(Error::AttachmentTooLarge));
     assert_eq!(Utf16::String.decode(&medium).unwrap().len(), medium.len() / 2);
-    for (role, max) in [(Utf16::Script, MAX_SCRIPT), (Utf16::String, MAX_STRING)] {
+    for (role, max) in [
+        (Utf16::Script, MAX_SCRIPT), (Utf16::String, MAX_STRING), (Utf16::Storage, MAX_STORAGE_BYTES),
+    ] {
         assert_eq!(role.encode(&vec![0; max / 2 + 1]), Err(Error::AttachmentTooLarge));
         assert_eq!(role.decode(&vec![0; max + 2]), Err(Error::AttachmentTooLarge));
     }
@@ -409,13 +426,20 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::CollectGarbage { id },
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
+        ToPage::Wheel { id, width: 1, height: 1, input: WheelInput::new(0., 0., 0., 1.).unwrap() },
+        ToPage::SetAddress { id, bytes: 11 },
+        ToPage::EvaluateByValue { id, bytes: 0 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
-            | ToPage::Mouse { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
+            | ToPage::EvaluateByValue { .. }
+            | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
+        let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
+        let storage = FromPage::LocalStorage { id, serial, request: StorageRequest::Length };
+        assert_eq!(storage.validate_storage(parent, serial), expected, "{parent:?}");
+        assert_eq!(storage.validate_reply(parent), Err(Error::UnexpectedReply));
         for callback in [FromPage::ReadCookie { id, serial }, FromPage::WriteCookie { id, serial, bytes: 0 }] {
-            let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(callback.validate_cookie(parent, serial), expected, "{parent:?} {callback:?}");
             assert_eq!(callback.validate_reply(parent), Err(Error::UnexpectedReply), "{parent:?} {callback:?}");
         }
@@ -447,6 +471,10 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::GarbageCollected { id }, 24),
         (FromPage::Frame { id, width: 4, height: 3 }, 25),
         (FromPage::IdentitySet { id }, 26),
+        (FromPage::WheelProcessed { id }, 27),
+        (FromPage::AddressSet { id }, 28),
+        (FromPage::ByValue { id, bytes: 8 }, 29),
+        (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
     ] {
@@ -455,7 +483,9 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
             let failed_get = matches!((request, &reply), (ToPage::NetworkError { .. }, FromPage::Completed { .. }));
             let scroll = matches!((request, &reply),
                 (ToPage::Scroll { .. } | ToPage::Reveal { .. }, FromPage::Viewport { .. }));
-            let expected = if i == request_index || outer || failed_get || scroll {
+            let primitive = matches!((request, &reply),
+                (ToPage::EvaluateByValue { .. }, FromPage::Evaluated { .. } | FromPage::Thrown { .. }));
+            let expected = if i == request_index || outer || failed_get || scroll || primitive {
                 Ok(())
             } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
@@ -464,7 +494,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let exception = FromPage::Failed { id, reason: Failure::Exception };
     for request in &requests {
         let expected = match request {
-            ToPage::Evaluate { .. } | ToPage::Execute { .. } => Ok(()),
+            ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. } | ToPage::Execute { .. } => Ok(()),
             _ => Err(Error::UnexpectedReply),
         };
         assert_eq!(exception.validate_reply(request), expected, "{request:?}");
@@ -480,7 +510,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let id = NonZeroU64::MAX;
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
                   FromPage::Boxes { id, bytes: 7 },
-                  FromPage::MouseProcessed { id },
+                  FromPage::MouseProcessed { id }, FromPage::WheelProcessed { id },
                   FromPage::Request { id, serial: ID, reference: "x".into() },
                   FromPage::Idle { id }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
@@ -488,7 +518,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
-                  FromPage::IdentitySet { id },
+                  FromPage::IdentitySet { id }, FromPage::AddressSet { id },
+                  FromPage::ByValue { id, bytes: 8 }, FromPage::ValueError { id, reason: ValueFailure::Chain },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
                   FromPage::Failed { id, reason: Failure::Interrupted }, FromPage::Thrown { id, value }] {
         for request in &requests {
@@ -701,6 +732,8 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::CollectGarbage { id },
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
+        ToPage::SetAddress { id, bytes: 11 },
+        ToPage::EvaluateByValue { id, bytes: 0 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -1558,4 +1591,505 @@ fn cookie_attachments_are_exact_sealed_utf8_in_both_directions() {
         assert_eq!(write(bytes).cookie_text(b""), Err(Error::AttachmentTooLarge), "{bytes}");
         assert_eq!(value(bytes).cookie_text(b""), Err(Error::AttachmentTooLarge), "{bytes}");
     }
+}
+
+#[test]
+fn wheel_packet_has_four_signed_binary64_fields_and_no_attachment() {
+    let id = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
+    let input = WheelInput::new(1.25, -0.5, -3.75, 20.5).unwrap();
+    let request = ToPage::Wheel { id, width: 800, height: 600, input };
+    let mut packet = b"VP\x01\x01\x21\x01\x02\x03\x04\x05\x06\x07\x08".to_vec();
+    packet.extend([32, 3, 0, 0, 88, 2, 0, 0]);
+    packet.extend([0, 0, 0, 0, 0, 0, 244, 63, 0, 0, 0, 0, 0, 0, 224, 191]);
+    packet.extend([0, 0, 0, 0, 0, 0, 14, 192, 0, 0, 0, 0, 0, 128, 52, 64]);
+    assert_eq!(request.id(), id);
+    assert_eq!(request.attachment_len(), Ok(None));
+    assert_eq!(request.encode().unwrap(), packet);
+    assert_eq!(ToPage::decode(&packet), Ok(request));
+    assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+    corruptions(&packet, ToPage::decode);
+}
+
+#[test]
+fn wheel_input_preserves_fractional_deltas_and_checks_every_component() {
+    let limit = MAX_BOX_COORDINATE;
+    let request = |input| ToPage::Wheel { id: ID, width: 1, height: 1, input };
+    let new = |[x, y, dx, dy]: [f64; 4]| WheelInput::new(x, y, dx, dy);
+    for values in [[-limit, limit, limit, -limit], [limit, -limit, -limit, limit],
+        [-0., 0., 0., -0.], [f64::MIN_POSITIVE, -0.5, f64::from_bits(1), -0.125]] {
+        let packet = request(new(values).unwrap()).encode().unwrap();
+        let ToPage::Wheel { input, .. } = ToPage::decode(&packet).unwrap() else { panic!() };
+        let actual = [input.x(), input.y(), input.delta_x(), input.delta_y()];
+        assert_eq!(actual.map(f64::to_bits), values.map(f64::to_bits));
+    }
+    let good = request(new([0.; 4]).unwrap()).encode().unwrap();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::MIN,
+        limit.next_up(), (-limit).next_down()] {
+        for index in 0..4 {
+            let mut values = [0.; 4];
+            values[index] = bad;
+            assert_eq!(new(values), Err(Error::InvalidWheelInput));
+            let mut packet = good.clone();
+            let start = 21 + index * 8;
+            packet[start..start + 8].copy_from_slice(&bad.to_le_bytes());
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWheelInput));
+        }
+    }
+}
+
+#[test]
+fn wheel_turn_checks_the_viewport_and_nested_cookie_correlation() {
+    let id = ID;
+    let input = WheelInput::new(-0.5, 3., 0., 1.5).unwrap();
+    let request = |width, height| ToPage::Wheel { id, width, height, input };
+    let ack = FromPage::WheelProcessed { id };
+    let max = MAX_PIXELS as u32;
+    let parent = request(max, 1);
+    assert_eq!(ack.validate_reply(&parent), Ok(()));
+    let serial = NonZeroU32::MIN;
+    let read = FromPage::ReadCookie { id, serial };
+    let write = FromPage::WriteCookie { id, serial, bytes: 2 };
+    for callback in [&read, &write] {
+        assert_eq!(callback.validate_cookie(&parent, serial), Ok(()));
+        assert_eq!(callback.validate_cookie(&parent, NonZeroU32::MAX), Err(Error::UnexpectedReply));
+        assert_eq!(callback.validate_reply(&parent), Err(Error::UnexpectedReply));
+    }
+    let wrong = FromPage::ReadCookie { id: NonZeroU64::MAX, serial };
+    assert_eq!(wrong.validate_cookie(&parent, serial), Err(Error::UnexpectedReply));
+    assert_eq!(ToPage::CookieValue { id, serial, bytes: 0 }.validate_cookie_reply(&read), Ok(()));
+    assert_eq!(ToPage::CookieWritten { id, serial }.validate_cookie_reply(&write), Ok(()));
+    for (width, height) in [(0,1), (1,0), (max + 1,1), (1,max + 1), (65536,65536), (u32::MAX,u32::MAX)] {
+        let invalid = request(width, height);
+        assert_eq!(invalid.encode(), Err(Error::InvalidDimensions));
+        assert_eq!(ack.validate_reply(&invalid), Err(Error::InvalidDimensions));
+        assert_eq!(read.validate_cookie(&invalid, serial), Err(Error::InvalidDimensions));
+        let mut packet = parent.encode().unwrap();
+        packet[13..17].copy_from_slice(&width.to_le_bytes());
+        packet[17..21].copy_from_slice(&height.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidDimensions));
+    }
+}
+
+#[test]
+fn address_preserves_browser_serialization_independently_of_commit_path() {
+    for url in [
+        "about:blank", "https://example.org/?q=a%23b", "https://example.org/path?#",
+        "https://example.org:8443/a%2Fb?q=%09#é#two", "data:text/html,%3Cp%3Ehi%3C/p%3E#top",
+    ] {
+        let request = ToPage::SetAddress { id: ID, bytes: url.len() as u32 };
+        let decoded = ToPage::decode(&request.encode().unwrap()).unwrap();
+        assert_eq!(decoded.address_text(url.as_bytes()), Ok(url));
+        assert_eq!(commit(url, 0).encode(), Err(Error::InvalidPath));
+    }
+    assert_eq!(MAX_ADDRESS, 4 << 20);
+    let mut url = String::from("data:text/html,");
+    url.push_str(&"%FF".repeat(MAX_HTML));
+    url.push('#');
+    url.push_str(&"é".repeat((MAX_ADDRESS - url.len()) / 2));
+    assert_eq!(url.len(), MAX_ADDRESS);
+    let request = ToPage::SetAddress { id: ID, bytes: url.len() as u32 };
+    assert_eq!(request.attachment_len(), Ok(Some(MAX_ADDRESS)));
+    let packet = request.encode().unwrap();
+    assert_eq!(packet.len(), 17);
+    assert_eq!(ToPage::decode(&packet).unwrap().address_text(url.as_bytes()), Ok(url.as_str()));
+}
+
+#[test]
+fn address_requires_exact_nonempty_utf8_without_controls() {
+    let address = |bytes| ToPage::SetAddress { id: ID, bytes };
+    for (bytes, error) in [
+        (0, Error::InvalidAddress), (MAX_ADDRESS as u32 + 1, Error::AttachmentTooLarge),
+        (u32::MAX, Error::AttachmentTooLarge),
+    ] {
+        let mut packet = address(1).encode().unwrap();
+        packet[13..].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(error));
+        assert_eq!(address(bytes).encode(), Err(error));
+        assert_eq!(address(bytes).address_text(b""), Err(error));
+        assert_eq!(FromPage::AddressSet { id: ID }.validate_reply(&address(bytes)), Err(error));
+    }
+    assert_eq!(address(2).address_text(b"x"), Err(Error::Truncated));
+    assert_eq!(address(1).address_text("é".as_bytes()), Err(Error::TrailingData));
+    assert_eq!(address(2).address_text(b"\xc0\x80"), Err(Error::InvalidUtf8));
+    for control in ['\0', '\r', '\n', '\t', '\x1f', '\x7f', '\u{85}', '\u{9f}'] {
+        let url = format!("https://example.org/?q=hi#x{control}");
+        assert_eq!(address(url.len() as u32).address_text(url.as_bytes()), Err(Error::InvalidAddress));
+    }
+}
+
+#[test]
+fn other_attachment_roles_cannot_supply_the_document_address() {
+    let id = ID;
+    let serial = NonZeroU32::MIN;
+    let body = b"about:blank#";
+    let bytes = body.len() as u32;
+    for request in [
+        commit("/", bytes),
+        ToPage::Fetched { id, serial, path: "/main.js".into(), bytes },
+        ToPage::Preload { id, bytes },
+        ToPage::Execute { id, bytes },
+        ToPage::Evaluate { id, bytes },
+        ToPage::Query { id, scope: 0, bytes },
+        ToPage::CookieValue { id, serial, bytes },
+        ToPage::Response { id, serial: ID, status: 200, bytes },
+        ToPage::SetIdentity { id, identity: identity() },
+    ] {
+        assert_eq!(request.address_text(body), Err(Error::UnexpectedReply), "{request:?}");
+    }
+    assert_eq!(ToPage::SetAddress { id, bytes }.cookie_text(body), Err(Error::UnexpectedReply));
+}
+
+fn storage_request(request: StorageRequest) -> FromPage {
+    FromPage::LocalStorage { id: ID, serial: NonZeroU32::MIN, request }
+}
+
+fn storage_result(result: StorageResult) -> ToPage {
+    ToPage::StorageResult { id: ID, serial: NonZeroU32::MIN, result }
+}
+
+#[test]
+fn version_one_storage_packets_require_serial_direction_and_exact_fields() {
+    use StorageRequest::{Clear, Get, Key, Remove, Set};
+    use StorageResult::{Denied, Done, Internal, Limit, Missing, Quota, Text};
+    let id = NonZeroU64::MAX;
+    let serial = NonZeroU32::new(0x0403_0201).unwrap();
+    for (request, payload, size) in [
+        (StorageRequest::Length, &[1][..], None),
+        (Key { index: 0x0807_0605 }, &[2, 5, 6, 7, 8], None),
+        (Get { key_bytes: 258 }, &[3, 2, 1, 0, 0], Some(258)),
+        (Set { key_bytes: 258, value_bytes: 516 }, &[4, 2, 1, 0, 0, 4, 2, 0, 0], Some(774)),
+        (Remove { key_bytes: 0 }, &[5, 0, 0, 0, 0], Some(0)),
+        (Clear, &[6], None),
+    ] {
+        let message = FromPage::LocalStorage { id, serial, request };
+        let mut packet = b"VP\x01\x02\x1f\xff\xff\xff\xff\xff\xff\xff\xff\x01\x02\x03\x04".to_vec();
+        packet.extend_from_slice(payload);
+        assert_eq!(message.id(), id);
+        assert_eq!(message.attachment_len(), Ok(size));
+        assert_eq!(message.encode().unwrap(), packet);
+        assert_eq!(FromPage::decode(&packet), Ok(message));
+        assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
+        corruptions(&packet, FromPage::decode);
+        packet[13..17].fill(0);
+        assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+    for (result, payload, size) in [
+        (StorageResult::Length(257), &[1, 1, 1, 0, 0][..], None),
+        (Text { bytes: 258 }, &[2, 2, 1, 0, 0], Some(258)),
+        (Missing, &[3], None), (Done, &[4], None), (Denied, &[5], None),
+        (Quota, &[6], None), (Limit, &[7], None), (Internal, &[8], None),
+    ] {
+        let message = ToPage::StorageResult { id, serial, result };
+        let mut packet = b"VP\x01\x01\x23\xff\xff\xff\xff\xff\xff\xff\xff\x01\x02\x03\x04".to_vec();
+        packet.extend_from_slice(payload);
+        assert_eq!(message.id(), id);
+        assert_eq!(message.attachment_len(), Ok(size));
+        assert_eq!(message.encode().unwrap(), packet);
+        assert_eq!(ToPage::decode(&packet), Ok(message));
+        assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+        corruptions(&packet, ToPage::decode);
+        packet[13..17].fill(0);
+        assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+    let mut request = storage_request(Clear).encode().unwrap();
+    let mut reply = storage_result(Done).encode().unwrap();
+    for tag in 0..=u8::MAX {
+        if !(1..=6).contains(&tag) {
+            request[17] = tag;
+            assert_eq!(FromPage::decode(&request), Err(Error::UnknownStorageRequest(tag)));
+        }
+        if !(1..=8).contains(&tag) {
+            reply[17] = tag;
+            assert_eq!(ToPage::decode(&reply), Err(Error::UnknownStorageResult(tag)));
+        }
+    }
+}
+
+#[test]
+fn storage_results_match_only_the_pending_operation() {
+    use StorageRequest::{Clear, Get, Key, Remove, Set};
+    use StorageResult::{Denied, Done, Internal, Limit, Missing, Quota, Text};
+    let length = StorageResult::Length(MAX_STORAGE_KEYS);
+    let text = Text { bytes: 0 };
+    for (operation, allowed) in [
+        (StorageRequest::Length, &[length][..]),
+        (Key { index: MAX_STORAGE_KEYS - 1 }, &[text, Missing]),
+        (Key { index: MAX_STORAGE_KEYS }, &[Missing]),
+        (Key { index: u32::MAX }, &[Missing]),
+        (Get { key_bytes: 0 }, &[text, Missing]),
+        (Set { key_bytes: 0, value_bytes: 0 }, &[Done, Quota]),
+        (Remove { key_bytes: 0 }, &[Done]),
+        (Clear, &[Done]),
+    ] {
+        let pending = storage_request(operation);
+        for result in [length, text, Missing, Done, Denied, Quota, Limit, Internal] {
+            let success = allowed.contains(&result) || matches!(result, Denied | Limit | Internal);
+            let expected = if success { Ok(()) } else { Err(Error::UnexpectedReply) };
+            assert_eq!(storage_result(result).validate_storage_reply(&pending), expected, "{operation:?} {result:?}");
+        }
+    }
+}
+
+#[test]
+fn storage_and_cookie_serials_do_not_authorize_other_operations() {
+    let id = ID;
+    let serial = NonZeroU32::MIN;
+    let next = NonZeroU32::MAX;
+    let request = StorageRequest::Length;
+    let pending = storage_request(request);
+    let reply = storage_result(StorageResult::Length(0));
+    let parent = ToPage::Evaluate { id, bytes: 0 };
+    let cookie = FromPage::ReadCookie { id, serial };
+    let value = ToPage::CookieValue { id, serial, bytes: 0 };
+    let fetch = FromPage::Fetch { id, serial, destination: Destination::Style, reference: "x".into() };
+    let fetched = ToPage::Fetched { id, serial, path: "/x".into(), bytes: 0 };
+    let wrong = Err(Error::UnexpectedReply);
+    assert_eq!(pending.validate_storage(&parent, serial), Ok(()));
+    assert_eq!(pending.validate_storage(&parent, next), wrong);
+    assert_eq!(pending.validate_storage(&ToPage::Execute { id: NonZeroU64::MAX, bytes: 0 }, serial), wrong);
+    assert_eq!(pending.validate_cookie(&parent, serial), wrong);
+    assert_eq!(pending.validate_fetch(&commit("/", 0), serial), wrong);
+    assert_eq!(cookie.validate_storage(&parent, serial), wrong);
+    assert_eq!(reply.validate_cookie_reply(&cookie), wrong);
+    assert_eq!(reply.validate_fetch_reply(&fetch), wrong);
+    assert_eq!(reply.validate_storage_reply(&pending), Ok(()));
+    assert_eq!(reply.cookie_text(b""), Err(Error::UnexpectedReply));
+    for other in [
+        FromPage::LocalStorage { id, serial: next, request },
+        FromPage::LocalStorage { id: NonZeroU64::MAX, serial, request },
+        cookie, fetch, FromPage::Stopped { id },
+    ] {
+        assert_eq!(reply.validate_storage_reply(&other), wrong, "{other:?}");
+    }
+    for other in [reply, value, fetched] {
+        assert_eq!(pending.validate_storage(&other, serial), wrong);
+        if !matches!(other, ToPage::StorageResult { .. }) {
+            assert_eq!(other.validate_storage_reply(&pending), wrong);
+        }
+        assert_eq!(FromPage::Failed { id, reason: Failure::Internal }.validate_reply(&other), wrong);
+    }
+}
+
+#[test]
+fn storage_attachments_preserve_empty_strings_split_surrogates_and_exact_limits() {
+    use StorageRequest::{Get, Remove, Set};
+    assert_eq!(MAX_STORAGE_KEYS, 16_384);
+    assert_eq!(MAX_STORAGE_BYTES, 10 << 20);
+    for bytes in [0, MAX_STORAGE_BYTES as u32] {
+        for request in [
+            Get { key_bytes: bytes }, Remove { key_bytes: bytes },
+            Set { key_bytes: bytes, value_bytes: 0 }, Set { key_bytes: 0, value_bytes: bytes },
+        ] {
+            let message = storage_request(request);
+            assert_eq!(message.attachment_len(), Ok(Some(bytes as usize)));
+            assert_eq!(FromPage::decode(&message.encode().unwrap()), Ok(message));
+        }
+        let result = storage_result(StorageResult::Text { bytes });
+        assert_eq!(result.attachment_len(), Ok(Some(bytes as usize)));
+        assert_eq!(ToPage::decode(&result.encode().unwrap()), Ok(result));
+    }
+    let mut units = vec![0; MAX_STORAGE_BYTES / 2];
+    units[..2].copy_from_slice(&[0xd800, 0xdc00]);
+    let body = Utf16::Storage.encode(&units).unwrap();
+    let request = storage_request(Set { key_bytes: 2, value_bytes: MAX_STORAGE_BYTES as u32 - 2 });
+    assert_eq!(request.attachment_len(), Ok(Some(body.len())));
+    let (key, value) = body.split_at(2);
+    assert_eq!(Utf16::Storage.decode(key).unwrap(), [0xd800]);
+    assert_eq!(Utf16::Storage.decode(value).unwrap(), units[1..]);
+}
+
+#[test]
+fn storage_rejects_invalid_lengths_before_accepting_an_exchange() {
+    use StorageRequest::{Get, Remove, Set};
+    let maximum = MAX_STORAGE_BYTES as u32;
+    let large = Error::AttachmentTooLarge;
+    let odd = Error::OddUtf16Length;
+    let parent = commit("/", 0);
+    let serial = NonZeroU32::MIN;
+    let key = storage_request(StorageRequest::Key { index: 0 });
+    for (bytes, error) in [(1, odd), (maximum - 1, odd), (maximum + 2, large), (u32::MAX, large)] {
+        for operation in [Get { key_bytes: 0 }, Remove { key_bytes: 0 }] {
+            let mut packet = storage_request(operation).encode().unwrap();
+            packet[18..].copy_from_slice(&bytes.to_le_bytes());
+            assert_eq!(FromPage::decode(&packet), Err(error));
+        }
+        assert_eq!(storage_request(Get { key_bytes: bytes }).encode(), Err(error));
+        assert_eq!(storage_request(Remove { key_bytes: bytes }).encode(), Err(error));
+        let text = |bytes| storage_result(StorageResult::Text { bytes });
+        let mut packet = text(0).encode().unwrap();
+        packet[18..].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(error));
+        assert_eq!(text(bytes).encode(), Err(error));
+        assert_eq!(text(bytes).validate_storage_reply(&key), Err(error));
+    }
+    for (key_bytes, value_bytes, error) in [
+        (1, 1, odd), (0, 1, odd), (1, 0, odd), (maximum, 2, large), (2, maximum, large),
+        (maximum + 2, 0, large), (0, maximum + 2, large), (u32::MAX - 1, 2, large),
+    ] {
+        let message = storage_request(Set { key_bytes, value_bytes });
+        assert_eq!(message.encode(), Err(error));
+        assert_eq!(message.validate_storage(&parent, serial), Err(error));
+        assert_eq!(storage_result(StorageResult::Done).validate_storage_reply(&message), Err(error));
+        let mut packet = storage_request(Set { key_bytes: 0, value_bytes: 0 }).encode().unwrap();
+        packet[18..22].copy_from_slice(&key_bytes.to_le_bytes());
+        packet[22..].copy_from_slice(&value_bytes.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(error));
+    }
+    let length = |count| storage_result(StorageResult::Length(count));
+    for count in [MAX_STORAGE_KEYS + 1, u32::MAX] {
+        let mut packet = length(0).encode().unwrap();
+        packet[18..].copy_from_slice(&count.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidStorageLength));
+        assert_eq!(length(count).encode(), Err(Error::InvalidStorageLength));
+    }
+}
+
+#[test]
+fn by_value_packets_check_script_and_tree_lengths_in_both_directions() {
+    let request = |bytes| ToPage::EvaluateByValue { id: ID, bytes };
+    let reply = |bytes| FromPage::ByValue { id: ID, bytes };
+    for size in [0, MAX_SCRIPT] {
+        let message = request(size as u32);
+        assert_eq!(message.attachment_len(), Ok(Some(size)));
+        assert_eq!(ToPage::decode(&message.encode().unwrap()), Ok(message));
+    }
+    for (size, error) in [(1, Error::OddUtf16Length), (MAX_SCRIPT as u32 + 2, Error::AttachmentTooLarge)] {
+        let mut packet = request(0).encode().unwrap();
+        packet[13..].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(request(size).encode(), Err(error));
+        assert_eq!(ToPage::decode(&packet), Err(error));
+        assert_eq!(reply(8).validate_reply(&request(size)), Err(error));
+    }
+    for size in [8, MAX_VALUE_BYTES] {
+        let message = reply(size as u32);
+        assert_eq!(message.attachment_len(), Ok(Some(size)));
+        assert_eq!(FromPage::decode(&message.encode().unwrap()), Ok(message));
+    }
+    for (size, error) in [
+        (0, Error::InvalidValue), (7, Error::InvalidValue),
+        (MAX_VALUE_BYTES as u32 + 1, Error::AttachmentTooLarge), (u32::MAX, Error::AttachmentTooLarge),
+    ] {
+        let mut packet = reply(8).encode().unwrap();
+        packet[13..].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(reply(size).encode(), Err(error));
+        assert_eq!(FromPage::decode(&packet), Err(error));
+        assert_eq!(reply(size).validate_reply(&request(0)), Err(error));
+    }
+}
+
+#[test]
+fn structured_values_preserve_order_raw_code_units_and_finite_numbers() {
+    use InspectorValue::*;
+    let tree = Object(vec![
+        (vec![0xd800], String(vec![0xfeff, 0, 0xdc00])),
+        (vec![], Array(vec![Null, Boolean(false), Boolean(true), Number(-1.5)])),
+        (vec![0xdc00], Object(vec![])),
+    ]);
+    let bytes = [
+        b'V', b'V', 1, 7, 3, 0, 0, 0,
+        2, 0, 0, 0, 0, 0xd8, 5, 6, 0, 0, 0, 0xff, 0xfe, 0, 0, 0, 0xdc,
+        0, 0, 0, 0, 6, 4, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0xf8, 0xbf,
+        2, 0, 0, 0, 0, 0xdc, 7, 0, 0, 0, 0,
+    ];
+    assert_eq!(encode_value(&tree).unwrap(), bytes);
+    assert_eq!(decode_value(&bytes), Ok(tree));
+    for end in 0..bytes.len() {
+        assert!(decode_value(&bytes[..end]).is_err(), "prefix {end}");
+    }
+    let mut trailing = bytes.to_vec();
+    trailing.push(0);
+    assert_eq!(decode_value(&trailing), Err(Error::TrailingData));
+    let mut unknown = bytes;
+    unknown[2] = 2;
+    assert_eq!(decode_value(&unknown), Err(Error::InvalidHeader));
+    for tag in 0..=u8::MAX {
+        if (1..=7).contains(&tag) { continue; }
+        let mut packet = *b"VV\x01\x06\x01\0\0\0\x01";
+        packet[8] = tag;
+        assert_eq!(decode_value(&packet), Err(Error::InvalidValue));
+    }
+}
+
+#[test]
+fn structured_values_require_containers_unique_names_and_finite_numbers() {
+    use InspectorValue::*;
+    for scalar in [Null, Boolean(false), Boolean(true), Number(3.), String(vec![])] {
+        assert_eq!(encode_value(&scalar), Err(Error::InvalidValue));
+        let array = encode_value(&Array(vec![scalar])).unwrap();
+        let mut scalar = array[..3].to_vec();
+        scalar.extend_from_slice(&array[8..]);
+        assert_eq!(decode_value(&scalar), Err(Error::InvalidValue));
+    }
+    for number in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY] {
+        assert_eq!(encode_value(&Array(vec![Number(number)])), Err(Error::InvalidValue));
+        let mut raw = b"VV\x01\x06\x01\0\0\0\x04".to_vec();
+        raw.extend_from_slice(&number.to_le_bytes());
+        assert_eq!(decode_value(&raw), Err(Error::InvalidValue));
+    }
+    let repeated = Object(vec![(vec![], Null), (vec![1], Null), (vec![], Boolean(true))]);
+    assert_eq!(encode_value(&repeated), Err(Error::InvalidValue));
+    let raw = b"VV\x01\x07\x02\0\0\0\0\0\0\0\x01\0\0\0\0\x03";
+    assert_eq!(decode_value(raw), Err(Error::InvalidValue));
+    let name: Vec<_> = "__proto__".encode_utf16().collect();
+    let nested = Object(vec![(name.clone(), Object(vec![(name, String(vec![]))]))]);
+    assert_eq!(decode_value(&encode_value(&nested).unwrap()), Ok(nested));
+}
+
+#[test]
+fn structured_values_bound_depth_and_reserve_nodes_for_all_siblings() {
+    use InspectorValue::*;
+    assert_eq!(MAX_VALUE_DEPTH, 64);
+    assert_eq!(MAX_VALUE_NODES, 16_384);
+    let mut deep = Array(vec![]);
+    for _ in 1..MAX_VALUE_DEPTH { deep = Array(vec![deep]); }
+    let bytes = encode_value(&deep).unwrap();
+    assert_eq!(decode_value(&bytes).unwrap(), deep);
+    assert_eq!(encode_value(&Array(vec![deep])), Err(Error::InvalidValue));
+    let mut extra = b"VV\x01\x06\x01\0\0\0".to_vec();
+    extra.extend_from_slice(&bytes[3..]);
+    assert_eq!(decode_value(&extra), Err(Error::InvalidValue));
+
+    let many = |n| Array(vec![Array(vec![Null; n]), Null]);
+    let tree = many(MAX_VALUE_NODES - 3);
+    let mut bytes = encode_value(&tree).unwrap();
+    assert_eq!(decode_value(&bytes), Ok(tree));
+    assert_eq!(encode_value(&many(MAX_VALUE_NODES - 2)), Err(Error::InvalidValue));
+    bytes[9..13].copy_from_slice(&(MAX_VALUE_NODES as u32 - 2).to_le_bytes());
+    bytes.push(1);
+    assert_eq!(decode_value(&bytes), Err(Error::InvalidValue));
+    for tag in [6, 7] {
+        let mut raw = *b"VV\x01\x06\xff\xff\xff\xff";
+        raw[3] = tag;
+        assert_eq!(decode_value(&raw), Err(Error::InvalidValue));
+        raw[4..].copy_from_slice(&(MAX_VALUE_NODES as u32 - 1).to_le_bytes());
+        assert_eq!(decode_value(&raw), Err(Error::Truncated));
+    }
+}
+
+#[test]
+fn structured_values_charge_names_strings_and_framing_before_copying() {
+    use InspectorValue::*;
+    assert_eq!(MAX_VALUE_BYTES, 1 << 20);
+    for make in [
+        (|n| Array(vec![String(vec![0xd800; n]), Null])) as fn(usize) -> InspectorValue,
+        |n| Object(vec![(vec![0xd800; n], Array(vec![Null]))]),
+    ] {
+        let overhead = encode_value(&make(0)).unwrap().len();
+        let count = (MAX_VALUE_BYTES - overhead) / 2;
+        let tree = make(count);
+        let mut bytes = encode_value(&tree).unwrap();
+        assert_eq!(bytes.len(), MAX_VALUE_BYTES);
+        assert_eq!(decode_value(&bytes), Ok(tree));
+        assert_eq!(encode_value(&make(count + 1)), Err(Error::AttachmentTooLarge));
+        bytes.push(0);
+        assert_eq!(decode_value(&bytes), Err(Error::AttachmentTooLarge));
+    }
+    for malformed in [
+        &b"VV\x01\x06\x01\0\0\0\x05\x01\0\0\0X"[..],
+        b"VV\x01\x07\x01\0\0\0\x01\0\0\0X\x01",
+    ] {
+        assert_eq!(decode_value(malformed), Err(Error::OddUtf16Length));
+    }
+    assert_eq!(decode_value(b"VV\x01\x06\x01\0\0\0\x05\xff\xff\xff\xff"), Err(Error::Truncated));
+    assert_eq!(decode_value(b"VV\x01\x07\x01\0\0\0\xff\xff\xff\xff\x01"), Err(Error::Truncated));
 }

@@ -26,6 +26,8 @@ Work:
   unit UNIT          check a unit's files, lint and cases; ends with ACCEPTANCE
   run [SELECTOR...]  run the cases below suite paths, or all cases
   web [PATH...]      grade WPT documents below each path, or the full recorded target
+  contracts          grade the protected WPT documents
+  qualify-web        require every area unit to have landed and regrade all contracts
   show CASE          run one case and print its source path and output
 Project:
   status             print progress by unit and in total
@@ -34,7 +36,7 @@ Project:
   baseline           record a new set of admitted cases (coordinator only)
 
 Options:
-  --engine PATH      shell (default: target/debug/wsh for web, target/debug/vsh for scripts)
+  --engine PATH      shell (default: target/debug/wsh for WPT, target/debug/vsh for scripts)
   --jobs N           cases to run at once (default: CPU_SLOT_COUNT, else all cores)
   --timeout SECONDS  time limit of one case (default: 10)
   --failures N       failures to print in full (default: 20)
@@ -46,6 +48,8 @@ Examples:
   climb brief map-set
   climb run test262/built-ins/Map test262/language/statements/for-of
   climb web dom/nodes --jobs 2
+  climb contracts
+  climb qualify-web --jobs 2
   climb show 'test262/built-ins/Map/length.js#strict'
   climb unit map-set --jobs 4
   climb ledger src/builtins/
@@ -86,7 +90,12 @@ fn main() -> ExitCode {
         ("brief", [unit]) => commands::brief(unit),
         ("unit", [unit]) => commands::unit(unit, &options),
         ("run", selectors) => commands::run(selectors, &options),
-        ("web", selectors) => commands::web(selectors, &options),
+        ("web", selectors) => commands::web(web::Selection::Corpus(selectors), &options),
+        ("contracts", []) => commands::web(web::Selection::Contracts, &options),
+        ("qualify-web", []) => commands::web(web::Selection::Qualification, &options),
+        ("contracts" | "qualify-web", [arg, ..]) => {
+            return usage(&format!("{name}: unexpected argument {arg:?}"));
+        }
         ("show", [case]) => commands::show(case, &options),
         ("status", []) => commands::status(),
         ("ledger", []) => commands::ledger(None),

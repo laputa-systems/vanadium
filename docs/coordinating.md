@@ -31,6 +31,7 @@ The harness catches wrong results, not bad code. Read each branch for:
 | `exclude-*.tsv` | Cases the engine need not pass, each with a reason | Owner's decision |
 | `suite.tsv` | Count and digest of the admitted cases | `climb baseline`, after such a decision |
 | `web.tsv`, `wpt.digest`, `wpt-ref.digest` | Non-overlapping WPT paths, owners, protocols, document and case counts, and blob IDs of the [verified targets](page-shell.md#grading-a-page) | Coordinator |
+| `web-contracts.tsv` | Exact WPT documents that block a landing, by protocol | Coordinator |
 | `not-needed.tsv` | V8 files outside the project | Coordinator |
 
 When a worker shows that a case needs another unit, add it to `waiting.tsv`.
@@ -39,14 +40,35 @@ the dependency lands. A crash, ordinary failure, unproven pass or timeout
 blocks acceptance. A timed-out unit case gets one isolated retry with the
 same limit and the same controls. Every recorded pass stays protected.
 
-Web units owe the entire area listed in `web.tsv`. An exact directory
-can have a row for each protocol when both rows name the same owner.
-The grader counts each (path, protocol) independently and runs controls
-for the selected cases. Subdirectories cannot override an area.
-There are no per-case
-waits in that table. When a unit lands, its entry in `landed.tsv`
-protects the whole area. Every later landing and a full `make run`
-recheck the protected areas with the checkout's page shell.
+Schedule web work around a retained operation and the relevant standard.
+Require a regression that fails before the change and the affected
+shell or client behavior. Exercise malformed inputs and limits. If a
+browser disagrees with the standard, record the difference. Hydrogen
+decides retained consumer compatibility where the standard leaves room.
+
+The complete pinned WPT target is a canary. Run `make web` after a
+change to the harness or a shared web algorithm and at qualification.
+Compare by document and assertion identity. Report unsupported features,
+unproven controls, mismatches, timeouts and crashes separately. Investigate
+any loss. Promote a discriminating example with its fix. If it requires
+an unsupported harness, start with a native or page fixture. A crash,
+incorrect success or lost accepted behavior blocks acceptance.
+
+`make contracts` checks every protected WPT document even before
+the area's unit lands. So do `make land` and a full `make run`.
+Use one row per protocol and path. A case can enter only with a
+passing control and a verified result. Review additions alongside
+the consumer or algorithm they specify. Keep all accepted rows.
+Area units run these contracts during `make unit` and may close
+only after every assigned area has a contract. A nonempty selection
+alone cannot establish an area is implemented. Review the coverage
+of each kept operation and its client before accepting the unit.
+
+At release, run `make qualify-web` against the candidate. It requires
+a reviewed contract for each area, all corresponding units in the
+landing ledger and a fresh pass of the protected documents. An open
+unit blocks release even when all listed examples already pass. Publish
+the full canary results and run the product journeys separately.
 
 The port ledger (`target/debug/climb ledger`) comes from the header lines of the engine's files. It shows progress. Cases decide when work is done.
 

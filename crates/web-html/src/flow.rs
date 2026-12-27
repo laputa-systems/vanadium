@@ -1,6 +1,8 @@
 //! The open body elements follow the tree's parent links. Cache the active
 //! paragraph in button scope, the select scope and the separate form pointer.
 
+mod table;
+
 use super::implied;
 use web_dom::{Data, Result, Tree};
 use web_dom::Error::{Limit, Unsupported};
@@ -8,7 +10,7 @@ use web_dom::Error::{Limit, Unsupported};
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Block, Heading, Paragraph, Item, Description, Pre, Rule, Leaf, Formatting, Inline, Form, Button,
-    Select, OptionElement, OptGroup, Datalist,
+    Select, OptionElement, OptGroup, Datalist, TablePart,
 }
 
 impl Kind {
@@ -37,6 +39,7 @@ fn kind(tag: &str) -> Result<Kind> {
         "option" => OptionElement,
         "optgroup" => OptGroup,
         "datalist" => Datalist,
+        _ if table::part(tag).is_some() => TablePart,
         "div" | "section" | "article" | "header" | "footer" | "main" | "aside" | "search"
             | "nav" | "address" | "blockquote" | "figure" | "figcaption" | "hgroup"
             | "ol" | "ul" | "menu" | "dl" | "center" | "dir" => Block,
@@ -47,8 +50,7 @@ fn kind(tag: &str) -> Result<Kind> {
         // Keep document structure, other insertion modes, active content,
         // foreign content and unsupported replaced elements out of the generic case.
         "html" | "head" | "body" | "base" | "link" | "meta" | "title" | "script" | "style"
-            | "noscript" | "template" | "slot" | "svg" | "math" | "table" | "caption" | "col"
-            | "colgroup" | "tbody" | "thead" | "tfoot" | "tr" | "td" | "th"
+            | "noscript" | "template" | "slot" | "svg" | "math"
             | "fieldset" | "legend" | "selectedcontent"
             | "output" | "meter" | "progress" | "details"
             | "summary" | "dialog" | "track" | "audio"
@@ -73,6 +75,7 @@ enum FormPointer {
     Popped,
 }
 
+#[derive(Clone, Copy)]
 struct ButtonScope {
     number: usize,
     outer_paragraph: Option<usize>,
@@ -84,7 +87,7 @@ struct SelectScope {
     outer_button: Option<ButtonScope>,
 }
 
-pub(super) enum Start { Insert, Ignore }
+pub(super) enum Start { Insert, Ignore, InsertClosed }
 
 pub(super) struct Flow {
     paragraph: Option<usize>,
@@ -93,6 +96,7 @@ pub(super) struct Flow {
     text: String,
     form: FormPointer,
     anchor: bool,
+    tables: table::Tables,
     work: usize,
 }
 
@@ -100,7 +104,7 @@ impl Flow {
     pub(super) fn new() -> Self {
         Self {
             paragraph: None, button: None, select: None, text: String::new(),
-            form: FormPointer::Empty, anchor: false, work: 1 << 20,
+            form: FormPointer::Empty, anchor: false, tables: table::Tables::new(), work: 1 << 20,
         }
     }
 
@@ -135,6 +139,7 @@ impl Flow {
             let name = element.tag.as_str();
             if name == "body" { break; }
             let current = kind(name)?;
+            if current == TablePart { break; }
             if name == tag || (target == Heading && current == Heading)
                 || (start && target == Description && current == Description) {
                 return Ok(Some(i));
@@ -164,7 +169,7 @@ impl Flow {
             let node = tree.node(tree.current())?;
             let data = node.data();
             let Data::Element(element) = &*data else { return Err(Limit) };
-            if kind(&element.tag)? == Kind::Formatting {
+            if kind(&element.tag)? == Kind::Formatting && !self.closing_table_part(tree, target)? {
                 return Err(Unsupported("active formatting reconstruction"));
             }
             tree.close()?;
@@ -189,7 +194,9 @@ impl Flow {
         }
         loop {
             let data = tree.node(tree.current())?.data();
-            let Data::Element(element) = &*data else { return Err(Limit) };
+            let Data::Element(element) = &*data else {
+                unreachable!("select scope requires a current open element")
+            };
             let current = kind(&element.tag)?;
             if !current.implied_end() || (current == Kind::OptGroup && incoming == Kind::OptionElement) {
                 return Ok(());
@@ -198,11 +205,21 @@ impl Flow {
         }
     }
 
-    pub(super) fn start(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<Start> {
+    pub(super) fn start(&mut self, tree: &mut Tree<'_>, tag: &str, standards: bool) -> Result<Start> {
         use Kind::*;
         let incoming = kind(tag)?;
         if incoming == Form && !matches!(self.form, FormPointer::Empty) { return Ok(Start::Ignore); }
         self.flush(tree)?;
+        if let Some(part) = table::part(tag) { return self.table_start(tree, part, standards); }
+        if self.restricted_table_parent(tree)? {
+            if incoming == Form {
+                // In table mode the form gets a pointer but is immediately
+                // popped, so the following rows remain children of the table.
+                self.form = FormPointer::Popped;
+                return Ok(Start::InsertClosed);
+            }
+            return Err(Unsupported("table foster parenting"));
+        }
         if matches!(tag, "select" | "input") && let Some(select) = &self.select {
             self.close(tree, select.number)?;
             if incoming == Select { return Ok(Start::Ignore); }
@@ -239,6 +256,7 @@ impl Flow {
     }
 
     pub(super) fn end(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<()> {
+        if table::part(tag).is_some() { return self.table_end(tree, tag); }
         if tag == "select" {
             if let Some(select) = &self.select { self.close(tree, select.number)?; }
             return Ok(());
@@ -246,6 +264,7 @@ impl Flow {
         if tag == "form" {
             let FormPointer::Open(form) = std::mem::take(&mut self.form) else { return Ok(()) };
             if self.select.as_ref().is_some_and(|select| form < select.number) { return Ok(()); }
+            if self.tables.contains_above(form) { return Ok(()); }
             while tree.current() != form {
                 let data = tree.node(tree.current())?.data();
                 let Data::Element(element) = &*data else { return Err(Limit) };
@@ -256,6 +275,7 @@ impl Flow {
             }
             return self.close(tree, form);
         }
+        if self.restricted_table_parent(tree)? { return Err(Unsupported("table end tag")); }
         if tag == "button" {
             let Some(button) = &self.button else { return Ok(()) };
             return self.close(tree, button.number);
@@ -390,6 +410,16 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "select scope requires a current open element")]
+    fn select_scope_cannot_point_at_the_document() {
+        let cx = Context::new(8 << 20, false).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        let mut flow = Flow::new();
+        flow.select = Some(SelectScope { number: 0, outer_paragraph: None, outer_button: None });
+        let _ = flow.implied_options(&mut tree, Kind::OptionElement);
+    }
+
+    #[test]
     fn select_groups_keep_options_text_and_boolean_attributes() {
         let cx = Context::new(8 << 20, true).unwrap();
         let check = |source, body| check_in(&cx, source, body);
@@ -494,7 +524,7 @@ mod tests {
         let cx = Context::new(8 << 20, false).unwrap();
         for source in ["<span onclick=x>", "<script>x</script>", "<img src=x>", "<iframe src=x>",
             "<select><table>", "<select><template>", "<select oninput=x>", "<select><option><b>x</select>",
-            "<svg></svg>", "<select><selectedcontent>", "<table>", "<template>", "<fieldset>", "<b><i>x</b></i>",
+            "<svg></svg>", "<select><selectedcontent>", "<table><div>", "<template>", "<fieldset>", "<b><i>x</b></i>",
             "<p><strong>x<p>y", "<div></aside>", "<form onsubmit=x>", "<input type=ImAgE src=x>",
             "<input onchange=x>", "<form><div></form>", "<button><b>x<button>y"] {
             assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported(_))), "{source}");

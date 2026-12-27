@@ -2,12 +2,13 @@
 
 use js_engine::{Args, Attributes, Context, Descriptor, Field, Gc, Intrinsic, JsResult, Key, Lease, List,
     Object, ObjectKind, Symbol, Value, cell, constant, getter, method};
-use super::{ChildNode, Document, PROPERTY, index, nodes, wrap};
+use super::{ChildNode, Document, PROPERTY, index, nodes, wrap, wrap_handle};
+use web_dom::Node;
 
 // A live list traces its parent and consults the current child links on every
-// access. A snapshot traces its document and owns fixed insertion numbers.
+// access. A snapshot traces the original nodes in their original order.
 cell! { struct NodeList: Object { owner: Value, properties: Value } }
-cell! { struct Snapshot: NodeList { numbers: List<usize> } }
+cell! { struct Snapshot: NodeList { handles: List<Gc<Node>> } }
 
 pub(super) fn install(cx: &Context, prototype: Value) -> JsResult<()> {
     cx.install(prototype, &[
@@ -37,9 +38,9 @@ fn base(cx: &Context, document: Gc<Document>, owner: Value) -> JsResult<NodeList
     Ok(NodeList::new(object, owner, cx.object_with_prototype(Value::null())?))
 }
 
-pub(super) fn snapshot(cx: &Context, document: Gc<Document>, numbers: List<usize>) -> JsResult<Value> {
+pub(super) fn snapshot(cx: &Context, document: Gc<Document>, handles: List<Gc<Node>>) -> JsResult<Value> {
     let list = base(cx, document, document.into())?;
-    Ok(cx.heap().try_alloc(Snapshot::new(list, numbers))?.into())
+    Ok(cx.heap().try_alloc(Snapshot::new(list, handles))?.into())
 }
 
 fn cached(cx: &Context, owner: Value, document: Gc<Document>, slot: &Field<Value>) -> JsResult<Value> {
@@ -52,13 +53,12 @@ fn cached(cx: &Context, owner: Value, document: Gc<Document>, slot: &Field<Value
 
 pub(super) fn children(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let owner = args.this();
-    let (document, number) = nodes::receiver(cx, owner)?;
-    if number == 0 {
+    if let Some(document) = owner.downcast::<Document>() {
         let root = document.borrow().expect("the document is the receiver");
         cached(cx, owner, document, &root.child_nodes)
     } else {
-        let child = owner.downcast::<ChildNode>().and_then(Gc::borrow).expect("a non-root node is a child");
-        cached(cx, owner, document, &child.child_nodes)
+        let child = owner.downcast::<ChildNode>().and_then(Gc::borrow).ok_or_else(|| cx.type_error("Illegal invocation"))?;
+        cached(cx, owner, child.document.get(), &child.child_nodes)
     }
 }
 
@@ -68,9 +68,9 @@ fn receiver(cx: &Context, value: Value) -> JsResult<Lease<NodeList>> {
 
 fn length(cx: &Context, value: Value) -> JsResult<usize> {
     if let Some(list) = value.downcast::<Snapshot>().and_then(Gc::borrow) {
-        return Ok(list.numbers.get().len());
+        return Ok(list.handles.get().len());
     }
-    let (document, parent) = nodes::receiver(cx, receiver(cx, value)?.owner.get())?;
+    let (document, parent) = nodes::position(cx, receiver(cx, value)?.owner.get())?;
     let index = index(document);
     let children = index.children(parent).map_err(|_| cx.range_error("Invalid DOM child"))?;
     Ok(children.len())
@@ -78,14 +78,14 @@ fn length(cx: &Context, value: Value) -> JsResult<usize> {
 
 fn lookup(cx: &Context, value: Value, position: usize) -> JsResult<Option<Value>> {
     let list = receiver(cx, value)?;
-    let (document, parent) = nodes::receiver(cx, list.owner.get())?;
-    let number = if let Some(snapshot) = value.downcast::<Snapshot>().and_then(Gc::borrow) {
-        snapshot.numbers.get().get(position)
-    } else {
-        let index = index(document);
-        let invalid = |_| cx.range_error("Invalid DOM child");
-        index.children(parent).map_err(invalid)?.nth(position).transpose().map_err(invalid)?.map(|(id, _)| id)
-    };
+    if let Some(snapshot) = value.downcast::<Snapshot>().and_then(Gc::borrow) {
+        let document = super::document_receiver(cx, list.owner.get())?;
+        return snapshot.handles.get().get(position).map(|handle| wrap_handle(cx, document, handle)).transpose();
+    }
+    let (document, parent) = nodes::position(cx, list.owner.get())?;
+    let index = index(document);
+    let invalid = |_| cx.range_error("Invalid DOM child");
+    let number = index.children(parent).map_err(invalid)?.nth(position).transpose().map_err(invalid)?.map(|(id, _)| id);
     number.map(|n| wrap(cx, document, Some(n))).transpose()
 }
 

@@ -22,7 +22,7 @@ use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Data, Element, MAX_NODES, Result, Tree};
 
 fn space(c: char) -> bool { matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c') }
-fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr" | "input" | "img" | "source") }
+fn void(tag: &str) -> bool { matches!(tag, "meta" | "link" | "br" | "hr" | "wbr" | "input" | "img" | "source" | "col") }
 fn raw_text(tag: &str) -> bool { matches!(tag, "style" | "script" | "iframe") }
 fn metadata(tag: &str) -> bool { matches!(tag, "title" | "style" | "meta" | "link" | "script") }
 
@@ -57,12 +57,39 @@ impl Siblings {
     }
 }
 
+// https://encoding.spec.whatwg.org/#names-and-labels
+fn utf8_label(label: &str) -> bool {
+    let label = label.trim_matches(space);
+    ["utf-8", "utf8", "unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "x-unicode20utf8"]
+        .iter().any(|name| label.eq_ignore_ascii_case(name))
+}
+
 fn utf8_content_type(content: &str) -> bool {
-    let Some((mime, parameter)) = content.split_once(';') else { return false };
-    let Some((name, value)) = parameter.split_once('=') else { return false };
-    mime.trim_ascii().eq_ignore_ascii_case("text/html")
-        && name.trim_ascii().eq_ignore_ascii_case("charset")
-        && ["utf-8", "\"utf-8\"", "'utf-8'"].iter().any(|s| value.trim_ascii().eq_ignore_ascii_case(s))
+    let Some((mime, mut rest)) = content.split_once(';') else { return false };
+    if !mime.trim_matches(space).eq_ignore_ascii_case("text/html") { return false; }
+    // HTML's meta encoding extraction uses the first charset assignment.
+    // A matching ASCII word always ends on a UTF-8 character boundary.
+    const NAME: &[u8] = b"charset";
+    while let Some(i) = rest.as_bytes().windows(NAME.len()).position(|s| s.eq_ignore_ascii_case(NAME)) {
+        rest = rest[i + NAME.len()..].trim_start_matches(space);
+        let Some(value) = rest.strip_prefix('=') else { continue };
+        let value = value.trim_start_matches(space);
+        if let Some(quote @ ('\'' | '"')) = value.chars().next() {
+            return value[1..].split_once(quote).is_some_and(|(label, _)| utf8_label(label));
+        }
+        let end = value.find(|c| space(c) || c == ';').unwrap_or(value.len());
+        return utf8_label(&value[..end]);
+    }
+    false
+}
+
+fn supported_metadata(element: &Element) -> bool {
+    let pragma = element.attr("http-equiv");
+    // Charset takes precedence only for encoding declarations. It must
+    // never suppress an unsupported directive such as refresh or CSP.
+    if pragma.is_some_and(|name| !name.eq_ignore_ascii_case("content-type")) { return false; }
+    if let Some(label) = element.attr("charset") { return utf8_label(label); }
+    pragma.is_none() || element.attr("content").is_some_and(utf8_content_type)
 }
 
 fn ensure_body(tree: &mut Tree<'_>, mode: &mut Mode, siblings: &mut Siblings) -> Result<()> {
@@ -201,6 +228,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
             other => other,
         };
         let after_pre = std::mem::take(&mut skip_newline);
+        if flow.in_table() { flow.prepare_table_token(&mut tree, &token)?; }
         match token {
             Token::Doctype if mode == BeforeHtml && !doctype => {
                 tree.append(Data::Doctype)?;
@@ -243,7 +271,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
             Token::End(tag) => {
                 match tag.as_str() {
                     "head" if mode == Head => mode = AfterHead,
-                    "body" | "html" if flow.in_select() => {}
+                    "body" | "html" if flow.in_select() || flow.in_table() => {}
                     "body" | "html" => {
                         flow.flush(&mut tree)?;
                         ensure_body(&mut tree, &mut mode, &mut siblings)?;
@@ -278,6 +306,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
                 let mut external = None;
+                let mut insert_closed = false;
                 match tag.as_str() {
                     "html" if mode == BeforeHtml => mode = BeforeHead,
                     "head" if mode == BeforeHead => mode = Head,
@@ -287,13 +316,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                         mode = Body;
                     }
                     "meta" if matches!(mode, Head | AfterHead | Body) => {
-                        if element.attr("charset").is_some_and(|s| !s.eq_ignore_ascii_case("utf-8"))
-                            || element.attr("http-equiv").is_some_and(|s| {
-                                !s.eq_ignore_ascii_case("content-type")
-                                    || !element.attr("content").is_some_and(utf8_content_type)
-                            }) {
-                            return Err(Unsupported("document metadata").into());
-                        }
+                        if !supported_metadata(&element) { return Err(Unsupported("document metadata").into()); }
                     }
                     "script" if matches!(mode, Head | AfterHead | Body) => external = script::classic(&element)?,
                     "title" | "style" | "link" if matches!(mode, Head | AfterHead | Body) => {}
@@ -308,14 +331,18 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                         return Err(Unsupported("image input").into());
                     }
                     _ if mode == Body => {
-                        if let flow::Start::Ignore = flow.start(&mut tree, &tag)? { continue; }
+                        match flow.start(&mut tree, &tag, doctype)? {
+                            flow::Start::Ignore => continue,
+                            flow::Start::InsertClosed => insert_closed = true,
+                            flow::Start::Insert => {}
+                        }
                     }
                     _ => return Err(Unsupported("HTML element or insertion mode").into()),
                 }
                 flow.flush(&mut tree)?;
                 tree.append(Data::Element(element))?;
                 skip_newline = matches!(tag.as_str(), "pre" | "listing");
-                if void(&tag) {
+                if void(&tag) || insert_closed {
                     tree.close()?;
                 } else if tag == "script" {
                     let data = token::script(&mut input)?;
@@ -479,6 +506,53 @@ pub fn outer_html<E: From<web_dom::Error>>(tree: &Tree<'_>, number: usize,
     if open != base { return Err(Limit.into()); }
     poll()?;
     Ok(out.0)
+}
+
+#[test]
+fn utf8_metadata_preserves_labels_and_attributes() {
+    let cx = Context::new(8 << 20, true).unwrap();
+    for label in ["utf8", "UTF-8", "uNIcode-1-1-Utf-8", "UNICODE11UTF8", "unicode20utf8", "x-Unicode20Utf8"] {
+        let source = format!("<meta charset=\"{label}\"><p>Résumé");
+        let tree = parse(&cx, source.as_bytes()).unwrap();
+        assert_eq!(serialize(&tree).unwrap(),
+            format!("<html><head><meta charset=\"{label}\"></head><body><p>Résumé</p></body></html>"));
+        for quoted in [label.to_owned(), format!("' {label}\t'"), format!("&quot;{label}&quot;")] {
+            let source = format!("<meta content=\"TEXT/HTML; x=y; ChArSeT = {quoted}; z=w\" http-equiv=Content-Type>");
+            parse(&cx, source.as_bytes()).unwrap();
+        }
+    }
+    let tree = parse(&cx, b"<meta charset=' \t\n\x0c&#13;UTF8 ' CHARSET=latin1>").unwrap();
+    assert_eq!(serialize(&tree).unwrap(), "<html><head><meta charset=\" \t\n\x0c\rUTF8 \"></head><body></body></html>");
+}
+
+#[test]
+fn charset_precedes_the_encoding_pragma_and_first_duplicate_wins() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    let source = concat!("<meta http-equiv=content-type content='text/html;charset=latin1' charset=utf8>",
+        "<meta content='text/html; charsetHint=x; charset=utf8; charset=latin1' content=x http-equiv=Content-Type>");
+    let tree = parse(&cx, source.as_bytes()).unwrap();
+    assert_eq!(serialize(&tree).unwrap(), concat!("<html><head>",
+        "<meta http-equiv=\"content-type\" content=\"text/html;charset=latin1\" charset=\"utf8\">",
+        "<meta content=\"text/html; charsetHint=x; charset=utf8; charset=latin1\" http-equiv=\"Content-Type\">",
+        "</head><body></body></html>"));
+}
+
+#[test]
+fn unsupported_metadata_cannot_be_hidden_by_an_encoding_label() {
+    let cx = Context::new(8 << 20, false).unwrap();
+    for source in [
+        "<meta charset=''>", "<meta charset=utf_8>", "<meta charset='utf 8'>", "<meta charset='utf8\u{b}'>",
+        "<meta charset='\u{a0}utf-8'>", "<meta charset=utf-16 charset=utf8>",
+        "<meta charset=latin1 http-equiv=content-type content='text/html;charset=utf8'>",
+        "<meta http-equiv=content-type content='text/html;charset=latin1; charset=utf8'>",
+        "<meta http-equiv=content-type content='text/html;charset=\"utf8'>",
+        "<meta http-equiv=content-type content='text/html'>", "<meta http-equiv=content-type>",
+        "<meta http-equiv=refresh content='0;url=next' charset=utf8>",
+        "<meta charset=utf8 http-equiv=Content-Security-Policy content='default-src none'>",
+    ] {
+        assert!(matches!(parse(&cx, source.as_bytes()), Err(Unsupported("document metadata"))), "{source}");
+    }
+    assert!(matches!(parse(&cx, b"<meta charset=utf8>\xff"), Err(Unsupported("document encoding"))));
 }
 
 #[test]

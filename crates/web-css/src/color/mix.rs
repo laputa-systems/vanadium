@@ -36,6 +36,13 @@ impl Mix {
         Self::expression(text, 0, &mut remaining)
     }
 
+    // @supports can reject an out-of-range literal, but a gap such as an
+    // unresolved var() must still prevent selection of either branch.
+    pub(crate) fn invalid_weight(args: &str) -> bool {
+        let Ok(pair) = stops(args) else { return false; };
+        pair.iter().any(Stop::invalid_weight) && pair.iter().all(|stop| Self::parse(stop.color).is_ok())
+    }
+
     fn expression(text: &str, depth: usize, remaining: &mut usize) -> Result<Self> {
         if text == "currentcolor" { return Ok(Self { current: 1., ..Self::default() }); }
         let Some(args) = text.strip_prefix("color-mix(") else {
@@ -45,16 +52,11 @@ impl Mix {
         if depth >= MAX_DEPTH { return Err(Limit); }
         *remaining = remaining.checked_sub(1).ok_or(Limit)?;
         let args = args.strip_suffix(')').ok_or(INVALID)?;
-        let (space, stops) = args.split_once(',').ok_or(INVALID)?;
-        if !space.split_ascii_whitespace().eq(["in", "srgb"]) {
-            return Err(Unsupported("CSS color-mix interpolation method"));
-        }
-        let (left, right) = split_stops(stops)?;
-        let (left, p) = stop(left)?;
-        let (right, q) = stop(right)?;
-        let a = Self::expression(left, depth + 1, remaining)?;
-        let b = Self::expression(right, depth + 1, remaining)?;
-        let (p, q) = match (p, q) {
+        let [left, right] = stops(args)?;
+        if left.invalid_weight() || right.invalid_weight() { return Err(INVALID); }
+        let a = Self::expression(left.color, depth + 1, remaining)?;
+        let b = Self::expression(right.color, depth + 1, remaining)?;
+        let (p, q) = match (left.percent, right.percent) {
             (None, None) => (50., 50.),
             (Some(p), None) => (p, 100. - p),
             (None, Some(q)) => (100. - q, q),
@@ -98,7 +100,22 @@ fn channels(text: &str) -> Result<[f64; 4]> {
     Ok(channels)
 }
 
-fn split_stops(text: &str) -> Result<(&str, &str)> {
+struct Stop<'a> {
+    color: &'a str,
+    percent: Option<f64>,
+}
+
+impl Stop<'_> {
+    fn invalid_weight(&self) -> bool {
+        self.percent.is_some_and(|n| !(0.0..=100.0).contains(&n))
+    }
+}
+
+fn stops(args: &str) -> Result<[Stop<'_>; 2]> {
+    let (space, text) = args.split_once(',').ok_or(INVALID)?;
+    if !space.split_ascii_whitespace().eq(["in", "srgb"]) {
+        return Err(Unsupported("CSS color-mix interpolation method"));
+    }
     let mut separator = None;
     let mut depth = 0usize;
     for (i, c) in text.bytes().enumerate() {
@@ -114,13 +131,13 @@ fn split_stops(text: &str) -> Result<(&str, &str)> {
     }
     if depth != 0 { return Err(INVALID); }
     let i = separator.ok_or(Unsupported("CSS color-mix arity"))?;
-    Ok((&text[..i], &text[i + 1..]))
+    Ok([stop(&text[..i])?, stop(&text[i + 1..])?])
 }
 
-fn stop(text: &str) -> Result<(&str, Option<f64>)> {
+fn stop(text: &str) -> Result<Stop<'_>> {
     let mut tokens = crate::edge_values(text);
     let first = tokens.next().ok_or(INVALID)?;
-    let Some(second) = tokens.next() else { return Ok((first, None)); };
+    let Some(second) = tokens.next() else { return Ok(Stop { color: first, percent: None }); };
     if tokens.next().is_some() { return Err(INVALID); }
     let (color, weight) = if first.ends_with('%') || first.starts_with("calc(") {
         (second, first)
@@ -128,7 +145,7 @@ fn stop(text: &str) -> Result<(&str, Option<f64>)> {
         (first, second)
     };
     let percent = if let Some(number) = weight.strip_suffix('%') {
-        super::number(number).filter(|n| (0.0..=100.0).contains(n)).ok_or(INVALID)?
+        super::number(number).ok_or(INVALID)?
     } else {
         // Reuse the bounded math parser, excluding dimension tokens even
         // when their length terms would cancel out.
@@ -142,7 +159,7 @@ fn stop(text: &str) -> Result<(&str, Option<f64>)> {
             _ => return Err(INVALID),
         }
     };
-    Ok((color, Some(percent)))
+    Ok(Stop { color, percent: Some(percent) })
 }
 
 #[cfg(test)]

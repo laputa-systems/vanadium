@@ -56,20 +56,45 @@ fn matches(cx: &Context, listener: &Listener, name: Value, callback: Value, capt
         && cx.strict_equals(listener.name.get(), name)
 }
 
+fn passive_root(cx: &Context, value: Value) -> JsResult<bool> {
+    if absent(value) || value.same_bits(cx.global_this()) || value.same_bits(cx.global())
+        || value.downcast::<crate::Document>().is_some() {
+        return Ok(true);
+    }
+    if value.downcast::<crate::Element>().is_none() { return Ok(false); }
+    crate::read_element(cx, value, |element| Ok(matches!(element.tag.as_str(), "body" | "html")))
+}
+
+pub(super) fn blocking(cx: &Context, value: Value, name: Value) -> JsResult<bool> {
+    if absent(value) { return Ok(false); }
+    let target = receiver(cx, value)?;
+    let mut next = target.first.get();
+    while let Some(handle) = next {
+        cx.poll()?;
+        let listener = handle.borrow().expect("the target traces registered listeners");
+        if !listener.passive.get() && cx.strict_equals(listener.name.get(), name) { return Ok(true); }
+        next = listener.next.get();
+    }
+    Ok(false)
+}
+
 pub(super) fn add(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let Registration { target, name, callback, capture } = registration(cx, args)?;
     let options = args.get(2);
     let (once, passive) = if options.downcast::<Object>().is_some() {
         let once = cx.to_boolean(cx.get(options, cx.key("once")?)?);
-        let passive = cx.to_boolean(cx.get(options, cx.key("passive")?)?);
+        let passive = cx.get(options, cx.key("passive")?)?;
         let signal = cx.get(options, cx.key("signal")?)?;
         if !signal.same_bits(Value::undefined()) {
             if signal.downcast::<Object>().is_none() { return Err(cx.type_error("Expected AbortSignal")); }
             return Err(cx.unsupported("AbortSignal event listener"));
         }
         (once, passive)
-    } else { (false, false) };
+    } else { (false, Value::undefined()) };
     if absent(callback) { return Ok(Value::undefined()); }
+    let passive = if passive.same_bits(Value::undefined()) {
+        cx.with_str(name, |units| units.iter().copied().eq("wheel".encode_utf16()))? && passive_root(cx, args.this())?
+    } else { cx.to_boolean(passive) };
     let mut next = target.first.get();
     let mut tail = None;
     while let Some(handle) = next {
