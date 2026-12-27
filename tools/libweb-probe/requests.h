@@ -13,6 +13,7 @@ bool is_open_page(lb_page*);
 Web::DOM::Document* open_document(lb_page*);
 void clear_requests();
 #ifdef LB_MANUAL_TICK
+size_t pending_request_count();
 bool& frame_requested(Web::DOM::Document&);
 bool missing_image();
 #endif

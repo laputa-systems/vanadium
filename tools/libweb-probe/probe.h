@@ -61,8 +61,9 @@ typedef bool (*lb_text)(void*, const uint16_t*, size_t);
 typedef int32_t (*lb_send)(const struct lb_service_request*, void*, lb_text);
 bool lb_install_services(lb_send);
 
-// Install before lb_open to resolve stylesheet and script paths on the
-// document origin. The host calls the sink once synchronously with the
+// Install before lb_address to enable the browser resource service.
+// It handles same-origin GETs through lb_take_request below. For
+// stylesheet and script paths, call the sink once synchronously with the
 // UTF-8 body and returns its result, or returns false on failure.
 // Borrow all spans for one call. Never retain pointers or reenter the VM.
 enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT };
@@ -163,9 +164,15 @@ int lb_counters(struct lb_page*, size_t* nodes, size_t* listeners);
 // Cell bytes allocated from blocks including local runs, and total block bytes.
 int lb_heap(struct lb_page*, size_t* used, size_t* allocated);
 
-// --requests or --local-page. One same-origin GET at a time to the fixture
-// routes /next (no query) or /stock (item= query of at most 64 bytes).
-// Each host call pumps a bounded number of nonblocking event loop turns.
+// --requests or --local-page. With the browser resource service, take up
+// to four concurrent same-origin GETs in serial order. Report a path and
+// optional query of at most 4096 bytes. Replies may arrive in any order.
+// Without that service allow one GET at a time to the fixture routes
+// /next (no query) or /stock (item= query of at most 64 bytes).
+// With LB_MANUAL_TICK, take and live completions can advance the event
+// loop. Check after the final take before polling the network, since a
+// timer can abort during that take. State checks and consuming aborted
+// serials dispatch no work in this mode. Other builds pump on each call.
 // 0 success, 1 invalid input or stale serial. Take returns serial and length
 // zero if idle, or 3 with required length if the path buffer is too short.
 // Check writes 0 after abort, 1 otherwise. Consume each taken serial once

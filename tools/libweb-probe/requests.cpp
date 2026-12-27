@@ -14,6 +14,7 @@ extern "C" void lb_fire_expired_timers();
 extern "C" uint32_t lb_next_timer_delay();
 static constexpr double frame_interval = 1000.0 / 60;
 #endif
+#include <AK/Array.h>
 #include <AK/ByteBuffer.h>
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
@@ -45,7 +46,7 @@ struct Pending {
     bool aborted { false };
 };
 
-Optional<Pending> pending;
+Array<Optional<Pending>, 4> pending;
 Optional<URL::Origin> allowed_origin;
 lb_fetch fetch_resource;
 #ifdef LB_MANUAL_TICK
@@ -86,7 +87,7 @@ public:
         if (request.destination() == Web::Fetch::Infrastructure::Request::Destination::Image)
             image_unavailable = true;
 #endif
-        if (pending.has_value() || last_serial == UINT64_MAX || request.is_navigation_request() || request.method() != "GET"sv
+        if (request.is_navigation_request() || request.method() != "GET"sv
             || !request.body().is_empty() || !request.url().has_value()
             || !allowed_origin.has_value() || request.url()->includes_credentials()
             || request.url()->scheme() != "http"sv || !request.url()->origin().is_same_origin(*allowed_origin)) {
@@ -116,18 +117,28 @@ public:
             complete(true, { .encoded_body_size = static_cast<i64>(body->size()) }, {}, {});
             return nullptr;
         }
-        if (destination.has_value() || !((path == "/next"sv && !query.has_value())
-                || (path == "/stock"sv && query.has_value() && query->starts_with("item="sv) && query->length() <= 64))) {
-            complete(false, {}, "unsupported fixture endpoint"sv, {});
+        bool fixture = (path == "/next"sv && !query.has_value())
+            || (path == "/stock"sv && query.has_value() && query->starts_with("item="sv) && query->length() <= 64);
+        if (destination.has_value() || path.contains("//"sv) || !path.starts_with('/')
+            || (!fetch_resource && !fixture) || last_serial == UINT64_MAX) {
+            complete(false, {}, "unsupported GET"sv, {});
             return nullptr;
         }
         auto reference = query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
-        if (reference.is_error()) {
+        if (reference.is_error() || reference.value().bytes().size() > 4096) {
             complete(false, {}, "invalid reference"sv, {});
             return nullptr;
         }
-        pending = Pending { m_id, ++last_serial, reference.release_value(),
-            move(headers), move(data), move(complete) };
+        for (auto& slot : pending) {
+            if (!slot.has_value()) {
+                slot = Pending { m_id, ++last_serial, reference.release_value(),
+                    move(headers), move(data), move(complete) };
+                return nullptr;
+            }
+            if (!fetch_resource)
+                break;
+        }
+        complete(false, {}, "too many pending requests"sv, {});
         return nullptr;
     }
 
@@ -162,12 +173,14 @@ public:
 private:
     static void cancel(Engine::FetchId id)
     {
-        if (!pending.has_value() || pending->id != id)
-            return;
-        if (pending->taken)
-            pending->aborted = true;
-        else
-            pending.clear();
+        for (auto& slot : pending) {
+            if (!slot.has_value() || slot->id != id)
+                continue;
+            if (slot->taken)
+                slot->aborted = true;
+            else
+                slot.clear();
+        }
     }
 
     Web::Fetch::Fetching::FetchEngine m_engine { Web::HTML::surrounding_agent().network_activity_observers,
@@ -195,9 +208,15 @@ void pump()
     }
 }
 
-bool taken(lb_page* page, uint64_t serial)
+Optional<Pending>* taken(lb_page* page, uint64_t serial)
 {
-    return is_open_page(page) && pending.has_value() && pending->taken && pending->serial == serial;
+    if (!is_open_page(page))
+        return nullptr;
+    for (auto& slot : pending) {
+        if (slot.has_value() && slot->taken && slot->serial == serial)
+            return &slot;
+    }
+    return nullptr;
 }
 }
 
@@ -258,7 +277,8 @@ void pump_requests()
 
 void clear_requests()
 {
-    pending.clear();
+    for (auto& slot : pending)
+        slot.clear();
     allowed_origin.clear();
 }
 
@@ -278,14 +298,19 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
     }
 #endif
     pump();
-    if (!pending.has_value() || pending->taken)
+    Pending* next = nullptr;
+    for (auto& slot : pending) {
+        if (slot.has_value() && !slot->taken && (!next || slot->serial < next->serial))
+            next = &slot.value();
+    }
+    if (!next)
         return 0;
-    *written = pending->path.bytes().size();
+    *written = next->path.bytes().size();
     if (*written > capacity)
         return 3;
-    memcpy(path, pending->path.bytes().data(), *written);
-    *serial = pending->serial;
-    pending->taken = true;
+    memcpy(path, next->path.bytes().data(), *written);
+    *serial = next->serial;
+    next->taken = true;
     return 0;
 }
 
@@ -295,13 +320,27 @@ bool missing_image()
     return image_unavailable;
 }
 
+size_t pending_request_count()
+{
+    size_t count = 0;
+    for (auto const& slot : pending)
+        count += slot.has_value();
+    return count;
+}
+
 int lb_next_wake(lb_page* page, uint32_t* milliseconds)
 {
     auto* document = open_document(page);
     if (!document || !milliseconds)
         return 1;
     auto& loop = Web::HTML::main_thread_event_loop();
-    if ((pending.has_value() && pending->aborted) || Core::ThreadEventQueue::current().has_pending_events()
+    for (auto& slot : pending) {
+        if (slot.has_value() && slot->aborted) {
+            *milliseconds = 1;
+            return 0;
+        }
+    }
+    if (Core::ThreadEventQueue::current().has_pending_events()
         || ready(loop)) {
         *milliseconds = 1;
         return 0;
@@ -320,21 +359,27 @@ int lb_next_wake(lb_page* page, uint32_t* milliseconds)
 
 int lb_check_request(lb_page* page, uint64_t serial, int* active)
 {
-    if (!active || !taken(page, serial))
+    auto* slot = taken(page, serial);
+    if (!active || !slot)
         return 1;
+#ifndef LB_MANUAL_TICK
     pump();
-    *active = !pending->aborted;
+#endif
+    *active = !slot->value().aborted;
     return 0;
 }
 
 int lb_response(lb_page* page, uint64_t serial, unsigned status, uint8_t const* body, size_t length)
 {
-    if (!taken(page, serial) || status < 200 || status > 599 || length > (16u << 20)
+    auto* slot = taken(page, serial);
+    if (!slot || status < 200 || status > 599 || length > (16u << 20)
         || (length && (status == 204 || status == 205 || status == 304))
         || (length && (!body || !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No))))
         return 1;
+#ifndef LB_MANUAL_TICK
     pump();
-    auto request = pending.release_value();
+#endif
+    auto request = slot->release_value();
     if (!request.aborted) {
         auto headers = HTTP::HeaderList::create();
         headers->append({ "Content-Type", "text/plain;charset=utf-8" });
@@ -350,10 +395,13 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, uint8_t const* 
 
 int lb_network_error(lb_page* page, uint64_t serial)
 {
-    if (!taken(page, serial))
+    auto* slot = taken(page, serial);
+    if (!slot)
         return 1;
+#ifndef LB_MANUAL_TICK
     pump();
-    auto request = pending.release_value();
+#endif
+    auto request = slot->release_value();
     if (!request.aborted) {
         request.complete(false, {}, "network error"sv, {});
         pump();

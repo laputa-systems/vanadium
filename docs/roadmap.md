@@ -44,6 +44,19 @@ web sample's other results and decoded pixel hashes. Three documents
 previously lost the renderer. They now report unsupported and still
 earn no credit. Child frames and network images remain open.
 
+The [host transfer test](../tools/libweb-probe/requests.md#concurrent-transfers)
+at `efb0cdd` covers four browser-mediated GETs, abort, slot reuse
+from a callback and out-of-order completion. The lifetime test
+counts outstanding slots before and after closing the page. It failed
+without cleanup. In the static build, check state after the last take
+and before polling the network. A timer can abort a transfer on a
+take. The independent follow-up found no remaining callback lifetime
+or cancellation ordering problem in these paths. The browser
+completed a local tea order and restored its receipt after restarting.
+Review raised separate gaps in timer access to browser services,
+document-start scripts, viewport recovery and inline fragments.
+Resolve these before closing the host interface review.
+
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
