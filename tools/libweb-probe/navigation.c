@@ -143,8 +143,26 @@ static int document_scripts(void)
     return 0;
 }
 
+static int opaque_document(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("data:text/html,<title>Opaque</title>")) == 0);
+    struct lb_page* page = lb_open(INPUT("<title>Opaque</title>"));
+    CHECK(page);
+    uint8_t result[128];
+    size_t n;
+    CHECK(lb_eval(page, INPUT("location.origin + '|' + document.URL"), result, sizeof(result), &n) == 0);
+    const char* expected = "null|data:text/html,<title>Opaque</title>";
+    CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    lb_close(page);
+    puts("PASS opaque document");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--opaque"))
+        return opaque_document();
     if (argc == 2 && !strcmp(argv[1], "--scripts"))
         return document_scripts();
     if (argc == 2 && !strcmp(argv[1], "--frame"))

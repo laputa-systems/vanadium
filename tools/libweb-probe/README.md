@@ -321,6 +321,12 @@ A take can invoke a timer or animation callback. Cookie and storage
 exchanges during that turn use the same parent ID and serial checks
 as direct execution.
 
+Run `navigation --opaque` with the page environment. Opening a
+hostless data document must preserve its URL and opaque origin.
+Asking LibURL for the serialized host before checking the scheme
+tripped its missing-host assertion during the storage and crawler
+journeys. Only the HTTP branch needs a host.
+
 The static navigation test must reject missing tables. Run
 `navigation --frame` and `navigation --missing-image` in separate
 processes with the page environment. The test client ends a child

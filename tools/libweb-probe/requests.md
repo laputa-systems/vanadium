@@ -14,6 +14,7 @@ agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- sh -ec '
     timeout -k 2 15s unshare -Urn ./smoke
     timeout -k 2 15s unshare -Urn ./requests
     timeout -k 2 15s unshare -Urn ./requests --overlap
+    timeout -k 2 15s unshare -Urn ./requests --localhost
     timeout -k 2 15s unshare -Urn strace -f -s 96 -o requests.trace ./requests
     timeout -k 2 15s unshare -Urn strace -k -e trace=getrandom,writev -o random.trace ./requests
 '
@@ -38,7 +39,11 @@ storage and execution limits. The fixture itself provides no confinement.
    and language preferences. The platform must match the native one.
    `lb_address` accepts `about:blank`, a fresh opaque data document
    beginning with `data:text/html,` or a canonical credential-free
-   IPv4 loopback HTTP URL. It updates the document and environment
+   HTTP URL on exactly `127.0.0.1` or `localhost`. The latter lets a
+   named host exercise public suffix lookup in an isolated loopback
+   test. Neither spelling grants access to the other. No renderer
+   resolves names or opens sockets. The host owns that work.
+   The facade updates the document and environment
    settings together. The fixture checks both `document.URL` and
    `location.origin`. `lb_title` reads subsequent title edits.
 2. The page can start asynchronous XHR from script.
@@ -81,7 +86,22 @@ path and an empty 404 response.
 
 ## Concurrent transfers
 
-The `--overlap` test takes four requests, rejects the fifth, aborts
+The [Fetch upgrade step](https://fetch.spec.whatwg.org/#concept-main-fetch)
+consults the HSTS provider for a domain. At the pin, [a missing
+RequestServer client](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Libraries/LibWeb/Loader/ResourceLoader.cpp#L303-L310)
+answers a pending lookup with true. Before the fixture provider,
+five relative requests to `http://localhost:8000` reached the adapter
+with scheme `https`. All failed its same-origin check. The
+[fixture provider](requests.cpp) keeps any known answer, including
+preloads. Only the explicitly configured HTTP `localhost` origin
+has an empty dynamic store here. It runs in a fresh HTTP-only test
+with no TLS history. Other lookups still use the original provider.
+A general browser must use browser-owned HSTS state for network
+decisions. This fixture does not supply that state.
+
+The `--localhost` test repeats the overlap checks with a named
+origin. It also rejects a different port on the same host and an
+IP address on the same port. The `--overlap` test takes four requests, rejects the fifth, aborts
 one and delivers responses out of order. It checks a replacement
 during abort at capacity, a replacement during load, a path with
 a query on either side of the 4096-byte limit and a network error

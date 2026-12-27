@@ -138,9 +138,9 @@ int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* wr
 // document before lb_open. Spans are borrowed only for this call.
 // The host supplies a validated navigator identity. Platform must equal
 // the native platform. Accept one address, either about:blank, an opaque
-// data:text/html, document or a canonical credential-free IPv4 loopback
-// HTTP URL. Return 0 for
-// success and 1 for unsupported values or an invalid lifecycle.
+// data:text/html, document or a canonical credential-free HTTP URL
+// on exactly 127.0.0.1 or localhost. Return 0 for success and 1 for
+// unsupported values or an invalid lifecycle.
 struct lb_span {
     const uint8_t* data;
     size_t length;

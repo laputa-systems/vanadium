@@ -21,6 +21,7 @@ static constexpr double frame_interval = 1000.0 / 60;
 #include <LibCore/ThreadEventQueue.h>
 #include <LibFetch/Fetch/Engine/EngineCommand.h>
 #include <LibFetch/Fetch/Engine/InlineFetchExecutor.h>
+#include <LibFetch/Fetch/Engine/KnownHSTSHostProvider.h>
 #include <LibFetch/Fetch/Fetching/FetchEngine.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibRequests/Request.h>
@@ -69,6 +70,32 @@ static bool copy_resource(void* context, uint8_t const* bytes, size_t size)
 }
 // A Fetch retry can start a new load with the same fetch id.
 uint64_t last_serial;
+
+class LoopbackHSTS final : public Engine::KnownHSTSHostProvider {
+public:
+    explicit LoopbackHSTS(Engine::KnownHSTSHostProvider& provider)
+        : m_provider(provider)
+    {
+    }
+
+    Optional<bool> known_answer(String const& host) const override
+    {
+        auto answer = m_provider->known_answer(host);
+        // Only the HTTP-only loopback fixture has a known empty dynamic store.
+        if (!answer.has_value() && host == "localhost"sv && allowed_origin.has_value()
+            && allowed_origin->host().serialize() == host)
+            return false;
+        return answer;
+    }
+
+    void look_up(Web::Fetch::Infrastructure::FetchParams const& params, String const& host, Function<void(bool)> reply) override
+    {
+        m_provider->look_up(params, host, move(reply));
+    }
+
+private:
+    NonnullRefPtr<Engine::KnownHSTSHostProvider> m_provider;
+};
 
 class HostLoader final : public Engine::NetworkLoader {
 public:
@@ -231,7 +258,12 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
     if (!parsed.has_value() || parsed->includes_credentials() || parsed->serialize() != input)
         return false;
     auto& url = *parsed;
-    if (url.scheme() == "http"sv && url.serialized_host() == "127.0.0.1"sv) {
+    if (url.scheme() == "http"sv) {
+        if (!url.host().has_value())
+            return false;
+        auto host = url.serialized_host();
+        if (host != "127.0.0.1"sv && host != "localhost"sv)
+            return false;
         document.set_origin(url.origin());
         allowed_origin = url.origin();
     } else if (!input.starts_with("data:text/html,"sv) || !document.origin().is_opaque()) {
@@ -261,7 +293,7 @@ void install_requests()
         agent.fetch_executor = Web::Fetch::Fetching::create_inline_fetch_executor(agent.network_activity_observers);
     Engine::FetchExecutorServices services {
         .event_loop = Core::EventLoop::current_weak(),
-        .known_hsts_host_provider = agent.fetch_executor->known_hsts_host_provider(),
+        .known_hsts_host_provider = make_ref_counted<LoopbackHSTS>(agent.fetch_executor->known_hsts_host_provider()),
         .authentication_entries = agent.fetch_executor->authentication_entries(),
         .preflight_cache = agent.fetch_executor->preflight_cache(),
     };

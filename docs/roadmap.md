@@ -85,6 +85,18 @@ now reports an error and close, then its handler can fetch through
 the browser. The page-linked shell retained all 92983 passes and
 the same 21 diagnostics.
 
+At `4ea8eca` the [request fixture](../tools/libweb-probe/requests.md#concurrent-transfers)
+accepts a canonical HTTP `localhost` document as well as the IPv4
+address. Both completed the four-slot test and the tenth browser
+tab completed an XHR and callback on each host. Neither a different
+port nor the other hostname can use that origin's channel.
+At `8825808` the storage and crawler journeys lost their renderer
+when the host lookup ran on a data document. The new `--opaque`
+test reproduced the assertion. It now checks the unchanged URL
+and opaque origin. The independent follow-up closed for this fixture and the synchronous
+public suffix callback. Dynamic HSTS for real profiles and general
+network policy still belong to the browser.
+
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.
