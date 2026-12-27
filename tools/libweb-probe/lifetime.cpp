@@ -2,6 +2,7 @@
 #include "loopback_hsts.h"
 #include <LibCore/EventLoop.h>
 #include <LibGC/Function.h>
+#include <LibGfx/Forward.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/EventLoop/TaskQueue.h>
@@ -127,6 +128,30 @@ static int check_hsts()
     return 0;
 }
 
+extern "C" Gfx::DecodedImageFrame* lb_canvas_blank(int, int);
+
+static int check_canvas_bounds()
+{
+    static size_t requested;
+    CHECK(!lb_canvas_blank(1, 1));
+    CHECK(lb_install_canvas(
+        [](size_t bytes) { requested = bytes; return -1; },
+        [](uint8_t const*, uint32_t, uint32_t, uint8_t, void*, lb_resource_sink) { return false; }));
+    CHECK(!lb_canvas_blank(0, 1));
+    CHECK(!lb_canvas_blank(1, -1));
+    CHECK(!lb_canvas_blank(8193, 1));
+    CHECK(!lb_canvas_blank(1, 8193));
+    CHECK(!lb_canvas_blank(8192, 257));
+    CHECK(!lb_canvas_blank(INT32_MAX, INT32_MAX));
+    CHECK(!requested);
+    CHECK(!lb_canvas_blank(8192, 256));
+    CHECK(requested == (8u << 20));
+    CHECK(!lb_canvas_blank(1, 1));
+    CHECK(requested == 4);
+    puts("PASS canvas limits and allocation refusal");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 1 && (argc != 2 || (strcmp(argv[1], "--nonpage") && strcmp(argv[1], "--stop-before-open") && strcmp(argv[1], "--hsts")))) {
@@ -151,6 +176,7 @@ int main(int argc, char** argv)
     auto& heap = GC::Heap::the();
     heap.collect_garbage_and_return_memory_to_system();
     heap.enable_stats();
+    CHECK(check_canvas_bounds() == 0);
     CHECK(lb_install_resources([](uint32_t, const uint8_t*, size_t, void*, lb_resource_sink) { return false; }));
     CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
     auto* page = lb_open(INPUT("<!doctype html><title>Live</title><div id=a>pending</div>"));

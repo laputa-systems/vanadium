@@ -1,4 +1,5 @@
 
+/// Canvas IDs on the page thread. The painter owns the strong references.
 /// cbindgen:ignore
 pub mod local_canvas {
     use super::{CanvasId, OpaqueSurface};
@@ -22,10 +23,12 @@ pub mod local_canvas {
         Some(CanvasId(id))
     }
 
+    /// Retain a registered surface for the duration of replay.
     pub fn surface(id: CanvasId) -> Option<OpaqueSurface> {
         SURFACES.with_borrow(|surfaces| surfaces.get(&id.0)?.upgrade())
     }
 
+    /// Stop resolving this ID before dropping the painter's strong reference.
     pub fn release(id: CanvasId) {
         SURFACES.with_borrow_mut(|surfaces| surfaces.remove(&id.0));
     }

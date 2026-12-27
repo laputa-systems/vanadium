@@ -444,6 +444,15 @@ A weak entry in the [page thread's table](canvas-surfaces.rs) lets
 the document resolve a live canvas ID. Drop that entry before the
 owning surface. Reject a missing surface when replaying the page.
 
+The C++ pointer returned by `wrap_bitmap().leak_ref()` owns one
+strong reference to the same Rust allocation. At the pin,
+[PaintingSurface::into_ffi and retained_from_ffi](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Services/Compositor/Rust/src/surfaces/painting_surface.rs)
+use `Rc::into_raw` and `Rc::increment_strong_count` respectively.
+Registration drops the temporary second reference. Only
+`lb_canvas_release` spends the first via `unref()`. For snapshots,
+[create_from_anon_fd](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Libraries/LibCore/AnonymousBuffer.cpp)
+adopts the descriptor before attempting the mapping.
+
 Install both callbacks with `lb_install_canvas` before setting the
 page URL. A readback needs a new, zero-filled file that can neither
 grow nor shrink and has the execution seal. It remains writable
@@ -455,8 +464,11 @@ supported. The JPEG callback borrows tightly packed premultiplied
 BGRA and delivers a single encoded stream to the caller's sink.
 
 Use Manganese's matching static overlay for the transport, registration
-and encoder. The C request tests check partial, duplicate and late
-installation. Run `journey.py --case canvas` for blank export,
+and encoder. The [static checks](https://github.com/laputa-systems/manganese/blob/e23c37fd/oracle/harness/engine-page/check-static.sh)
+build `requests.c` with `LB_MANUAL_TICK` and run both overlapping
+GET variants to check partial, duplicate and late installation.
+The same runner links `lifetime.o` to exercise maximum dimensions,
+pixel limits and allocation refusal. Run `journey.py --case canvas` for blank export,
 readback, save and restore, clipping, a second canvas, offscreen
 drawing, reset and page pixels. Run `--case jpeg` to compare the
 exact bytes with Hydrogen across three sources and six quality
