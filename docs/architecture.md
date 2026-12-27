@@ -338,7 +338,7 @@ is reused before claiming an incremental path.
 
 | Group | Page asks or reports | Browser answers or tells |
 |---|---|---|
-| Life | loaded, title, failed script, wants to close | start, show, hide, resize, freeze, stop |
+| Life | loaded, title, failed script, wants to close, delay until the next turn | start, show, hide, resize, freeze, stop, check for work |
 | Navigation | go to, history change, open window, frame created with its sandbox flags, frame removed | committed document, traverse |
 | Resources | fetch, cancel, body credit | response head, body part, failure |
 | Input | cursor, focus moved, drag, unhandled key | mouse, keys, text, wheel, files |

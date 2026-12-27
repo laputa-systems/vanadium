@@ -62,7 +62,9 @@ storage and execution limits. The fixture itself provides no confinement.
    at ready state 1 after delivery. Explicit HTML turns run the load
    handler and the queued microtask. Completion can run one batch before
    delivery and another after it. Take can advance further turns. There
-   is no driver for timers, notifiers or arbitrary sockets. The outer
+   is no driver for timers, notifiers or arbitrary sockets in this
+   shared library. The [static facade](README.md#static-page-experiment)
+   supports timers and requested frames. The outer
    process limits bound execution of individual script callbacks.
 
 The test observes `start:1` while waiting and `200:live π:4:200`

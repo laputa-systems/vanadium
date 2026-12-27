@@ -488,6 +488,13 @@ int lb_title(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
     return copy_result(active.document->title(), output, capacity, written);
 }
 
+#ifdef LB_MANUAL_TICK
+bool& frame_requested(Web::DOM::Document& document)
+{
+    return static_cast<TestPageClient&>(document.page().client()).frame_requested;
+}
+#endif
+
 Web::DOM::Document* open_document(lb_page* page)
 {
     return is_open_page(page) ? active.document.ptr() : nullptr;

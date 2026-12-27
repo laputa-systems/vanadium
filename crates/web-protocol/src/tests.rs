@@ -128,6 +128,7 @@ fn version_one_page_packets() {
         (FromPage::Request { id, serial, reference: "/é".into() },
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
         (FromPage::Idle { id }, &[17][..], None),
+        (FromPage::WakeAfter { id, milliseconds: NonZeroU32::new(0x0403_0201).unwrap() }, &[39, 1, 2, 3, 4][..], None),
         (FromPage::Completed { id }, &[18][..], None),
         (FromPage::HeapUsage { id, used: 0x0102_0304, allocated: 0x0807_0605 },
             &[24, 4, 3, 2, 1, 5, 6, 7, 8][..], None),
@@ -201,6 +202,17 @@ fn version_one_page_packets() {
 }
 
 #[test]
+fn a_wake_hint_requires_a_positive_delay_and_an_outstanding_poll() {
+    let wake = FromPage::WakeAfter { id: ID, milliseconds: NonZeroU32::MIN };
+    let mut packet = wake.encode().unwrap();
+    assert_eq!(FromPage::decode(&packet), Ok(wake.clone()));
+    assert_eq!(wake.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+    assert_eq!(wake.validate_reply(&ToPage::Stop { id: ID }), Err(Error::UnexpectedReply));
+    packet[13..].fill(0);
+    assert_eq!(FromPage::decode(&packet), Err(Error::ZeroWakeDelay));
+}
+
+#[test]
 fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut request = ToPage::Stop { id: ID }.encode().unwrap();
     let mut reply = FromPage::Stopped { id: ID }.encode().unwrap();
@@ -213,7 +225,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=38).contains(&tag) {
+        if !(1..=39).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -488,6 +500,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::MouseProcessed { id }, 12),
         (FromPage::Request { id, serial: ID, reference: "x".into() }, 13),
         (FromPage::Idle { id }, 13),
+        (FromPage::WakeAfter { id, milliseconds: NonZeroU32::MAX }, 13),
         (FromPage::Completed { id }, 14),
         (FromPage::Counters { id, nodes: 1, listeners: 0 }, 16),
         (FromPage::HitTest { id, node: None }, 17),
@@ -551,7 +564,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Boxes { id, bytes: 7 },
                   FromPage::MouseProcessed { id }, FromPage::WheelProcessed { id },
                   FromPage::Request { id, serial: ID, reference: "x".into() },
-                  FromPage::Idle { id }, FromPage::Completed { id },
+                  FromPage::Idle { id }, FromPage::WakeAfter { id, milliseconds: NonZeroU32::MIN }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
                   FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
                   FromPage::ContentQuads { id, bytes: 7 }, FromPage::InspectorBounds { id, bytes: 7 },

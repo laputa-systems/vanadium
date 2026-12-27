@@ -26,7 +26,8 @@
 //! action byte and a click count byte. MouseProcessed has no payload.
 //! Wheel carries two u32 viewport dimensions and four little-endian binary64
 //! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
-//! TakeRequest, Idle and Completed have no payload. Request carries a nonzero
+//! TakeRequest, Idle and Completed have no payload. WakeAfter carries one
+//! nonzero u32 delay in milliseconds. Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
@@ -146,6 +147,7 @@ const INSPECTOR_BOUNDS: u8 = 35;
 const WORLD_CREATED: u8 = 36;
 const CHANGES: u8 = 37;
 const CHANGES_DISABLED: u8 = 38;
+const WAKE_AFTER: u8 = 39;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -771,6 +773,7 @@ impl FromPage {
             Self::Thrown { id, value } => value.reply(THROWN, id),
             Self::Serialized { id, bytes } => word(Direction::From, SERIALIZED, id, bytes),
             Self::Idle { id } => header(Direction::From, IDLE, id, 0),
+            Self::WakeAfter { id, milliseconds } => word(Direction::From, WAKE_AFTER, id, milliseconds.get()),
             Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::ContentQuads { id, bytes } => word(Direction::From, CONTENT_QUADS, id, bytes),
@@ -854,6 +857,7 @@ impl FromPage {
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
             REQUEST => Self::Request { id, serial: reader.request_serial()?, reference: reader.text()? },
             IDLE => Self::Idle { id },
+            WAKE_AFTER => Self::WakeAfter { id, milliseconds: NonZeroU32::new(reader.number()?).ok_or(Error::ZeroWakeDelay)? },
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },

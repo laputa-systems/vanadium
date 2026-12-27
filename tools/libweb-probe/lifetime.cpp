@@ -28,6 +28,10 @@ static bool inspect(void* state, uint16_t const* name, size_t length, lb_field c
 
 int main(int argc, char** argv)
 {
+    if (argc != 1 && (argc != 2 || (strcmp(argv[1], "--nonpage") && strcmp(argv[1], "--stop-before-open")))) {
+        fputs("usage: lifetime [--nonpage|--stop-before-open]\n", stderr);
+        return 2;
+    }
     if (argc == 2 && !strcmp(argv[1], "--nonpage")) {
         CHECK(!gc_card_table && !GC::g_block_descriptors);
         CHECK(lb_initialize() == 1);
@@ -36,12 +40,11 @@ int main(int argc, char** argv)
     CHECK(gc_card_table && GC::g_block_descriptors);
     CHECK(lb_initialize() == 0);
     CHECK(lb_initialize() == 1);
-    if (argc == 2 && !strcmp(argv[1], "--stop-before-open")) {
+    if (argc == 2) {
         lb_close(nullptr);
         CHECK(!lb_open(INPUT("<p>late</p>")));
         return 0;
     }
-    CHECK(argc == 1);
     auto& heap = GC::Heap::the();
     heap.collect_garbage_and_return_memory_to_system();
     heap.enable_stats();

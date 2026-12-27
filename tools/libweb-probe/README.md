@@ -268,15 +268,30 @@ Before each request check the page fires expired LibCore timers and
 offers a rendering opportunity if at least 1/60 second has elapsed.
 The donor loop dispatches callbacks and microtasks on the page thread.
 This requires Manganese's synchronous rendering and timer patches.
-The client supplies the queue required by the frame callback. It never
-enqueues platform input. Mouse and wheel events go through synchronous
-page calls. The browser [tests delivery and cancellation](https://github.com/laputa-systems/manganese/blob/003c42c6/oracle/harness/engine-page/journey.py)
-on active calls. A silent client can still leave work queued.
+The client records frame requests. Mouse and wheel events still go
+through synchronous page calls. An empty take can now return a
+[relative wake delay](../../crates/web-protocol/src/lib.rs) instead of
+idle. Core events, ready tasks, microtasks and a pending abort need
+another turn promptly. Otherwise the nearest timer or requested frame
+determines the delay. A rendering opportunity consumes the current
+frame request before running callbacks so a nested request survives.
+
+The browser can defer the turn. It owns the clock and discards the
+deadline with the document. The wake packet is only a reply to the
+matching request check. It cannot carry an attachment or authorize
+a transfer. The [browser tests](https://github.com/laputa-systems/manganese/blob/main/oracle/harness/engine-page/journey.py)
+cover a timer-driven abort and two successive requests without
+intervening DevTools commands. The [facade test](requests.c) checks
+invalid handles, abort notification, a single animation callback,
+return to a longer delay and replacement by an earlier timer.
 
 The browser supplies random words from a per-page generator seeded
 before confinement. Link [standalone-random.c](standalone-random.c)
 only in standalone tests. Those fixtures have no browser to seed them.
-The archive check rejects any definition of a host import.
+The archive check rejects any definition of a host import. In
+standalone tests entropy failure exits with 1. The render stack guard
+exits with 73, the same status as the browser's page role. Both exit
+without running destructors on a borrowed VM stack.
 
 The static navigation test must reject missing tables. With the page
 environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
