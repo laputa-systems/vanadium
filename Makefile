@@ -1,5 +1,5 @@
 .POSIX:
-.PHONY: help build test test-cargo test-nextest check lint sources sources-reset next status brief run web contracts qualify-web show unit claim land
+.PHONY: help build test test-cargo test-nextest check check-heap lint sources sources-reset next status brief run web contracts qualify-web show unit claim land
 
 # Every checkout grades the engine it built, whatever build directory the host shares.
 export CARGO_TARGET_DIR = target
@@ -39,7 +39,13 @@ lint:
 	CARGO_BUILD_WARNINGS=deny $(CARGO) check -q --all-targets
 	shellcheck --shell=sh --enable=check-extra-masked-returns scripts/*.sh tools/climb/tests/*.sh
 
-check: lint test
+check-heap:
+	@tree=$$(git rev-parse --verify HEAD:crates/js-heap) && \
+		changes=$$(git status --porcelain=v1 --untracked-files=all -- crates/js-heap) && \
+		test "$$tree" = 2b9636edf6e8340ed999fa7eb9c2eaad4ddfd59b && test -z "$$changes" || \
+		{ echo 'js-heap differs from the pending independent review at 9501d68' >&2; exit 1; }
+
+check: check-heap lint test
 	$(CLIMB) check
 	VANADIUM_SHELL_DIR="$(CURDIR)/target/debug" $(CARGO) test -q -p shell-interrupt --test commands -- --include-ignored
 
