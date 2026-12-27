@@ -68,13 +68,16 @@ mod host_keyboard {
         let mut input = KeyInput::new(&mut main_thread, handler);
         match action {
             Action::Insert(units) => {
-                let text = ak::Utf16String::from_utf16(units);
                 if !input.state.is_active_and_fully_active(document) {
                     return EventResult::Dropped;
                 }
                 if input.state.input_events_target(input.main_thread).is_none() {
                     return EventResult::Dropped;
                 }
+                if units.is_empty() && !input.has_selected_content(document) {
+                    return EventResult::Accepted;
+                }
+                let text = ak::Utf16String::from_utf16(units);
                 let data = InputData::string(&text);
                 let mut result = input.fire_beforeinput_event(handler, InputType::InsertText, data, None);
                 if result == EventResult::Accepted && input.state.is_active_and_fully_active(document) {

@@ -152,8 +152,12 @@ inserted text and sent Enter. All four applications passed with
 trusted input. A separate page checked split key phases, Unicode,
 cancellation and scroll completion on release. A keypress listener
 that moves focus still produces a different result in Hydrogen.
-The protocol and facade must travel together. This remains a
-private static trial.
+The [comparison with the direct Ladybird host](https://github.com/laputa-systems/manganese/blob/b3c87b32/oracle/harness/engine-host/README.md)
+also found that the embedded build emitted events for empty
+insertion without a selection. Use the donor's selection check
+before dispatch. Keep replacement of a selection, including its
+events. The protocol and facade must travel together. This remains
+a private static trial.
 
 At `2346f74` [Rust reads the live document](../tools/libweb-probe/README.md#reading-the-live-document)
 for static page snapshots and listener counts. Both implementations

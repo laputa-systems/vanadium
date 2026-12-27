@@ -336,6 +336,17 @@ static int keyboard(void)
     CHECK(lb_keyboard(page, LB_KEY_UP, 'z', NULL, 0) == 0);
     CHECK(lb_eval(page, INPUT("window.edit+':'+field.value"), result, sizeof(result), &n) == 0);
     CHECK(n == strlen("input:true:Z") && !memcmp(result, "input:true:Z", n));
+    CHECK(lb_eval(page, INPUT("window.edits=[];field.onbeforeinput=field.oninput="
+        "e=>edits.push([e.type,e.inputType,e.data==='',e.isTrusted].join(':'));'ready'"),
+        result, sizeof(result), &n) == 0);
+    CHECK(lb_keyboard(page, LB_INSERT, 0, text, 0) == 0);
+    CHECK(lb_eval(page, INPUT("field.value+'|'+edits.length"), result, sizeof(result), &n) == 0);
+    CHECK(n == 3 && !memcmp(result, "Z|0", n));
+    CHECK(lb_eval(page, INPUT("field.select();'selected'"), result, sizeof(result), &n) == 0);
+    CHECK(lb_keyboard(page, LB_INSERT, 0, text, 0) == 0);
+    CHECK(lb_eval(page, INPUT("field.value+'|'+edits.join('|')"), result, sizeof(result), &n) == 0);
+    const char* cleared = "|beforeinput:insertText:true:true|input:insertText:true:true";
+    CHECK(n == strlen(cleared) && !memcmp(result, cleared, n));
     lb_close(page);
     CHECK(lb_keyboard(page, LB_KEY_DOWN, 'a', NULL, 0) == 1);
     puts("PASS trusted keys and text");

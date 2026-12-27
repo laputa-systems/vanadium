@@ -452,12 +452,17 @@ and inserted into the original field for the same two-input
 fixture. That difference remains open. Text insertion fires
 beforeinput and textInput,
 then checks the active document and gets the current edit target
-again. Each path scopes script edits to the user interaction.
+again. With no selected content, inserting an empty string skips
+both event dispatch and editing. With a selection it replaces the
+selected text and fires the trusted insertion events. This matches
+frozen Hydrogen for a focused text input. Each path scopes script
+edits to the user interaction.
 
 [The fixture](navigation.c) requires `-DLB_MANUAL_TICK` and
 `--keyboard`. It checks the closed-page and invalid argument paths,
-trusted key order, Unicode, cancellation, focus changes and a
-synchronous script edit. Manganese's private build uses this same
+trusted key order, Unicode, cancellation, empty replacement at a
+caret and over a selection, focus changes and a synchronous script
+edit. Manganese's private build uses this same
 protocol revision. It also checks a released Space scroll on the
 browser side. The adapter requires the donor's abort-on-panic profile.
 The host cannot resume an interrupted event dispatch. It treats
