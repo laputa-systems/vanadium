@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -53,16 +54,33 @@ pub fn read(path: &Path) -> Result<String, String> {
 }
 
 pub fn write(path: &Path, text: &str) -> Result<(), String> {
-    let describe = |error| format!("{}: {error}", path.display());
+    let partial = stage(path, text)?;
+    std::fs::rename(&partial, path).map_err(|error| {
+        let _ = std::fs::remove_file(&partial);
+        format!("{}: {error}", path.display())
+    })
+}
+
+pub(crate) fn stage(path: &Path, text: &str) -> Result<PathBuf, String> {
+    let describe = |error: std::io::Error| format!("{}: {error}", path.display());
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(describe)?;
     }
-    let partial = path.with_extension(format!("partial-{}", std::process::id()));
-    let written = std::fs::write(&partial, text).and_then(|()| std::fs::rename(&partial, path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&partial);
+    let mut slot = 0u64;
+    loop {
+        let partial = path.with_extension(format!("partial-{}-{slot}", std::process::id()));
+        match std::fs::File::create_new(&partial) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(text.as_bytes()) {
+                    let _ = std::fs::remove_file(&partial);
+                    return Err(describe(error));
+                }
+                return Ok(partial);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => slot += 1,
+            Err(error) => return Err(describe(error)),
+        }
     }
-    written.map_err(describe)
 }
 
 /// Every file below `root/inside`, as sorted paths relative to `root`.
@@ -134,7 +152,18 @@ pub fn verify_sources(layout: &Layout) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::covers;
+    use super::{covers, stage, write};
+
+    #[test]
+    fn readers_and_publishers_keep_private_files_even_with_the_same_pid() {
+        let path = std::env::temp_dir().join(format!("climb-stage-{}", crate::runner::nonce()));
+        let pending = stage(&path, "reader").unwrap();
+        write(&path, "publisher").unwrap();
+        assert_eq!(std::fs::read_to_string(&pending).unwrap(), "reader");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "publisher");
+        std::fs::remove_file(pending).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn a_selector_covers_whole_path_components_only() {

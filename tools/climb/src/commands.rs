@@ -8,7 +8,7 @@ use crate::ledger::{Ledger, State};
 use crate::lint;
 use crate::runner::{Harness, Outcome, Runner};
 use crate::score::Score;
-use crate::suite::{CaseId, Mode, Suite, Test};
+use crate::suite::{self, Batch, CaseId, Mode, Suite, Test};
 use crate::units::{Tier, Unit, Units};
 use crate::web::{self, Area, Selection};
 
@@ -43,7 +43,7 @@ impl Project {
     }
 
     fn cases<'a>(&'a self, tests: impl IntoIterator<Item = &'a Test>) -> Vec<(&'a Test, Mode)> {
-        tests.into_iter().flat_map(|test| test.modes.iter().map(move |mode| (test, *mode))).collect()
+        tests.into_iter().flat_map(Test::cases).collect()
     }
 
     /// Cases of a unit that must pass now: not yet passing and not waiting for another unit.
@@ -188,24 +188,36 @@ pub fn mjsunit(selectors: &[String], options: &Options) -> Done {
     verify_sources(&layout)?;
     let root = layout.source("v8");
     let batch = crate::mjsunit::select(&root, selectors)?;
-    println!("mjsunit: {} scripts ready, {} files deferred", batch.tests.len(), batch.deferred.len());
+    let runner = script_runner(&layout, options, Harness::Mjsunit(root));
+    grade_scripts("mjsunit", batch, &runner, options.failures)
+}
+
+pub fn intl(selectors: &[String], options: &Options) -> Done {
+    let layout = Layout::discover()?;
+    verify_sources(&layout)?;
+    let batch = suite::intl(&layout, selectors)?;
+    let runner = script_runner(&layout, options, Harness::Test262(layout.source("test262")));
+    grade_scripts("intl", batch, &runner, options.failures)
+}
+
+fn grade_scripts<R: std::fmt::Display + Ord>(name: &str, batch: Batch<R>, runner: &Runner, failures: usize) -> Done {
+    println!("{name}: {} scripts ready, {} files deferred", batch.tests.len(), batch.deferred.len());
     let mut counts = BTreeMap::new();
     for (_, reason) in &batch.deferred {
-        *counts.entry(*reason).or_insert(0) += 1;
+        *counts.entry(reason).or_insert(0) += 1;
     }
     for (reason, n) in counts {
         println!("deferred {reason}: {n}");
     }
-    for (path, reason) in batch.deferred.iter().take(options.failures) {
+    for (path, reason) in batch.deferred.iter().take(failures) {
         println!("{path}: deferred: {reason}");
     }
     if batch.tests.is_empty() {
-        return Err("no runnable mjsunit script selected".into());
+        return Err(format!("no runnable {name} script selected"));
     }
-    let runner = script_runner(&layout, options, Harness::Mjsunit(root));
-    let cases: Vec<_> = batch.tests.iter().map(|test| (test, Mode::Sloppy)).collect();
+    let cases: Vec<_> = batch.tests.iter().flat_map(Test::cases).collect();
     let results = runner.run(&cases)?;
-    print_results(&results, options.failures);
+    print_results(&results, failures);
     Ok(batch.deferred.is_empty() && results.iter().all(|(_, outcome)| outcome == &Outcome::Pass))
 }
 

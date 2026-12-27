@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::path::Path;
 
 use crate::layout::{self, Layout, covers, git, read, rows};
 use crate::status_file::{self, Expectation};
@@ -75,6 +76,10 @@ pub struct Test {
 }
 
 impl Test {
+    pub fn cases(&self) -> impl Iterator<Item = (&Self, Mode)> {
+        self.modes.iter().map(move |mode| (self, *mode))
+    }
+
     /// The path below the `test` directory of the test262 checkout.
     pub fn file(&self) -> &str {
         self.path.strip_prefix(TEST262).unwrap_or(&self.path)
@@ -131,6 +136,75 @@ impl Reason {
     }
 }
 
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[derive(Debug)]
+pub struct Batch<R> {
+    pub tests: Vec<Test>,
+    pub deferred: Vec<(String, R)>,
+}
+
+pub fn selected_paths(
+    name: &str, paths: impl Iterator<Item = String>, selectors: &[String],
+) -> Result<Vec<String>, String> {
+    let mut matched = vec![false; selectors.len()];
+    let mut selected = Vec::new();
+    for path in paths {
+        if shell_interrupt::interrupted() {
+            return Err(format!("interrupted during {name} inventory"));
+        }
+        let mut keep = selectors.is_empty();
+        for (selector, seen) in selectors.iter().zip(&mut matched) {
+            if covers(selector, &path) {
+                *seen = true;
+                keep = true;
+            }
+        }
+        if keep { selected.push(path); }
+    }
+    if let Some(index) = matched.iter().position(|seen| !seen) {
+        return Err(format!("no {name} file matches {}", selectors[index]));
+    }
+    Ok(selected)
+}
+
+fn test_paths(root: &Path, directory: &str) -> Result<Vec<String>, String> {
+    let mut paths = layout::files(root, directory)?;
+    paths.retain(|path| path.ends_with(".js") && !path.contains("_FIXTURE"));
+    Ok(paths)
+}
+
+pub fn intl(layout: &Layout, selectors: &[String]) -> Result<Batch<Reason>, String> {
+    let root = layout.source("test262").join("test");
+    let mut rules = Rules::load(layout)?;
+    let paths = test_paths(&root, "intl402")?;
+    let summary = Suite::load(layout)?.summary;
+    let expected = format!("excluded {}\t{}", Reason::IntlLater, paths.len());
+    if !summary.lines().any(|line| line == expected) {
+        return Err("the Intl file count differs from the recorded exclusion".into());
+    }
+    let index = rules.paths.iter().position(|(path, reason)| path == "test262/intl402" && *reason == Reason::IntlLater)
+        .ok_or("missing test262/intl402 exclusion")?;
+    rules.paths.remove(index);
+    let paths = paths.into_iter().map(|path| format!("{TEST262}{path}"));
+    let mut batch = Batch { tests: Vec::new(), deferred: Vec::new() };
+    for path in selected_paths("intl", paths, selectors)? {
+        if shell_interrupt::interrupted() {
+            return Err("interrupted while reading Intl tests".into());
+        }
+        let (test, _, exclusion) = rules.classify(&root, &path)?;
+        match exclusion {
+            Some(reason) => batch.deferred.push((test.path, reason)),
+            None => batch.tests.push(test),
+        }
+    }
+    Ok(batch)
+}
+
 pub struct Suite {
     pub tests: Vec<Test>,
     pub summary: String,
@@ -173,8 +247,7 @@ impl Suite {
 
     pub fn build(layout: &Layout) -> Result<Self, String> {
         let root = layout.source("test262").join("test");
-        let mut paths = layout::files(&root, "")?;
-        paths.retain(|path| path.ends_with(".js") && !path.contains("_FIXTURE"));
+        let paths = test_paths(&root, "")?;
         let rules = Rules::load(layout)?;
         let mut tests = Vec::new();
         let mut excluded: BTreeMap<Reason, usize> = BTreeMap::new();
@@ -182,11 +255,9 @@ impl Suite {
         let mut unused: BTreeSet<usize> = (0..rules.status.len()).collect();
         for path in paths {
             unused.retain(|index| !rules.status[*index].names(path.trim_end_matches(".js")));
-            let bytes = std::fs::read(root.join(&path)).map_err(|error| format!("{path}: {error}"))?;
-            let source = String::from_utf8_lossy(&bytes);
-            let (test, features) = parse_test(&format!("{TEST262}{path}"), &source).map_err(|error| format!("{path}: {error}"))?;
+            let (test, features, exclusion) = rules.classify(&root, &format!("{TEST262}{path}"))?;
             idle.retain(|key| !covers(key, &test.path) && !features.iter().any(|feature| feature == key));
-            match rules.reason(&test, &features, &source) {
+            match exclusion {
                 Some(reason) => *excluded.entry(reason).or_default() += 1,
                 None => tests.push(test),
             }
@@ -209,7 +280,7 @@ impl Suite {
     }
 
     pub fn cases(&self) -> impl Iterator<Item = (&Test, Mode)> {
-        self.tests.iter().flat_map(|test| test.modes.iter().map(move |mode| (test, *mode)))
+        self.tests.iter().flat_map(Test::cases)
     }
 
     pub fn ids(&self) -> BTreeSet<CaseId> {
@@ -237,6 +308,15 @@ impl Rules {
         })
     }
 
+    fn classify(&self, root: &Path, path: &str) -> Result<(Test, Vec<String>, Option<Reason>), String> {
+        let file = path.strip_prefix(TEST262).ok_or("expected a test262 path")?;
+        let bytes = std::fs::read(root.join(file)).map_err(|error| format!("{file}: {error}"))?;
+        let source = String::from_utf8_lossy(&bytes);
+        let (test, features) = parse_test(path, &source).map_err(|error| format!("{file}: {error}"))?;
+        let reason = self.reason(&test, &features, &source);
+        Ok((test, features, reason))
+    }
+
     fn reason(&self, test: &Test, features: &[String], source: &str) -> Option<Reason> {
         let by_path = self.paths.iter().find(|(selector, _)| covers(selector, &test.path));
         let by_feature = self.features.iter().find(|(feature, _)| features.contains(feature));
@@ -257,10 +337,9 @@ impl Rules {
 }
 
 pub(crate) fn hash_text(layout: &Layout, text: &str) -> Result<String, String> {
-    let path = layout.scratch().join(format!("hash-{}-{:?}", std::process::id(), std::thread::current().id()));
-    let argument = path.to_str().ok_or("scratch path is not UTF-8")?;
-    layout::write(&path, text)?;
-    let digest = git(&layout.root, &["hash-object", "--no-filters", argument]);
+    let path = layout::stage(&layout.scratch().join("hash"), text)?;
+    let digest = path.to_str().ok_or_else(|| "scratch path is not UTF-8".to_owned())
+        .and_then(|argument| git(&layout.root, &["hash-object", "--no-filters", argument]));
     std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     digest
 }

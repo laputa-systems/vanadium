@@ -32,6 +32,12 @@ const SCRIPTS: &[ScriptCommand] = &[
         execute: commands::run,
     },
     ScriptCommand {
+        name: "intl", parameter: "PATH",
+        summary: "grade the deferred test262 Intl files separately from the language score",
+        example: "test262/intl402/NumberFormat",
+        execute: commands::intl,
+    },
+    ScriptCommand {
         name: "mjsunit", parameter: "PATH",
         summary: "grade synchronous V8 scripts and report deferred files",
         example: "mjsunit/es6/array-concat-arity.js",

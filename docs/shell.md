@@ -74,7 +74,7 @@ usual end marker, deadline and output limits apply. A shell that
 fails either control earns no passes. The helper and its numeric
 fuzzing variant do not count as tests.
 
-For `climb run` and `climb mjsunit`, Ctrl-C or SIGTERM stops new cases,
+For `climb run`, `climb mjsunit` and `climb intl`, Ctrl-C or SIGTERM stops new cases,
 kills and reaps the active shells and removes their scratch directories.
 A second signal forces exit. The first signal is raised again after
 cleanup, so Ctrl-C gives status 130. In an unfiltered `climb run`
@@ -115,3 +115,24 @@ failure. There is no general d8 emulator. Two global patterns in
 variants. The ordinary x64 run ignores those blocks and holds the
 remaining named patterns for review. No deferred file is an exclusion
 from the product scope.
+
+## Internationalization
+
+Use the [same environment and command](#v8-scripts) with `intl`
+in place of `mjsunit`. With no selector it accounts for the whole
+`intl402` directory of the pinned test262 checkout. Add
+`test262/intl402/NumberFormat` for a single family.
+
+The grader checks the file count against the language suite's
+`intl-later` total. It lifts that one directory rule for this run,
+then classifies each script with the remaining rules, including the
+pinned V8 expectations. Runnable scripts use the usual test262
+helpers, modes and outcome checks. The report counts deferred files
+separately from executed cases. Any deferred file or unsuccessful
+case makes the command fail. Neither this report nor a browser
+comparison of locale data changes the language suite or its ledger.
+
+Several graders can share a checkout across PID namespaces. Each
+reader reserves a private file for Git to hash. Writers reserve
+separate files and publish cache entries by renaming them after a
+complete write.
