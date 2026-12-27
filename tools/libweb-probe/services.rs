@@ -39,13 +39,14 @@ pub(crate) mod host {
     }
 
     /// # Safety
-    /// Install a non-null callback once on the initial thread. The callback remains
-    /// callable until process exit.
+    /// On the initial thread supply either a null pointer or a callback
+    /// that stays callable until process exit.
     /// It can call the text sink at most once synchronously, with valid, borrowed UTF-16 units.
     /// The callback cannot reenter the VM or keep borrowed data.
     // SAFETY: The experimental binding is the sole provider of this symbol.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn lb_install_services(send: Send) -> bool {
+    unsafe extern "C" fn lb_install_services(send: Option<Send>) -> bool {
+        let Some(send) = send else { return false };
         if CLIENT.get().is_some() {
             return false;
         }
@@ -59,6 +60,12 @@ pub(crate) mod host {
 
     pub(crate) fn local(kind: StorageType) -> Option<Client> {
         CLIENT.get().filter(|_| kind == StorageType::Local)
+    }
+
+    pub(crate) fn for_wrapper(wrapper: libjs_rust::api::Gc<libjs_rust::api::Object>) -> Option<Client> {
+        let client = CLIENT.get()?;
+        let storage = crate::bindings::interface::implementation_if_wrapper::<super::Storage>(wrapper)?;
+        (storage.storage_type == StorageType::Local).then_some(client)
     }
 
     unsafe extern "C" fn receive(context: *mut c_void, text: *const u16, len: usize) -> bool {
@@ -120,7 +127,7 @@ pub(crate) mod host {
             Ok(self.send(Operation::Key, index, None, None)?.1)
         }
 
-        pub(super) fn get(self, name: &Utf16String) -> WebIdlResult<Option<Utf16String>> {
+        pub(crate) fn get(self, name: &Utf16String) -> WebIdlResult<Option<Utf16String>> {
             Ok(self.send(Operation::Get, 0, Some(name), None)?.1)
         }
 
@@ -136,7 +143,7 @@ pub(crate) mod host {
             self.send(Operation::Clear, 0, None, None).map(|_| ())
         }
 
-        pub(super) fn keys(self) -> WebIdlResult<Vec<Utf16String>> {
+        pub(crate) fn keys(self) -> WebIdlResult<Vec<Utf16String>> {
             let mut keys = Vec::new();
             for index in 0..self.length()? {
                 if let Some(key) = self.key(index)? {

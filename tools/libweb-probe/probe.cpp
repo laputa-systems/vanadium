@@ -61,7 +61,8 @@ static bool opened;
 
 int lb_initialize()
 {
-    if (initialized || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1))
+    if (initialized || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1)
+        || setenv("LIBGC_MARKER_THREADS", "1", 1))
         return 1;
     initialized = true;
     static Core::EventLoop loop;

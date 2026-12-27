@@ -72,6 +72,7 @@ static bool fetch(uint32_t kind, const uint8_t* path, size_t size, void* context
 int main(void)
 {
     CHECK(lb_initialize() == 0);
+    CHECK(!lb_install_services(NULL));
     CHECK(lb_install_services(service));
     CHECK(!lb_install_services(service));
     CHECK(!lb_install_resources(NULL));
@@ -124,8 +125,14 @@ int main(void)
     CHECK(size == strlen("QuotaExceededError") && !memcmp(result, "QuotaExceededError", size));
     CHECK(lb_eval(page, INPUT("try{document.cookie='x=1'}catch(e){e.name}"), result, sizeof(result), &size) == 0);
     CHECK(size == strlen("RangeError") && !memcmp(result, "RangeError", size));
+    CHECK(lb_eval(page, INPUT("String(s.missing === undefined && Object.keys(s)[0] === '\\ud800')"), result, sizeof(result), &size) == 0);
+    CHECK(size == 4 && !memcmp(result, "true", size));
     deny = true;
     CHECK(lb_eval(page, INPUT("try{s.length}catch(e){e.name}"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("SecurityError") && !memcmp(result, "SecurityError", size));
+    CHECK(lb_eval(page, INPUT("try{s.missing}catch(e){e.name}"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("SecurityError") && !memcmp(result, "SecurityError", size));
+    CHECK(lb_eval(page, INPUT("try{Object.keys(s)}catch(e){e.name}"), result, sizeof(result), &size) == 0);
     CHECK(size == strlen("SecurityError") && !memcmp(result, "SecurityError", size));
     struct lb_metrics metrics;
     CHECK(lb_viewport(page, 0, 1, &metrics) == 1 && lb_viewport(page, 2048, 2048, &metrics) == 1);
