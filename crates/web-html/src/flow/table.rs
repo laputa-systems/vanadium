@@ -2,10 +2,10 @@
 //! open ancestors as the insertion modes. Each table hides the surrounding
 //! flow scopes until its own end tag, including tables inside cells.
 
-use super::{ButtonScope, Flow, Start, implied};
+use super::{ButtonScope, Flow, Start, implied, open_tag};
 use crate::token::Token;
 use web_dom::Error::{Limit, Unsupported};
-use web_dom::{Buf, Data, Result, Tree};
+use web_dom::{Buf, Result, Tree};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Part { Table, Caption, Columns, Column, Section, Row, Cell }
@@ -25,10 +25,7 @@ pub(super) fn part(tag: &str) -> Option<Part> {
 
 fn at(tree: &Tree<'_>, index: usize) -> Result<Option<Part>> {
     let data = tree.node(index)?.data();
-    let Data::Element(element) = &*data else {
-        unreachable!("an open table has only element descendants on the parser stack")
-    };
-    Ok(part(&element.tag))
+    Ok(part(open_tag(&data)?))
 }
 
 struct Scope {
@@ -48,12 +45,12 @@ pub(super) struct Tables {
 impl Tables {
     pub(super) fn new() -> Self { Self { scopes: Buf::new(), current: None } }
 
-    fn active(&self) -> Option<&Scope> {
-        self.current.map(|index| &self.scopes.as_slice()[index])
+    fn active(&self) -> Result<Option<&Scope>> {
+        self.current.map(|index| self.scopes.as_slice().get(index).ok_or(Limit)).transpose()
     }
 
-    pub(super) fn contains_above(&self, number: usize) -> bool {
-        self.active().is_some_and(|scope| scope.number > number)
+    pub(super) fn contains_above(&self, number: usize) -> Result<bool> {
+        Ok(self.active()?.is_some_and(|scope| scope.number > number))
     }
 }
 
@@ -93,7 +90,7 @@ impl Flow {
         // ordinary flow, no formatting needs reconstruction across this end.
         self.close(tree, target)?;
         self.anchor = false;
-        if let Some(scope) = self.tables.active() && scope.number == target {
+        if let Some(scope) = self.tables.active()? && scope.number == target {
             self.paragraph = scope.paragraph;
             self.button = scope.button;
             self.anchor = scope.anchor;
@@ -139,13 +136,13 @@ impl Flow {
     }
 
     pub(super) fn table_end(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<()> {
-        let Some(scope) = self.tables.active() else { return Err(Unsupported("misplaced table end tag")); };
+        let Some(scope) = self.tables.active()? else { return Err(Unsupported("misplaced table end tag")); };
         if self.in_select() { return Err(Unsupported("table end inside select")); }
         let mut index = tree.current();
         loop {
             self.work = self.work.checked_sub(1).ok_or(Limit)?;
             let node = tree.node(index)?;
-            if matches!(&*node.data(), Data::Element(element) if element.tag == tag) {
+            if open_tag(&node.data())? == tag {
                 return self.close_part(tree, index);
             }
             // Ignore unmatched ends within this table without splitting text.
@@ -160,7 +157,32 @@ mod tests {
     use crate::{current_is, parse, parse_with_scripts, serialize};
     use js_engine::Context;
     use web_dom::Error::{Limit, Unsupported};
-    use web_dom::{Data, MAX_NODES, Result};
+    use web_dom::{Data, MAX_NODES, Result, Tree};
+
+    #[test]
+    fn missing_table_scope_is_distinct_from_an_invalid_scope_index() {
+        let mut tables = super::Tables::new();
+        assert_eq!(tables.contains_above(0), Ok(false));
+        tables.current = Some(0);
+        assert_eq!(tables.contains_above(0), Err(Limit));
+    }
+
+    #[test]
+    fn table_scope_distinguishes_non_elements_from_ordinary_elements() -> Result<()> {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let mut tree = Tree::new(&cx)?;
+        crate::implied(&mut tree, "body")?;
+        crate::implied(&mut tree, "table")?;
+        tree.append(Data::Comment("not open".into()))?;
+        tree.append(Data::Text(" ".into()))?;
+        cx.heap().collect();
+        for index in [0, 3, 4, tree.count(), usize::MAX] {
+            assert!(matches!(super::at(&tree, index), Err(Limit)), "node {index}");
+        }
+        assert!(super::at(&tree, 1)?.is_none());
+        assert!(matches!(super::at(&tree, tree.current())?, Some(super::Part::Table)));
+        Ok(())
+    }
 
     fn check(cx: &Context, source: &str, body: &str) {
         let html = format!("<!doctype html>{source}");

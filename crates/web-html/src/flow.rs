@@ -7,6 +7,11 @@ use super::implied;
 use web_dom::{Data, Result, Tree};
 use web_dom::Error::{Limit, Unsupported};
 
+fn open_tag(data: &Data) -> Result<&str> {
+    let Data::Element(element) = data else { return Err(Limit) };
+    Ok(&element.tag)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Block, Heading, Paragraph, Item, Description, Pre, Rule, Leaf, Formatting, Inline, Form, Button,
@@ -135,8 +140,7 @@ impl Flow {
             self.work = self.work.checked_sub(1).ok_or(Limit)?;
             let node = tree.node(i)?;
             let data = node.data();
-            let Data::Element(element) = &*data else { return Err(Limit) };
-            let name = element.tag.as_str();
+            let name = open_tag(&data)?;
             if name == "body" { break; }
             let current = kind(name)?;
             if current == TablePart { break; }
@@ -168,8 +172,7 @@ impl Flow {
         while tree.current() > target {
             let node = tree.node(tree.current())?;
             let data = node.data();
-            let Data::Element(element) = &*data else { return Err(Limit) };
-            if kind(&element.tag)? == Kind::Formatting && !self.closing_table_part(tree, target)? {
+            if kind(open_tag(&data)?)? == Kind::Formatting && !self.closing_table_part(tree, target)? {
                 return Err(Unsupported("active formatting reconstruction"));
             }
             tree.close()?;
@@ -194,10 +197,7 @@ impl Flow {
         }
         loop {
             let data = tree.node(tree.current())?.data();
-            let Data::Element(element) = &*data else {
-                unreachable!("select scope requires a current open element")
-            };
-            let current = kind(&element.tag)?;
+            let current = kind(open_tag(&data)?)?;
             if !current.implied_end() || (current == Kind::OptGroup && incoming == Kind::OptionElement) {
                 return Ok(());
             }
@@ -244,8 +244,8 @@ impl Flow {
             if incoming == Rule && self.in_select() { self.implied_options(tree, incoming)?; }
             if incoming == Heading {
                 let data = tree.node(tree.current())?.data();
-                if let Data::Element(element) = &*data
-                    && element.tag != "body" && kind(&element.tag)? == Heading {
+                let name = open_tag(&data)?;
+                if name != "body" && kind(name)? == Heading {
                     tree.close()?;
                 }
             }
@@ -264,11 +264,10 @@ impl Flow {
         if tag == "form" {
             let FormPointer::Open(form) = std::mem::take(&mut self.form) else { return Ok(()) };
             if self.select.as_ref().is_some_and(|select| form < select.number) { return Ok(()); }
-            if self.tables.contains_above(form) { return Ok(()); }
+            if self.tables.contains_above(form)? { return Ok(()); }
             while tree.current() != form {
                 let data = tree.node(tree.current())?.data();
-                let Data::Element(element) = &*data else { return Err(Limit) };
-                if !kind(&element.tag)?.implied_end() {
+                if !kind(open_tag(&data)?)?.implied_end() {
                     return Err(Unsupported("form removal below open descendants"));
                 }
                 self.close(tree, tree.current())?;
@@ -410,13 +409,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "select scope requires a current open element")]
-    fn select_scope_cannot_point_at_the_document() {
+    fn select_scope_rejects_the_document_without_closing_nodes() {
         let cx = Context::new(8 << 20, false).unwrap();
         let mut tree = Tree::new(&cx).unwrap();
         let mut flow = Flow::new();
         flow.select = Some(SelectScope { number: 0, outer_paragraph: None, outer_button: None });
-        let _ = flow.implied_options(&mut tree, Kind::OptionElement);
+        for incoming in [Kind::OptionElement, Kind::OptGroup, Kind::Rule] {
+            assert_eq!(flow.implied_options(&mut tree, incoming), Err(Limit));
+            assert_eq!(tree.current(), 0);
+            assert_eq!(tree.count(), 1);
+        }
     }
 
     #[test]

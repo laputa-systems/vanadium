@@ -71,6 +71,7 @@ web-node-identity
 web-node-lists
 web-node-messages
 web-page-scroll
+web-parser-scopes
 web-pointer-messages
 web-preload
 web-preload-messages
