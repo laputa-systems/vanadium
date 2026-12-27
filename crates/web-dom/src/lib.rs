@@ -14,8 +14,11 @@
 //! # Ok::<(), web_dom::Error>(())
 //! ```
 
+mod insertion;
 mod order;
 
+#[doc(inline)]
+pub use insertion::InsertionPoint;
 #[doc(inline)]
 pub use order::MoveError;
 #[doc(inline)]
@@ -232,7 +235,7 @@ impl Node {
         }
     }
 
-    /// First node beyond the subtree, after parsing finishes.
+    /// First node beyond the subtree at the last checkpoint or close.
     pub fn end(&self) -> usize { self.end.get() }
 
     /// The default world's script object, or undefined until first requested.
@@ -301,11 +304,12 @@ impl Index {
     /// Iterate over direct children present at the time of the call, in tree order.
     /// The index traces the list even while the parser has the parent open.
     /// The iterator retains its original length. Obtain a new iterator to
-    /// include children inserted since the call. Moving a subtree invalidates
-    /// existing iterators.
+    /// include children appended since the call. Reordering or inserting
+    /// before a sibling invalidates existing iterators.
     ///
     /// # Errors
     /// Missing nodes and inconsistent child links return [`Error::Limit`].
+    /// A stale iterator returns [`Error::Limit`] for every remaining item.
     pub fn children(&self, parent: usize)
         -> Result<impl DoubleEndedIterator<Item = Result<(usize, Lease<Node>)>> + ExactSizeIterator + '_> {
         let owner = self.node(parent)?;
@@ -357,6 +361,10 @@ pub struct Tree<'a> {
     handle: Gc<Index>,
     index: Lease<Index>,
     current: usize,
+    // Creation ordinal to preorder at the last insertion. Appends since
+    // then have matching ordinals and positions. No managed handles here.
+    positions: Buf<usize>,
+    insertion_work: usize,
 }
 
 impl<'a> Tree<'a> {
@@ -372,7 +380,7 @@ impl<'a> Tree<'a> {
             index.allocate_ordinal()?, 0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined(),
         );
         index.nodes.get().push(heap, heap.try_alloc(root)?)?;
-        Ok(Self { cx, handle, index, current: 0 })
+        Ok(Self { cx, handle, index, current: 0, positions: Buf::new(), insertion_work: 1 << 20 })
     }
 
     /// Share the live node index with script bindings.
@@ -401,6 +409,29 @@ impl<'a> Tree<'a> {
 
     /// Parent of the next insertion.
     pub fn current(&self) -> usize { self.current }
+
+    /// Document-local key of the next node the parser will create.
+    ///
+    /// # Errors
+    /// Returns a limit if the lifetime node budget is exhausted.
+    pub fn next_key(&self) -> Result<NonZeroU32> {
+        let ordinal = self.index.created.get();
+        if usize::from(ordinal) >= MAX_NODES { return Err(Error::Limit); }
+        Ok(NonZeroU32::new(u32::from(ordinal) + 1).expect("one plus a u16 is nonzero"))
+    }
+
+    /// Resolve a key saved by this parser in this document. Keys alone do
+    /// not establish membership. Use [`Index::position`] for retained nodes.
+    ///
+    /// # Errors
+    /// Returns a limit if parsing has finished or the slot is invalid.
+    pub fn parser_position(&self, key: NonZeroU32) -> Result<usize> {
+        if self.index.complete.get() { return Err(Error::Limit); }
+        let ordinal = (key.get() - 1) as usize;
+        let number = self.positions.as_slice().get(ordinal).copied().unwrap_or(ordinal);
+        if self.node(number)?.key() != key { return Err(Error::Limit); }
+        Ok(number)
+    }
 
     /// Append a child, entering it if it is an element.
     ///

@@ -4,6 +4,7 @@
 
 use super::{ButtonScope, Flow, Start, implied, open_tag};
 use crate::token::Token;
+use std::num::NonZeroU32;
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Result, Tree};
 
@@ -29,9 +30,9 @@ fn at(tree: &Tree<'_>, index: usize) -> Result<Option<Part>> {
 }
 
 struct Scope {
-    number: usize,
+    key: NonZeroU32,
     outer: Option<usize>,
-    paragraph: Option<usize>,
+    paragraph: Option<NonZeroU32>,
     button: Option<ButtonScope>,
     anchor: bool,
 }
@@ -49,8 +50,8 @@ impl Tables {
         self.current.map(|index| self.scopes.as_slice().get(index).ok_or(Limit)).transpose()
     }
 
-    pub(super) fn contains_above(&self, number: usize) -> Result<bool> {
-        Ok(self.active()?.is_some_and(|scope| scope.number > number))
+    pub(super) fn contains_above(&self, key: NonZeroU32) -> Result<bool> {
+        Ok(self.active()?.is_some_and(|scope| scope.key > key))
     }
 }
 
@@ -90,7 +91,7 @@ impl Flow {
         // ordinary flow, no formatting needs reconstruction across this end.
         self.close(tree, target)?;
         self.anchor = false;
-        if let Some(scope) = self.tables.active()? && scope.number == target {
+        if let Some(scope) = self.tables.active()? && scope.key == tree.node(target)?.key() {
             self.paragraph = scope.paragraph;
             self.button = scope.button;
             self.anchor = scope.anchor;
@@ -104,10 +105,10 @@ impl Flow {
         if self.in_select() { return Err(Unsupported("table inside select")); }
         if incoming == Table {
             if self.restricted_table_parent(tree)? { return Err(Unsupported("misplaced nested table")); }
-            if standards && let Some(p) = self.paragraph { self.close(tree, p)?; }
+            if standards && let Some(p) = self.paragraph { self.close(tree, tree.parser_position(p)?)?; }
             let outer = self.tables.current.replace(self.tables.scopes.as_slice().len());
             self.tables.scopes.push(Scope {
-                number: tree.count(), outer, paragraph: self.paragraph.take(),
+                key: tree.next_key()?, outer, paragraph: self.paragraph.take(),
                 button: self.button.take(), anchor: std::mem::take(&mut self.anchor),
             });
             return Ok(Start::Insert);
@@ -146,7 +147,7 @@ impl Flow {
                 return self.close_part(tree, index);
             }
             // Ignore unmatched ends within this table without splitting text.
-            if index == scope.number { return Ok(()); }
+            if node.key() == scope.key { return Ok(()); }
             index = node.parent().filter(|&p| p < index).ok_or(Limit)?;
         }
     }
@@ -162,9 +163,9 @@ mod tests {
     #[test]
     fn missing_table_scope_is_distinct_from_an_invalid_scope_index() {
         let mut tables = super::Tables::new();
-        assert_eq!(tables.contains_above(0), Ok(false));
+        assert_eq!(tables.contains_above(super::NonZeroU32::MIN), Ok(false));
         tables.current = Some(0);
-        assert_eq!(tables.contains_above(0), Err(Limit));
+        assert_eq!(tables.contains_above(super::NonZeroU32::MIN), Err(Limit));
     }
 
     #[test]
@@ -209,6 +210,60 @@ mod tests {
                 "<tr><th>C</th><td colspan=\"2\">D</td></tr></tbody></table>"));
         check(&cx, "<table> \n <tr><!--a-->  <td>A<!--b--></td> <td>B </tr>\n</table>",
             "<table> \n <tbody><tr><!--a-->  <td>A<!--b--></td> <td>B </td></tr>\n</tbody></table>");
+    }
+
+    #[test]
+    fn open_scopes_survive_insertions_between_checkpoints() {
+        use super::{Flow, Start};
+        use web_dom::InsertionPoint::{AppendTo, BeforeTable};
+        use web_dom::{Buf, Element};
+
+        fn start(flow: &mut Flow, tree: &mut Tree<'_>, tag: &str) {
+            assert!(matches!(flow.start(tree, tag, true).unwrap(), Start::Insert));
+            crate::implied(tree, tag).unwrap();
+        }
+
+        let cx = Context::new(8 << 20, true).unwrap();
+        let mut tree = Tree::new(&cx).unwrap();
+        let mut flow = Flow::new();
+        crate::implied(&mut tree, "body").unwrap();
+        start(&mut flow, &mut tree, "table");
+        crate::implied(&mut tree, "script").unwrap();
+        tree.append(Data::Text("first".into())).unwrap();
+        tree.close().unwrap();
+        tree.checkpoint().unwrap();
+        let table = tree.node(tree.current()).unwrap();
+        let key = table.key();
+        let wrapper = cx.object().unwrap();
+        table.set_wrapper(wrapper);
+        let div = Data::Element(Element { tag: "div".into(), attributes: Buf::new() });
+        let parent = tree.insert_before_table(&table, BeforeTable, div).unwrap();
+        let text = tree.insert_before_table(&table, AppendTo(&parent), Data::Text("outside".into())).unwrap();
+        cx.heap().collect();
+        tree.checkpoint().unwrap();
+        assert!(current_is(&tree, "table").unwrap());
+        assert_eq!(parent.parent(), Some(1));
+        assert_eq!(text.parent(), Some(2));
+        assert_eq!(tree.parser_position(parent.key()).unwrap(), 2);
+        assert_eq!(tree.parser_position(text.key()).unwrap(), 3);
+        assert_eq!(tree.parser_position(key).unwrap(), 4);
+        assert!(tree.node(4).unwrap().wrapper().same_bits(wrapper));
+        for tag in ["td", "form", "button", "p", "select", "option"] {
+            start(&mut flow, &mut tree, tag);
+        }
+        tree.append(Data::Text("X".into())).unwrap();
+        tree.insert_before_table(&table, BeforeTable, Data::Text("again".into())).unwrap();
+        for tag in ["select", "p", "button", "form"] {
+            flow.end(&mut tree, tag).unwrap();
+        }
+        start(&mut flow, &mut tree, "td");
+        tree.append(Data::Text("after".into())).unwrap();
+        flow.end(&mut tree, "table").unwrap();
+        tree.close().unwrap();
+        tree.close().unwrap();
+        assert_eq!(serialize(&tree).unwrap(), concat!("<body><div>outside</div>again<table>",
+            "<script>first</script><tbody><tr><td><form><button><p><select><option>X</option>",
+            "</select></p></button></form></td><td>after</td></tr></tbody></table></body>"));
     }
 
     #[test]

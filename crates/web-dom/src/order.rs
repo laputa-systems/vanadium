@@ -1,24 +1,26 @@
-//! DOM pre-insertion for connected nodes within a completed document.
+//! Shared preorder publication and DOM pre-insertion for connected nodes.
 
 use super::{Buf, Data, Index, MAX_NODES, Node};
-use js_engine::{Context, Limit, Throw};
+use js_engine::{Context, Gc, Limit, List};
 use std::fmt;
 
-/// Why a connected subtree could not be moved.
+/// Why a move or parser insertion could not proceed.
 #[derive(Debug)]
 pub enum MoveError {
     /// This parent, child or ancestry would violate the document hierarchy.
     Hierarchy,
-    /// The reference is not a direct child of the destination.
+    /// The reference is not a child of the destination or the parser
+    /// insertion point does not belong to the open table.
     NotFound,
     /// The parent or child does not belong to this live index.
     Foreign,
     /// The document is still being parsed.
     Incomplete,
-    /// An index invariant or the allocation budget prevented the move.
+    /// A node is unavailable or a resource budget was exhausted.
     Limit,
-    /// Execution stopped before the new order was committed.
-    Stop(Throw),
+    /// Execution stopped before publication. Poll the same context again
+    /// to propagate its pending stop reason.
+    Stopped,
 }
 
 impl fmt::Display for MoveError {
@@ -29,29 +31,87 @@ impl fmt::Display for MoveError {
             Self::Foreign => f.write_str("node outside this document"),
             Self::Incomplete => f.write_str("document still being parsed"),
             Self::Limit => f.write_str("document move limit"),
-            Self::Stop(error) => error.fmt(f),
+            Self::Stopped => f.write_str("document edit interrupted"),
         }
     }
 }
 
-impl std::error::Error for MoveError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Stop(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+impl std::error::Error for MoveError {}
 
 impl From<Limit> for MoveError {
     fn from(_: Limit) -> Self { Self::Limit }
 }
 
-fn poll(cx: &Context) -> Result<(), MoveError> {
-    cx.poll().map_err(MoveError::Stop)
+pub(super) fn poll(cx: &Context) -> Result<(), MoveError> {
+    cx.poll().map_err(|_| MoveError::Stopped)
+}
+
+// Preorder and subtree sizes are validated before publishing any new links.
+pub(super) struct Order {
+    nodes: List<Gc<Node>>,
+    ends: Buf<usize>,
+    count: usize,
+    revision: u64,
+}
+
+impl Order {
+    pub(super) fn new(cx: &Context, index: &Index, count: usize) -> Result<Self, MoveError> {
+        if count > MAX_NODES { return Err(MoveError::Limit); }
+        let revision = index.revision.get().checked_add(1).ok_or(MoveError::Limit)?;
+        Ok(Self { nodes: cx.heap().list_of(), ends: Buf::new(), count, revision })
+    }
+
+    pub(super) fn push(&mut self, cx: &Context, handle: Gc<Node>, size: usize) -> Result<(), MoveError> {
+        let start = self.ends.as_slice().len();
+        assert!(size > 0 && start < self.count && size <= self.count - start,
+            "each staged subtree must fit within the planned preorder");
+        self.nodes.push(cx.heap(), handle)?;
+        self.ends.push(start + size);
+        Ok(())
+    }
+
+    pub(super) fn publish(self, cx: &Context, index: &Index) -> Result<(), MoveError> {
+        assert_eq!(self.ends.as_slice().len(), self.count, "staging must visit every planned node once");
+        poll(cx)?;
+        // No allocation, callback or fallible operation after this point.
+        for (number, &last) in self.ends.as_slice().iter().enumerate() {
+            let node = self.nodes.get(number).and_then(Gc::borrow)
+                .expect("the staged preorder traces every validated node");
+            node.number.set(number);
+            node.end.set(last);
+        }
+        index.nodes.set(self.nodes);
+        index.revision.set(self.revision);
+        Ok(())
+    }
+}
+
+struct Plan {
+    source: usize,
+    destination: usize,
+    start: usize,
+    end: usize,
+    at: usize,
 }
 
 impl Index {
+    // Only use for positions already checked against this same list. The
+    // handle occupies a traced slot, while borrowing it remains fallible.
+    pub(super) fn staged_handle(&self, number: usize) -> Gc<Node> {
+        self.handle(number).expect("a validated preorder slot remains present until publication")
+    }
+
+    /// Check DOM pre-insertion rules without moving nodes or invalidating iterators.
+    /// Hosts may check their own restrictions next. [`Index::move_before`]
+    /// always validates again against the then-current document.
+    ///
+    /// # Errors
+    /// Returns the same membership, document, hierarchy and stop errors as a move.
+    pub fn validate_move(&self, cx: &Context, parent: &Node, child: &Node, before: Option<&Node>)
+        -> Result<(), MoveError> {
+        self.plan(cx, parent, child, before).map(|_| ())
+    }
+
     /// Move a connected subtree before a child of the destination, or append it.
     ///
     /// Pass the owning context and retained nodes from this document. The
@@ -65,6 +125,12 @@ impl Index {
     /// tree is unchanged on every error.
     pub fn move_before(&self, cx: &Context, parent: &Node, child: &Node, before: Option<&Node>)
         -> Result<(), MoveError> {
+        let Some(plan) = self.plan(cx, parent, child, before)? else { return Ok(()) };
+        self.apply_move(cx, parent, child, plan)
+    }
+
+    fn plan(&self, cx: &Context, parent: &Node, child: &Node, before: Option<&Node>)
+        -> Result<Option<Plan>, MoveError> {
         poll(cx)?;
         if !self.complete.get() { return Err(MoveError::Incomplete); }
         let count = self.count();
@@ -86,11 +152,16 @@ impl Index {
         };
         self.check_hierarchy(cx, destination, child, at)?;
         let source = child.parent().ok_or(MoveError::Limit)?;
-        if source == destination && (at == start || at == end) { return Ok(()); }
+        if source == destination && (at == start || at == end) { return Ok(None); }
         if source >= start || at > count || (start < at && at < end) { return Err(MoveError::Limit); }
-        let old_parent = self.node(source).map_err(|_| MoveError::Limit)?;
-        let parent_handle = self.handle(destination).map_err(|_| MoveError::Limit)?;
-        let revision = self.revision.get().checked_add(1).ok_or(MoveError::Limit)?;
+        Ok(Some(Plan { source, destination, start, end, at }))
+    }
+
+    fn apply_move(&self, cx: &Context, parent: &Node, child: &Node, plan: Plan) -> Result<(), MoveError> {
+        let Plan { source, destination, start, end, at } = plan;
+        let count = self.count();
+        let old_parent = self.staged_handle(source).borrow().ok_or(MoveError::Limit)?;
+        let parent_handle = self.staged_handle(destination);
 
         // Removing a subtree leaves the other nodes in their original relative
         // order. Insert the interval at the corresponding gap in that sequence.
@@ -99,13 +170,12 @@ impl Index {
         let rest = (0..start).chain(end..count);
         let order = rest.clone().take(offset).chain(start..end).chain(rest.skip(offset));
         let heap = cx.heap();
-        let nodes = heap.list_of();
+        let mut staged = Order::new(cx, self, count)?;
         let outgoing = heap.list_of();
         let incoming = if source == destination { outgoing } else { heap.list_of() };
-        let mut ends = Buf::new();
-        for (number, old) in order.enumerate() {
+        for old in order {
             poll(cx)?;
-            let handle = self.handle(old).map_err(|_| MoveError::Limit)?;
+            let handle = self.staged_handle(old);
             let node = handle.borrow().ok_or(MoveError::Limit)?;
             let last = node.end();
             if node.number.get() != old || last <= old || last > count { return Err(MoveError::Limit); }
@@ -114,28 +184,16 @@ impl Index {
                 if owner == destination { incoming.push(heap, handle)?; }
                 else if owner == source { outgoing.push(heap, handle)?; }
             }
-            nodes.push(heap, handle)?;
             // Only ancestors of the old and new parent change subtree size.
             let mut size = last - old;
             if old < start && start < last { size = size.checked_sub(span).ok_or(MoveError::Limit)?; }
             if old <= destination && destination < last { size += span; }
-            if size == 0 || number + size > count { return Err(MoveError::Limit); }
-            ends.push(number + size);
+            staged.push(cx, handle, size)?;
         }
-        poll(cx)?;
-
-        // No allocation, callback or fallible operation after this point.
-        for (number, &last) in ends.as_slice().iter().enumerate() {
-            let node = nodes.get(number).and_then(js_engine::Gc::borrow)
-                .expect("the staged preorder traces every validated node");
-            node.number.set(number);
-            node.end.set(last);
-        }
+        staged.publish(cx, self)?;
         child.parent.set(Some(parent_handle));
         old_parent.children.set(outgoing);
         parent.children.set(incoming);
-        self.nodes.set(nodes);
-        self.revision.set(revision);
         Ok(())
     }
 
@@ -214,6 +272,35 @@ mod tests {
     }
 
     const ORIGINAL: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8];
+
+    #[test]
+    fn move_error_can_cross_a_host_thread_boundary() {
+        fn assert_error<T: std::error::Error + Send + Sync + 'static>() {}
+        assert_error::<MoveError>();
+    }
+
+    #[test]
+    fn validation_checks_hierarchy_and_reference_without_publishing_a_move() {
+        let cx = Context::new(8 << 20, true).unwrap();
+        let tree = fixture(&cx);
+        let index = tree.nodes();
+        let main = tree.node(1).unwrap();
+        let a = tree.node(2).unwrap();
+        let i = tree.node(3).unwrap();
+        let c = tree.node(7).unwrap();
+        let mut children = index.children(1).unwrap();
+        index.validate_move(&cx, &main, &c, Some(&a)).unwrap();
+        assert_eq!(children.next().unwrap().unwrap().0, 2);
+        verify(index, ORIGINAL);
+        assert!(matches!(index.validate_move(&cx, &i, &a, None), Err(MoveError::Hierarchy)));
+        assert!(matches!(index.move_before(&cx, &i, &a, None), Err(MoveError::Hierarchy)));
+        assert!(matches!(index.validate_move(&cx, &main, &c, Some(&i)), Err(MoveError::NotFound)));
+        assert!(matches!(index.move_before(&cx, &main, &c, Some(&i)), Err(MoveError::NotFound)));
+        index.move_before(&cx, &c, &a, None).unwrap();
+        // A previously valid reference is no longer a child of main.
+        assert!(matches!(index.move_before(&cx, &main, &c, Some(&a)), Err(MoveError::NotFound)));
+        verify(index, &[1, 2, 6, 7, 8, 3, 4, 5]);
+    }
 
     #[test]
     fn retained_nodes_follow_moves_and_child_lists_in_both_directions() {
@@ -345,7 +432,9 @@ mod tests {
         let first = tree.node(2).unwrap();
         let mut current = index.children(1).unwrap();
         cx.termination_flag().request();
-        assert!(matches!(index.move_before(&cx, &main, &first, None), Err(MoveError::Stop(_))));
+        assert!(matches!(index.validate_move(&cx, &main, &first, None), Err(MoveError::Stopped)));
+        assert!(matches!(index.move_before(&cx, &main, &first, None), Err(MoveError::Stopped)));
+        assert!(cx.poll().is_err());
         assert_eq!(cx.take_stop(), Some(Stop::Terminated));
         cx.heap().collect();
         let hold = cx.heap().bytes(CAP - cx.heap().used() - 512).unwrap().borrow().unwrap();

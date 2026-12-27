@@ -4,6 +4,7 @@
 mod table;
 
 use super::implied;
+use std::num::NonZeroU32;
 use web_dom::{Data, Result, Tree};
 use web_dom::Error::{Limit, Unsupported};
 
@@ -76,26 +77,26 @@ fn kind(tag: &str) -> Result<Kind> {
 enum FormPointer {
     #[default]
     Empty,
-    Open(usize),
+    Open(NonZeroU32),
     Popped,
 }
 
 #[derive(Clone, Copy)]
 struct ButtonScope {
-    number: usize,
-    outer_paragraph: Option<usize>,
+    key: NonZeroU32,
+    outer_paragraph: Option<NonZeroU32>,
 }
 
 struct SelectScope {
-    number: usize,
-    outer_paragraph: Option<usize>,
+    key: NonZeroU32,
+    outer_paragraph: Option<NonZeroU32>,
     outer_button: Option<ButtonScope>,
 }
 
 pub(super) enum Start { Insert, Ignore, InsertClosed }
 
 pub(super) struct Flow {
-    paragraph: Option<usize>,
+    paragraph: Option<NonZeroU32>,
     button: Option<ButtonScope>,
     select: Option<SelectScope>,
     text: String,
@@ -178,15 +179,17 @@ impl Flow {
             tree.close()?;
         }
         if tree.current() != target { return Err(Limit); }
-        if matches!(self.form, FormPointer::Open(i) if i >= target) { self.form = FormPointer::Popped; }
-        if let Some(button) = self.button.take_if(|button| button.number >= target) {
+        // Open ancestors remain in creation order even after a parser insertion.
+        let target_key = tree.node(target)?.key();
+        if matches!(self.form, FormPointer::Open(i) if i >= target_key) { self.form = FormPointer::Popped; }
+        if let Some(button) = self.button.take_if(|button| button.key >= target_key) {
             self.paragraph = button.outer_paragraph;
         }
-        if let Some(select) = self.select.take_if(|select| select.number >= target) {
+        if let Some(select) = self.select.take_if(|select| select.key >= target_key) {
             self.paragraph = select.outer_paragraph;
             self.button = select.outer_button;
         }
-        if self.paragraph.is_some_and(|p| p >= target) { self.paragraph = None; }
+        if self.paragraph.is_some_and(|p| p >= target_key) { self.paragraph = None; }
         tree.close()
     }
 
@@ -221,26 +224,26 @@ impl Flow {
             return Err(Unsupported("table foster parenting"));
         }
         if matches!(tag, "select" | "input") && let Some(select) = &self.select {
-            self.close(tree, select.number)?;
+            self.close(tree, tree.parser_position(select.key)?)?;
             if incoming == Select { return Ok(Start::Ignore); }
         }
         if incoming == Select {
             self.select = Some(SelectScope {
-                number: tree.count(), outer_paragraph: self.paragraph.take(), outer_button: self.button.take(),
+                key: tree.next_key()?, outer_paragraph: self.paragraph.take(), outer_button: self.button.take(),
             });
             return Ok(Start::Insert);
         }
         if matches!(incoming, OptionElement | OptGroup) { self.implied_options(tree, incoming)?; }
         if incoming == Button {
-            if let Some(button) = &self.button { self.close(tree, button.number)?; }
-            self.button = Some(ButtonScope { number: tree.count(), outer_paragraph: self.paragraph.take() });
+            if let Some(button) = &self.button { self.close(tree, tree.parser_position(button.key)?)?; }
+            self.button = Some(ButtonScope { key: tree.next_key()?, outer_paragraph: self.paragraph.take() });
         }
         if matches!(incoming, Item | Description) || (tag == "a" && self.anchor) {
             if let Some(target) = self.find(tree, tag, true)? { self.close(tree, target)?; }
         }
         if tag == "a" { self.anchor = true; }
         if incoming.special() && !matches!(incoming, Leaf | Button) {
-            if let Some(p) = self.paragraph { self.close(tree, p)?; }
+            if let Some(p) = self.paragraph { self.close(tree, tree.parser_position(p)?)?; }
             if incoming == Rule && self.in_select() { self.implied_options(tree, incoming)?; }
             if incoming == Heading {
                 let data = tree.node(tree.current())?.data();
@@ -249,8 +252,8 @@ impl Flow {
                     tree.close()?;
                 }
             }
-            if incoming == Paragraph { self.paragraph = Some(tree.count()); }
-            if incoming == Form { self.form = FormPointer::Open(tree.count()); }
+            if incoming == Paragraph { self.paragraph = Some(tree.next_key()?); }
+            if incoming == Form { self.form = FormPointer::Open(tree.next_key()?); }
         }
         Ok(Start::Insert)
     }
@@ -258,13 +261,14 @@ impl Flow {
     pub(super) fn end(&mut self, tree: &mut Tree<'_>, tag: &str) -> Result<()> {
         if table::part(tag).is_some() { return self.table_end(tree, tag); }
         if tag == "select" {
-            if let Some(select) = &self.select { self.close(tree, select.number)?; }
+            if let Some(select) = &self.select { self.close(tree, tree.parser_position(select.key)?)?; }
             return Ok(());
         }
         if tag == "form" {
             let FormPointer::Open(form) = std::mem::take(&mut self.form) else { return Ok(()) };
-            if self.select.as_ref().is_some_and(|select| form < select.number) { return Ok(()); }
+            if self.select.as_ref().is_some_and(|select| form < select.key) { return Ok(()); }
             if self.tables.contains_above(form)? { return Ok(()); }
+            let form = tree.parser_position(form)?;
             while tree.current() != form {
                 let data = tree.node(tree.current())?.data();
                 if !kind(open_tag(&data)?)?.implied_end() {
@@ -277,10 +281,10 @@ impl Flow {
         if self.restricted_table_parent(tree)? { return Err(Unsupported("table end tag")); }
         if tag == "button" {
             let Some(button) = &self.button else { return Ok(()) };
-            return self.close(tree, button.number);
+            return self.close(tree, tree.parser_position(button.key)?);
         }
         if tag == "p" {
-            if let Some(p) = self.paragraph { return self.close(tree, p); }
+            if let Some(p) = self.paragraph { return self.close(tree, tree.parser_position(p)?); }
             self.flush(tree)?;
             implied(tree, "p")?;
             return tree.close();
@@ -413,7 +417,7 @@ mod tests {
         let cx = Context::new(8 << 20, false).unwrap();
         let mut tree = Tree::new(&cx).unwrap();
         let mut flow = Flow::new();
-        flow.select = Some(SelectScope { number: 0, outer_paragraph: None, outer_button: None });
+        flow.select = Some(SelectScope { key: NonZeroU32::MIN, outer_paragraph: None, outer_button: None });
         for incoming in [Kind::OptionElement, Kind::OptGroup, Kind::Rule] {
             assert_eq!(flow.implied_options(&mut tree, incoming), Err(Limit));
             assert_eq!(tree.current(), 0);
