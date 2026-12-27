@@ -14,6 +14,10 @@ int main(void)
     CHECK(!lb_open(INPUT(html)));
     CHECK(lb_initialize() == 0);
     CHECK(lb_initialize() == 1);
+#ifdef LB_REQUESTS
+    CHECK(lb_address(INPUT("about:blank")) == 0);
+    CHECK(lb_address(INPUT("about:blank")) == 1);
+#endif
     CHECK(!lb_open(INPUT("\xff")));
     struct lb_page* page = lb_open(INPUT(html));
     CHECK(page);

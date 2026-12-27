@@ -86,6 +86,9 @@ int main(void)
     EVAL("target.textContent='pending'; send('/next?other')", "pending");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
     EVAL("target.textContent", "error:0");
+    EVAL("target.textContent='pending'; send('http://user@127.0.0.1:8000/next')", "pending");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    EVAL("target.textContent", "error:0");
     EVAL("target.textContent='pending'; send('http://127.0.0.1:8001/next')", "pending");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
     EVAL("target.textContent", "error:0");

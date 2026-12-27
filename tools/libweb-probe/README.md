@@ -3,7 +3,7 @@
 This standalone experiment tests a C caller against a prebuilt Ladybird
 [1f8ec02](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
 musl checkout. No product build uses it. Run only the trusted fixtures
-in `smoke.c`, `pixels.c`, `requests.c` or Manganese's page trial. The probe provides
+in `smoke.c`, `pixels.c`, `requests.c`, `navigation.c` or Manganese's page trial. The probe provides
 no sandbox, network service or file service for documents. The
 [optional request experiment](requests.md) uses a host-supplied loopback origin
 and a host callback to deliver an asynchronous response to Fetch.
@@ -184,15 +184,32 @@ standalone fixtures only.
 
 ## Combined host fixture
 
-Manganese's `oracle/harness/engine-page/replay.sh` builds the two local
-changes to the pinned library with the entry point above. It uses
+Manganese's `oracle/harness/engine-page/replay.sh` builds a local
+variant of the pinned library with the entry point above. It uses
 the existing synchronous recording path from LibWeb's tests and
 defers creating opaque cookie origins until a caller needs one.
 Keep the resulting `libweb-variant` under the same `TMPDIR` as
 `libweb-probe`. With that scratch directory, run the same build as
 for local pixels with `--local-page`. The output is
-`libweb-probe-local-page.so`. Run all four checks (`smoke`, `requests`,
-`pixels` and `pixels --text`) under the same limits.
+`libweb-probe-local-page.so`. Run `smoke`, `requests`, `navigation`,
+`pixels` and `pixels --text` under the same limits.
+
+[navigation.rs](navigation.rs) runs inside the bindings crate. It sets
+the document state to loading before parsing HTTP input. LibWeb delivers
+DOMContentLoaded and load. The script entry point uses the normal
+classic script completion. It borrows primitive values and the own
+enumerable string keys and primitive data fields of plain objects for
+one callback at a time. It rejects accessors, proxies and nested objects.
+Any failure discards the whole result. Source must be well-formed UTF-8.
+Returned strings and keys preserve individual UTF-16 code units.
+
+[inspect-page.cpp](inspect-page.cpp) visits connected nodes in light DOM
+order. It reports window and node listeners. A change to LibWeb's tree or
+character data counter invalidates an observation. The test has no
+ordered edit journal. Heap counts include allocated cells in local runs.
+Block bytes exclude external allocations and virtual reservations.
+Publishing the SVG sheet during startup avoids a denied entropy call
+when a select control first uses its built-in arrow.
 
 The confined Manganese test then used one live document for the click,
 [request lifecycle](requests.md) and five sealed frames. The first

@@ -10,6 +10,7 @@
 #    include "requests.h"
 #    include <LibFetch/Loader/LoaderConfig.h>
 #    include <LibWebCommon/Loader/UserAgent.h>
+#    include <LibWeb/CSS/StyleScope.h>
 #    include <LibWeb/HTML/Scripting/Agent.h>
 #    include <LibWeb/Platform/EventLoopPlugin.h>
 #endif
@@ -32,6 +33,11 @@
 #include <LibWebCommon/UIEvents/MouseButton.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+extern "C" void lb_begin_loading(Web::DOM::Document&);
+extern "C" int lb_read_script(Web::HTML::ClassicScript&, void*, lb_emit);
+#endif
 
 struct lb_page {
     GC::Root<Web::HTML::LocalTraversableNavigable> traversable;
@@ -72,6 +78,9 @@ int lb_initialize()
 
 #ifdef LB_REQUESTS
     install_requests();
+    // The select control uses SVG. First publication of its user agent
+    // sheet requires OS entropy, unavailable after confinement.
+    document->require_namespace_style_sheet(Web::CSS::NamespaceStyleSheets::SVG);
 #endif
     Web::CSS::prepare_non_author_stylesheets(*document);
     document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
@@ -102,6 +111,12 @@ lb_page* lb_open(uint8_t const* html, size_t length)
         return nullptr;
     opened = true;
     active.document->remove_all_children();
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    if (active.document->url().scheme() == "http"sv) {
+        active.document->set_is_initial_about_blank(false);
+        lb_begin_loading(*active.document);
+    }
+#endif
     active.document->parse_html_from_a_string(input.value());
     active.document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return &active;
@@ -137,6 +152,23 @@ int lb_eval(lb_page* page, uint8_t const* source, size_t length, uint8_t* output
     document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return copy_result(result, output, capacity, written);
 }
+
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* context, lb_emit emit)
+{
+    if (!is_open_page(page) || !source || length > (1u << 20) || !emit)
+        return 1;
+    auto input = Utf16String::from_well_formed_utf8(StringView(source, length));
+    if (!input.has_value())
+        return 1;
+    auto& document = *page->document;
+    auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, input.release_value(),
+        document.relevant_settings_object(), document.url());
+    int status = lb_read_script(*script, context, emit);
+    document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+    return status;
+}
+#endif
 
 int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_count)
 {
@@ -249,6 +281,11 @@ int lb_title(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
     if (!is_open_page(page) || !output)
         return 1;
     return copy_result(active.document->title(), output, capacity, written);
+}
+
+Web::DOM::Document* open_document(lb_page* page)
+{
+    return is_open_page(page) ? active.document.ptr() : nullptr;
 }
 
 bool is_open_page(lb_page* page)
