@@ -111,6 +111,8 @@ static int document_scripts(void)
     CHECK(!lb_open_with_scripts(INPUT("empty"), malformed, 2));
     struct lb_span scripts[129] = {
         { INPUT("var entry = navigation.currentEntry;"
+            "var firstURL = entry && entry.index === 0 && navigation.entries().length === 1"
+            " && entry === navigation.entries()[0] && history.length === 1 && entry.url;"
             "var seen = document.documentElement ? 'wrong' : 'empty'; queueMicrotask(()=>seen+='M')") },
         { INPUT("seen += 'B'; throw 2") },
         { INPUT("") },
@@ -131,7 +133,7 @@ static int document_scripts(void)
     CHECK(page);
     uint8_t url[96];
     size_t length;
-    CHECK(lb_eval(page, INPUT("entry && entry === navigation.currentEntry && entry === navigation.entries()[0]"
+    CHECK(lb_eval(page, INPUT("entry && firstURL === entry.url && entry === navigation.currentEntry && entry === navigation.entries()[0]"
         " && entry.index === 0 && navigation.entries().length === 1 && history.length === 1 && entry.url"),
         url, sizeof(url), &length) == 0);
     const char* expected = "http://127.0.0.1:8080/start";
@@ -170,8 +172,88 @@ static int opaque_document(void)
     return 0;
 }
 
+#ifdef LB_MANUAL_TICK
+static int keyboard(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/edit")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><input id=field><input id=other><script>"
+        "field.focus();window.keys=[];"
+        "for(const type of ['keydown','keypress','keyup'])"
+        "  field.addEventListener(type,e=>keys.push([e.type,e.key,e.isTrusted].join(':')));"
+        "field.onbeforeinput=e=>{if(e.data==='b')e.preventDefault()};"
+        "field.onkeydown=e=>{if(e.key==='c')e.preventDefault()};"
+        "field.onkeypress=e=>{if(e.key==='d')other.focus()};"
+        "field.oninput=e=>{if(!e.isTrusted)keys.push('untrusted')};</script>"));
+    CHECK(page);
+    const uint16_t text[] = {0xe9, 0xd83c, 0xdf31};
+    uint8_t result[160];
+    size_t n;
+    CHECK(lb_keyboard(NULL, LB_KEY_DOWN, 'a', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_INSERT, 0, NULL, 1) == 1);
+    CHECK(lb_keyboard(page, LB_INSERT, 0, text, 4097) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 'a', text, 1) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 0xff, NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_CHAR, 0xff, NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 0xff, NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_CHAR, 'a', text, 0) == 1);
+    CHECK(lb_keyboard(page, 5, 'a', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_RAW_DOWN, 'a', NULL, 0) == 0);
+    CHECK(lb_eval(page, INPUT("keys.join('|')+'|'+field.value"), result, sizeof(result), &n) == 0);
+    const char* first = "keydown:a:true|";
+    CHECK(n == strlen(first) && !memcmp(result, first, n));
+    CHECK(lb_keyboard(page, LB_KEY_CHAR, 'a', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 'a', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_INSERT, 0, text, 3) == 0);
+    CHECK(lb_eval(page, INPUT("keys.join('|')+'|'+field.value"), result, sizeof(result), &n) == 0);
+    const char* typed = "keydown:a:true|keypress:a:true|keyup:a:true|aé🌱";
+    CHECK(n == strlen(typed) && !memcmp(result, typed, n));
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 'b', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 'b', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 'c', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 'c', NULL, 0) == 0);
+    CHECK(lb_eval(page, INPUT("field.value"), result, sizeof(result), &n) == 0);
+    CHECK(n == strlen("aé🌱") && !memcmp(result, "aé🌱", n));
+    CHECK(lb_keyboard(page, LB_KEY_RAW_DOWN, 'd', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_CHAR, 'd', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 'd', NULL, 0) == 0);
+    CHECK(lb_eval(page, INPUT("document.activeElement.id+'|'+field.value+'|'+other.value"), result, sizeof(result), &n) == 0);
+    const char* moved = "other|aé🌱|";
+    CHECK(n == strlen(moved) && !memcmp(result, moved, n));
+    CHECK(lb_eval(page, INPUT("field.value='';field.focus();field.onkeydown=e=>other.focus();'ready'"),
+        result, sizeof(result), &n) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 'f', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 'f', NULL, 0) == 0);
+    CHECK(lb_eval(page, INPUT("[document.activeElement.id,field.value,other.value].join('|')"),
+        result, sizeof(result), &n) == 0);
+    CHECK(n == strlen("other||f") && !memcmp(result, "other||f", n));
+    CHECK(lb_eval(page, INPUT("field.focus();other.value='';field.onbeforeinput=e=>other.focus();'ready'"),
+        result, sizeof(result), &n) == 0);
+    CHECK(lb_keyboard(page, LB_INSERT, 0, text, 1) == 0);
+    CHECK(lb_eval(page, INPUT("[document.activeElement.id,field.value,other.value].join('|')"),
+        result, sizeof(result), &n) == 0);
+    CHECK(n == strlen("other||é") && !memcmp(result, "other||é", n));
+    CHECK(lb_eval(page, INPUT("field.focus();field.onbeforeinput=null;window.edit='';"
+        "field.oninput=e=>window.edit=e.type+':'+e.isTrusted;"
+        "field.onkeydown=e=>{e.preventDefault();document.execCommand('insertText',false,'Z')};'ready'"),
+        result, sizeof(result), &n) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 'z', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 'z', NULL, 0) == 0);
+    CHECK(lb_eval(page, INPUT("window.edit+':'+field.value"), result, sizeof(result), &n) == 0);
+    CHECK(n == strlen("input:true:Z") && !memcmp(result, "input:true:Z", n));
+    lb_close(page);
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 'a', NULL, 0) == 1);
+    puts("PASS trusted keys and text");
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv)
 {
+#ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--keyboard"))
+        return keyboard();
+#endif
     if (argc == 2 && !strcmp(argv[1], "--opaque"))
         return opaque_document();
     if (argc == 2 && !strcmp(argv[1], "--scripts"))
