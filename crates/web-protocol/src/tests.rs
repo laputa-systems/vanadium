@@ -38,6 +38,8 @@ fn version_one_browser_packets() {
     let serial = NonZeroU64::new(0x1817_1615_1413_1211).unwrap();
     let cookie = NonZeroU32::new(0x1413_1211).unwrap();
     for (request, packet, size) in [
+        (ToPage::Keyboard { id, input: KeyboardInput::Text("é".into()) },
+            &b"VP\x01\x01\x2d\x01\x02\x03\x04\x05\x06\x07\x08\0\x02\0\xc3\xa9"[..], None),
         (ToPage::CookieValue { id, serial: cookie, bytes: 258 },
             &b"VP\x01\x01\x1e\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x02\x01\0\0"[..], Some(258)),
         (ToPage::CookieWritten { id, serial: cookie },
@@ -123,6 +125,7 @@ fn version_one_page_packets() {
     let serial = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
     let cookie = NonZeroU32::new(0x1413_1211).unwrap();
     for (reply, payload, size) in [
+        (FromPage::KeyboardProcessed { id }, &[40][..], None),
         (FromPage::ReadCookie { id, serial: cookie }, &[27, 17, 18, 19, 20][..], None),
         (FromPage::WriteCookie { id, serial: cookie, bytes: 258 }, &[28, 17, 18, 19, 20, 2, 1, 0, 0][..], Some(258)),
         (FromPage::Request { id, serial, reference: "/é".into() },
@@ -221,11 +224,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=44).contains(&tag) {
+        if !(1..=45).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=39).contains(&tag) {
+        if !(1..=40).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -469,13 +472,14 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::EvaluateWorld { id, slot, bytes: 0 },
         ToPage::EvaluateWorldByValue { id, slot, bytes: 0 },
         ToPage::ObserveChanges { id }, ToPage::DrainChanges { id }, ToPage::DisableChanges { id },
+        ToPage::Keyboard { id, input: KeyboardInput::Up('a') },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
             | ToPage::EvaluateByValue { .. }
             | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. }
-            | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::TakeRequest { .. }
+            | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Keyboard { .. } | ToPage::TakeRequest { .. }
             | ToPage::Response { .. } | ToPage::NetworkError { .. });
         let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
         let storage = FromPage::LocalStorage { id, serial, request: StorageRequest::Length };
@@ -522,6 +526,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::WorldCreated { id, slot }, 32),
         (FromPage::Changes { id, bytes: 4 }, 36),
         (FromPage::ChangesDisabled { id }, 37),
+        (FromPage::KeyboardProcessed { id }, 38),
         (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
@@ -563,7 +568,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let id = NonZeroU64::MAX;
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
                   FromPage::Boxes { id, bytes: 7 },
-                  FromPage::MouseProcessed { id }, FromPage::WheelProcessed { id },
+                  FromPage::MouseProcessed { id }, FromPage::WheelProcessed { id }, FromPage::KeyboardProcessed { id },
                   FromPage::Request { id, serial: ID, reference: "x".into() },
                   FromPage::Idle { id }, FromPage::WakeAfter { id, milliseconds: NonZeroU32::MIN }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
@@ -1016,6 +1021,45 @@ fn mouse_packets_pin_the_action_coordinates_and_count() {
         assert_eq!(ToPage::decode(&packet), Ok(request));
         corruptions(&packet, ToPage::decode);
     }
+}
+
+#[test]
+fn keyboard_validates_keys_phases_and_utf8_before_dispatch() {
+    let request = |input| ToPage::Keyboard { id: ID, input };
+    for (phase, input, key) in [
+        (1, KeyboardInput::RawDown('a'), b'a'),
+        (2, KeyboardInput::Down('\r'), b'\r'),
+        (3, KeyboardInput::Character('0'), b'0'),
+        (4, KeyboardInput::Up(' '), b' '),
+    ] {
+        let request = request(input);
+        let mut bytes = request.encode().unwrap();
+        assert_eq!(&bytes[13..], [phase, key]);
+        assert_eq!(ToPage::decode(&bytes), Ok(request));
+        for invalid in [0, 9, 10, b'A', b'!', 0xff] {
+            bytes[14] = invalid;
+            assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
+        }
+        bytes[14] = key;
+        bytes[13] = 5;
+        assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
+    }
+    for key in ['\0', '\n', 'É', 'š', '🌱'] {
+        assert_eq!(request(KeyboardInput::Down(key)).encode(), Err(Error::InvalidKeyboardInput));
+    }
+    for text in [String::new(), "é🌱".into(), "é".repeat(MAX_INSERT_TEXT / 2)] {
+        let command = request(KeyboardInput::Text(text));
+        assert_eq!(ToPage::decode(&command.encode().unwrap()), Ok(command));
+    }
+    let oversize = request(KeyboardInput::Text("x".repeat(MAX_INSERT_TEXT + 1)));
+    assert_eq!(oversize.encode(), Err(Error::InvalidKeyboardInput));
+    let mut bytes = request(KeyboardInput::Text("x".repeat(MAX_INSERT_TEXT))).encode().unwrap();
+    bytes[16] = 0xff;
+    assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidUtf8));
+    bytes[16] = b'x';
+    bytes.push(b'x');
+    bytes[14..16].copy_from_slice(&((MAX_INSERT_TEXT + 1) as u16).to_le_bytes());
+    assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
 }
 
 #[test]

@@ -24,6 +24,9 @@
 //! Boxes requests carry two u32 dimensions and replies a u32 byte count.
 //! Mouse carries two u32 dimensions, little-endian binary64 x and y, an
 //! action byte and a click count byte. MouseProcessed has no payload.
+//! Keyboard carries either 0 followed by u16-length-prefixed UTF-8 text
+//! or a phase (1 raw down, 2 down, 3 character, 4 up) and one ASCII key
+//! byte. Enter uses CR. KeyboardProcessed has no payload.
 //! Wheel carries two u32 viewport dimensions and four little-endian binary64
 //! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
 //! TakeRequest, Idle and Completed have no payload. WakeAfter carries one
@@ -52,7 +55,7 @@
 
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
-    MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, StorageRequest,
+    KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, StorageRequest,
     StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
@@ -108,6 +111,7 @@ const EVALUATE_WORLD_BY_VALUE: u8 = 41;
 const OBSERVE_CHANGES: u8 = 42;
 const DRAIN_CHANGES: u8 = 43;
 const DISABLE_CHANGES: u8 = 44;
+const KEYBOARD: u8 = 45;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -148,6 +152,7 @@ const WORLD_CREATED: u8 = 36;
 const CHANGES: u8 = 37;
 const CHANGES_DISABLED: u8 = 38;
 const WAKE_AFTER: u8 = 39;
+const KEYBOARD_PROCESSED: u8 = 40;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -532,6 +537,21 @@ impl ToPage {
                 }
                 out
             }
+            Self::Keyboard { id, input } => {
+                let len = if let KeyboardInput::Text(text) = input { 3 + text.len() } else { 2 };
+                let mut out = header(Direction::To, KEYBOARD, *id, len);
+                match input {
+                    KeyboardInput::Text(text) => {
+                        out.push(0);
+                        append_text(&mut out, text)?;
+                    }
+                    KeyboardInput::RawDown(c) => out.extend_from_slice(&[1, *c as u8]),
+                    KeyboardInput::Down(c) => out.extend_from_slice(&[2, *c as u8]),
+                    KeyboardInput::Character(c) => out.extend_from_slice(&[3, *c as u8]),
+                    KeyboardInput::Up(c) => out.extend_from_slice(&[4, *c as u8]),
+                }
+                out
+            }
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
             Self::EvaluateByValue { id, bytes } => word(Direction::To, EVALUATE_BY_VALUE, *id, *bytes),
             Self::CreateWorld { id, slot } => {
@@ -664,6 +684,14 @@ impl ToPage {
                     f64::from_le_bytes(reader.read()?),
                 )?,
             },
+            KEYBOARD => Self::Keyboard { id, input: match reader.byte()? {
+                0 => KeyboardInput::Text(reader.text()?),
+                1 => KeyboardInput::RawDown(char::from(reader.byte()?)),
+                2 => KeyboardInput::Down(char::from(reader.byte()?)),
+                3 => KeyboardInput::Character(char::from(reader.byte()?)),
+                4 => KeyboardInput::Up(char::from(reader.byte()?)),
+                _ => return Err(Error::InvalidKeyboardInput),
+            } },
             STOP => Self::Stop { id },
             EVALUATE_BY_VALUE => Self::EvaluateByValue { id, bytes: reader.number()? },
             CREATE_WORLD => Self::CreateWorld { id, slot: WorldSlot::new(reader.byte()?)? },
@@ -753,6 +781,7 @@ impl FromPage {
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
             Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
             Self::WheelProcessed { id } => header(Direction::From, WHEEL_PROCESSED, id, 0),
+            Self::KeyboardProcessed { id } => header(Direction::From, KEYBOARD_PROCESSED, id, 0),
             Self::MouseProcessed { id } => header(Direction::From, MOUSE_PROCESSED, id, 0),
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
@@ -844,6 +873,7 @@ impl FromPage {
             SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
             BOXES => Self::Boxes { id, bytes: reader.number()? },
             WHEEL_PROCESSED => Self::WheelProcessed { id },
+            KEYBOARD_PROCESSED => Self::KeyboardProcessed { id },
             MOUSE_PROCESSED => Self::MouseProcessed { id },
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },

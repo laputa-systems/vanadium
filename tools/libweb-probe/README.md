@@ -400,6 +400,39 @@ object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
 
+### Keyboard and text input
+
+The static trial accepts [one focused input](../../crates/web-protocol/src/input.rs)
+at a time. The browser sends `ToPage::Keyboard` (45) without a
+descriptor. Text carries up to 4096 UTF-8 bytes. The other variants
+carry a single unmodified lowercase ASCII letter, digit, space or
+Enter (CR). `KeyboardProcessed` (40) acknowledges dispatch with the
+matching ID even if a listener prevented the edit. Unsupported input
+cannot be truncated or treated as another key. The production pin
+predates this command.
+
+At the [facade](probe.h) only an insertion lends UTF-16, with a non-null
+pointer even for empty text. Key phases use a null pointer and length
+zero. Validation precedes dispatch and request polling. Combined
+keydown and keyup go through LibWeb's Page handlers. They supply
+the default action and release held scroll keys. For split input,
+[the adapter](keyboard.rs) sends raw keydown without inserting and
+sends keypress on the character phase. If keypress moves focus it
+skips insertion. The pinned Hydrogen browser instead restored focus
+and inserted into the original field for the same two-input
+fixture. That difference remains open. Text insertion fires
+beforeinput and textInput,
+then checks the active document and gets the current edit target
+again. Each path scopes script edits to the user interaction.
+
+[The fixture](navigation.c) requires `-DLB_MANUAL_TICK` and
+`--keyboard`. It checks the closed-page and invalid argument paths,
+trusted key order, Unicode, cancellation, focus changes and a
+synchronous script edit. Manganese's private build uses this same
+protocol revision. It also checks a released Space scroll on the
+browser side. The keyboard trial leaves modifiers, repeat, IME,
+shortcuts and platform key bindings open.
+
 ### Viewport and interaction
 
 The viewport call uses LibWeb's layout overflow and scroll offsets.

@@ -1,5 +1,35 @@
 use crate::{Error, MAX_BOX_COORDINATE};
 
+/// Maximum UTF-8 bytes in one text insertion.
+pub const MAX_INSERT_TEXT: usize = 4096;
+
+/// Input to the currently focused element. Key messages support unmodified
+/// lowercase ASCII letters, digits, space and Enter (carriage return).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeyboardInput {
+    /// Fire keydown without a subsequent character.
+    RawDown(char),
+    /// Fire keydown and perform the normal default action.
+    Down(char),
+    /// Deliver the character that follows a raw keydown.
+    Character(char),
+    /// Release a key.
+    Up(char),
+    /// Insert Unicode text as one edit without generating key events.
+    Text(String),
+}
+
+impl KeyboardInput {
+    pub(super) fn validate(&self) -> Result<(), Error> {
+        match self {
+            Self::Text(text) if text.len() <= MAX_INSERT_TEXT => Ok(()),
+            Self::RawDown(key) | Self::Down(key) | Self::Character(key) | Self::Up(key)
+                if matches!(key, 'a'..='z' | '0'..='9' | ' ' | '\r') => Ok(()),
+            _ => Err(Error::InvalidKeyboardInput),
+        }
+    }
+}
+
 fn bounded(value: f64) -> bool { (-MAX_BOX_COORDINATE..=MAX_BOX_COORDINATE).contains(&value) }
 
 /// A move or a change to the primary mouse button. Press and release

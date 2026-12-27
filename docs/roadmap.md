@@ -137,6 +137,15 @@ JavaScript through submission, completion and clearing. Submission
 used scripted events. The host sent real pointer input for the
 last two steps.
 
+At `d58a1ce` the [keyboard trial](../tools/libweb-probe/README.md#keyboard-and-text-input)
+replaced that scripted entry. The browser focused the field,
+inserted text and sent Enter. All four applications passed with
+trusted input. A separate page checked split key phases, Unicode,
+cancellation and scroll completion on release. A keypress listener
+that moves focus still produces a different result in Hydrogen.
+The protocol and facade must travel together. This remains a
+private static trial.
+
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.

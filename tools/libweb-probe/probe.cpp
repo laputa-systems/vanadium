@@ -45,6 +45,7 @@
 
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
 #    include <LibWeb/DOM/Element.h>
+#    include <LibWeb/DOM/RustFFI.h>
 #    include <LibWeb/Layout/Node.h>
 #    include <LibWeb/Layout/NodeArena.h>
 #    include <LibWeb/Layout/RenderDocument.h>
@@ -194,13 +195,16 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
         remaining -= source->length_in_code_units();
         preloads.append(source.release_value());
     }
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    bool initialize_entry = active.document->url().scheme() == "http"sv || active.document->url().scheme() == "data"sv;
+    auto entry = active.traversable->active_session_history_entry();
+    if (initialize_entry && (!entry || !entry->document_state()))
+        return nullptr;
+#endif
     opened = true;
     active.document->remove_all_children();
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    if (active.document->url().scheme() == "http"sv || active.document->url().scheme() == "data"sv) {
-        auto entry = active.traversable->active_session_history_entry();
-        if (!entry || !entry->document_state())
-            return nullptr;
+    if (initialize_entry) {
         entry->set_url(active.document->url());
         entry->document_state()->set_origin(active.document->origin());
         active.document->set_is_initial_about_blank(false);
@@ -466,6 +470,43 @@ int lb_capture(lb_page* page, uint32_t width, uint32_t height, uint8_t* output, 
         return 2;
     *written = bytes;
     return 0;
+}
+#endif
+
+#ifdef LB_MANUAL_TICK
+extern "C" int lb_handle_keyboard(Web::DOM::Document&, uint8_t, uint8_t, uint16_t const*, size_t);
+
+int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units, size_t length)
+{
+    if (!is_open_page(page) || phase > LB_KEY_UP)
+        return 1;
+    if (phase == LB_INSERT) {
+        if (!units || key || length > 4096)
+            return 1;
+    } else if (units || length || !((key >= 'a' && key <= 'z') || (key >= '0' && key <= '9') || key == ' ' || key == '\r')) {
+        return 1;
+    }
+    int result;
+    if (phase == LB_KEY_DOWN || phase == LB_KEY_UP) {
+        auto code = static_cast<Web::UIEvents::KeyCode>(key >= 'a' && key <= 'z' ? key - 'a' + 'A' : key);
+        Web::KeyEvent event {
+            .type = phase == LB_KEY_DOWN ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp,
+            .key = code,
+            .code_point = key,
+            .should_insert_text = phase == LB_KEY_DOWN,
+            .physical_key = code,
+            .unmodified_key = code,
+        };
+        auto& target = page->document->page();
+        auto handled = phase == LB_KEY_DOWN ? target.handle_keydown(event) : target.handle_keyup(event);
+        result = handled == Web::EventResult::Dropped ? 2 : 0;
+    } else {
+        if (phase == LB_KEY_RAW_DOWN)
+            Web::DOM::RustFFI::rust_html_note_keyboard_interaction(page->document.ptr());
+        result = lb_handle_keyboard(*page->document, phase, key, units, length);
+    }
+    pump_requests();
+    return result;
 }
 #endif
 

@@ -128,7 +128,7 @@ pub use cookie::{CookieFailure, MAX_COOKIE};
 #[doc(inline)]
 pub use identity::{Identity, IdentityError};
 #[doc(inline)]
-pub use input::{MouseAction, MouseInput, WheelInput};
+pub use input::{KeyboardInput, MAX_INSERT_TEXT, MouseAction, MouseInput, WheelInput};
 #[doc(inline)]
 pub use request::RequestState;
 #[doc(inline)]
@@ -179,6 +179,7 @@ const MAX_RESOURCE_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
 const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 
+const _: () = assert!(wire::HEADER + 1 + 2 + MAX_INSERT_TEXT <= MAX_RESOURCE_PACKET);
 const _: () = assert!(MAX_RESOURCE_PACKET <= MAX_PACKET);
 
 /// An invalid packet, attachment, locally constructed message or request/reply pairing.
@@ -215,6 +216,8 @@ pub enum Error {
     InvalidBoxes,
     InvalidMouseInput,
     InvalidWheelInput,
+    /// Unrecognized key, phase or oversized insertion.
+    InvalidKeyboardInput,
     AttachmentTooLarge,
     OddUtf16Length,
     UnknownPrimitive(u8),
@@ -257,6 +260,7 @@ impl fmt::Display for Error {
             Self::InvalidBoxes => "invalid box geometry",
             Self::InvalidMouseInput => "invalid mouse input",
             Self::InvalidWheelInput => "invalid wheel input",
+            Self::InvalidKeyboardInput => "invalid keyboard input",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::InvalidAddress => "empty document address or control character",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
@@ -389,6 +393,8 @@ pub enum ToPage {
     Mouse { id: NonZeroU64, width: u32, height: u32, input: MouseInput },
     /// Process wheel input at the current viewport without a button transition.
     Wheel { id: NonZeroU64, width: u32, height: u32, input: WheelInput },
+    /// Deliver trusted keyboard input to the page's current focus.
+    Keyboard { id: NonZeroU64, input: KeyboardInput },
     /// Stop the page and acknowledge with [FromPage::Stopped].
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
@@ -510,6 +516,8 @@ pub enum FromPage {
     MouseProcessed { id: NonZeroU64 },
     /// Acknowledge [`ToPage::Wheel`] even if script canceled its default action.
     WheelProcessed { id: NonZeroU64 },
+    /// Acknowledge [ToPage::Keyboard] even if the page canceled the edit.
+    KeyboardProcessed { id: NonZeroU64 },
     /// A matching element number or no match. No attachment in either case.
     Selected { id: NonZeroU64, node: Option<NonZeroU32> },
     /// Acknowledge [ToPage::Preload] without an attachment or execution result.
@@ -579,7 +587,7 @@ impl ToPage {
     fn can_run_script(&self) -> bool {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
-            | Self::Mouse { .. } | Self::Wheel { .. } | Self::TakeRequest { .. }
+            | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::Response { .. } | Self::NetworkError { .. })
     }
 
@@ -591,7 +599,8 @@ impl ToPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
-            | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
+            | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Keyboard { id, .. }
+            | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
@@ -643,6 +652,10 @@ impl ToPage {
             | Self::Viewport { width, height, .. } | Self::Mouse { width, height, .. }
             | Self::Wheel { width, height, .. } => {
                 frame_bytes(*width, *height)?;
+                Ok(None)
+            }
+            Self::Keyboard { input, .. } => {
+                input.validate()?;
                 Ok(None)
             }
             Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. }
@@ -707,6 +720,7 @@ impl FromPage {
             | Self::WorldCreated { id, .. } | Self::Changes { id, .. } | Self::ChangesDisabled { id }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
+            | Self::KeyboardProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
@@ -770,7 +784,8 @@ impl FromPage {
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::WorldCreated { .. }
-            | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
+            | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::KeyboardProcessed { .. }
+            | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
             | Self::AddressSet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
@@ -864,6 +879,7 @@ impl FromPage {
             | (ToPage::ContentQuads { .. }, Self::ContentQuads { .. } | Self::Failed { .. })
             | (ToPage::InspectorBounds { .. }, Self::InspectorBounds { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
+            | (ToPage::Keyboard { .. }, Self::KeyboardProcessed { .. } | Self::Failed { .. })
             | (ToPage::Wheel { .. }, Self::WheelProcessed { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
