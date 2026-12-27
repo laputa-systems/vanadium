@@ -42,6 +42,19 @@ impl Project {
         }
         project.write(".work/src/v8/src/map.cc", "map\n");
         project.write(".work/src/v8/test/test262/test262.status", "[\n[ALWAYS, {\n}],\n]\n");
+        for (file, code) in [
+            ("mjsunit.js", "// does: install V8 helper"),
+            ("mjsunit_numfuzz.js", "// does: throw"),
+            ("mjsunit.status", "[ALWAYS, {\n  'heavy*': [SKIP],\n}]"),
+            ("es6/array.js", "// does: check V8 helper"),
+            ("fail.js", "assertEquals(1, 2);"),
+            ("early.js", "// does: quit"),
+            ("optimizer.js", "// Flags: --allow-natives-syntax"),
+            ("heavy.js", "// does: throw"),
+            ("compiler/code.js", "// does: throw"),
+        ] {
+            project.write(&format!(".work/src/v8/test/mjsunit/{file}"), code);
+        }
         let pins = ["test262", "v8"].map(|name| {
             let tree = format!(".work/src/{name}");
             project.git(&tree, &["init", "-q"]);
@@ -227,6 +240,29 @@ fn an_honest_engine_gets_the_outcome_of_every_case() {
             "10 cases: 1 crash, 3 fail, 4 pass, 1 timeout, 1 unsupported",
         ],
     );
+}
+
+#[test]
+fn mjsunit_needs_its_own_helper_and_accounts_for_every_selected_file() {
+    let project = Project::new("honest");
+    let selected = ["mjsunit", "mjsunit/es6"];
+    holds(&project.climb(&selected).succeeds(), &["1 scripts ready, 0 files deferred", "1 cases: 1 pass"]);
+    let all = project.climb(&["mjsunit"]);
+    holds(&all.text, &[
+        "3 scripts ready, 3 files deferred",
+        "mjsunit/compiler/code.js: deferred: other V8 directories",
+        "mjsunit/heavy.js: deferred: V8 status entry",
+        "mjsunit/optimizer.js: deferred: engine flags",
+        "fail.js#sloppy: fail: uncaught runtime MjsUnitAssertionError:",
+        "early.js#sloppy: fail: did not run to the end",
+    ]);
+    all.fails_with("3 cases: 2 fail, 1 pass");
+    project.climb(&["mjsunit", "mjsunit/heavy.js"]).fails_with("no runnable");
+    project.climb(&["mjsunit", "mjsunit/es6", "unknown"]).fails_with("no mjsunit file matches unknown");
+    project.engine("claims-success");
+    project.climb(&selected).fails_with("unproven");
+    project.write(".work/src/v8/test/mjsunit/es6/array.js", "// different");
+    project.climb(&selected).fails_with("pinned v8 tree was edited");
 }
 
 #[test]

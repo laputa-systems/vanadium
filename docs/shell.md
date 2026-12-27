@@ -60,3 +60,48 @@ An engine that lacks a feature must say so with exit 3. It must not guess, retur
 
 - `print(text)` writes one line to standard output.
 - `$262` is the host object that test262's `INTERPRETING.md` defines, without `agent`.
+
+## V8 scripts
+
+Use `climb mjsunit` for a second, independent report on ordinary
+JavaScript. The command verifies the V8 pin, inventories the scripts
+under `test/mjsunit` and accepts repository-relative test selectors
+starting with `mjsunit/`. In a fresh shell per case it loads V8's
+`mjsunit.js` and the original source in order. The grader requires
+both a positive assertion and a failing assertion recognized as
+`MjsUnitAssertionError` before crediting ordinary successes. The
+usual end marker, deadline and output limits apply. The helper and
+its numeric fuzzing variant do not count as tests.
+
+After [building the harness](roadmap.md#resume) on Threadripper, set
+`SHELL_UNDER_TEST` to the absolute path of an executable implementing
+this interface. For the [static page-linked shell](https://github.com/laputa-systems/manganese/tree/97e92db3/oracle/harness/engine-page#collector-and-page-lifetime),
+use the environment below.
+
+```sh
+export TMPDIR="$PWD/.work/tmp" SHELL_UNDER_TEST
+export LIBJS_JIT=off LIBWASM_JIT=off MANGANESE_PAGE_TABLES=1
+export LIBGC_MARKER_THREADS=1 LIBGC_PRIMITIVE_STORAGE_CAGE_GIB=16
+agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
+    unshare -Urnp --mount-proc --kill-child prlimit --core=0:0 -- sh -ec '
+        exec target/debug/climb mjsunit --engine "$SHELL_UNDER_TEST" \
+            --jobs "$CPU_SLOT_COUNT" --failures 10000
+    '
+```
+
+Insert `mjsunit/es6/array-concat-arity.js` after the command name for
+one runnable file. A deferred file or a failed case makes the command
+fail. Full results stay separate from test262 totals, workers and
+the protected pass ledger.
+
+The first pass selects unflagged synchronous scripts at the top
+level and under `es6/`. It defers modules, explicit V8 configuration,
+custom setup, named status patterns and scripts with markers for
+asynchrony, agents or shell services. This is conservative source
+screening. It can defer an ordinary test for a comment or local
+identifier. A missing host call that escaped screening counts as a
+failure. There is no general d8 emulator. Two global patterns in
+`mjsunit.status` apply only to no-trap Wasm and non-x64 snapshot
+variants. The ordinary x64 run ignores those blocks and holds the
+remaining named patterns for review. No deferred file is an exclusion
+from the product scope.

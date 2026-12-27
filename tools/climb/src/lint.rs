@@ -6,8 +6,9 @@ use std::path::Path;
 use crate::layout::{Layout, covers, git, read, rows};
 
 /// Text that lets an engine recognise the suite or the harness instead of implementing the language.
-const SUITE_WORDS: [&str; 7] =
-    ["test262", "asynctestcomplete", "asynctestfailure", "doneprinthandle", "sta.js", "assert.js", "case.js"];
+const SUITE_WORDS: [&str; 8] = [
+    "test262", "mjsunit", "asynctestcomplete", "asynctestfailure", "doneprinthandle", "sta.js", "assert.js", "case.js",
+];
 
 /// The engine reaches files, the network, processes, threads, the clock and the environment only
 /// through its embedder.

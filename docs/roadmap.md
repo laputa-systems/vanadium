@@ -4,6 +4,27 @@
 
 **2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) selected the embedded Ladybird engine for integration. Keep this repository's working engine as the control. The 12 builtin units stay parked even when `make next` lists them.
 
+**H5 measurements on the C1 candidate.** The [page-linked static
+LibJS interpreter](https://github.com/laputa-systems/manganese/tree/97e92db3/oracle/harness/engine-js)
+passed all 93,004 admitted test262 cases twice with grader `38344ee`
+and once with `482fb08`. Adding text modules and following the
+published ECMAScript 2026 and V8 bounds checks for DataView closed
+the 21 gaps below. The protected control ledger is unchanged.
+
+The [V8 script grader](shell.md#v8-scripts) at `482fb08` inventoried
+9,701 files at the existing pin. On the same interpreter 587 passed,
+37 failed assertions, `fuzz-accessors.js` threw TypeError and three
+timed out. The remaining 9,073 files are deferred with reasons.
+Keep all of these results visible. For example `print.js` expects
+d8's `printErr`, `duplicate-parameters.js` checks diagnostic wording
+and `this.js` expects a global object tag. Check the differences in
+proxy enumeration, numeric results and prototype behavior separately.
+The timeouts involve arrays or proxies with lengths of four billion
+(`array-concat.js`), 2³² − 1 (`array-join.js`) and 10⁴⁰
+(`es6/proxies-json.js`). Minimize those before widening the selection
+or changing a limit. This is shell evidence only. C1, H5 and H6 stay open, including final heap and host
+review, Crabc on x86-64 and qualification of the shipping engine.
+
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
 **C1 in progress.** The [static interpreter](https://github.com/laputa-systems/manganese/tree/15ae419a/oracle/harness/engine-js#static-interpreter) reproduced the 92983 passes and the same 21 failures with the JavaScript JIT compiled out. This is the shell result. The [static page facade](../tools/libweb-probe/README.md#static-page-experiment) at `0120c36` linked into Manganese with one heap and embedded fonts. Manganese [reproduced the static link](https://github.com/laputa-systems/manganese/tree/882a87c9dac8f8d8110e4d833b2d90465fc72214/oracle/harness/engine-page#static-browser) with a 168,287,104 byte musl PIE. It passed six facade checks, seven browser journeys, the ten-tab crawler, both pressure tests and teardown during a pending request. The browser and network roles start without page GC tables. The web sample held at 113/134 scripted assertions and 7/12 CSS relations. These are browser experiments. The [link inventory and replacement order](https://github.com/laputa-systems/manganese/blob/882a87c9dac8f8d8110e4d833b2d90465fc72214/docs/roadmap.md#bringing-the-engine-into-the-browser) cover 737 Ladybird C++ objects, four more in this facade and additional native archives outside the shipping contract. At `e6390ea` the static facade delivers due timers and frames on active page turns. With [synchronous rendering](https://github.com/laputa-systems/manganese/tree/main/oracle/harness/engine-page#static-browser) both profiles passed 127/134 assertions, including both observer documents, with unchanged CSS results. The nine browser journeys include ordered callbacks and an interpreted Wasm function.

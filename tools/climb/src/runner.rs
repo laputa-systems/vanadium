@@ -71,10 +71,14 @@ pub struct Report {
     pub stderr: String,
 }
 
+pub enum Harness {
+    Test262(PathBuf),
+    Mjsunit(PathBuf),
+}
+
 pub struct Runner {
     pub engine: PathBuf,
-    /// The pinned test262 checkout.
-    pub suite: PathBuf,
+    pub harness: Harness,
     pub scratch: PathBuf,
     pub timeout: Duration,
     pub jobs: usize,
@@ -141,6 +145,17 @@ impl Runner {
                 outcome => Ok(outcome),
             }
         };
+        if matches!(self.harness, Harness::Mjsunit(_)) {
+            let failure = canary("assertEquals('NONCE', 2);\n", false)?;
+            let correct = canary("assertEquals(['NONCE'], ['NONCE']);\n", false)?;
+            return Ok(Trust {
+                assertions: matches!(failure, Outcome::Fail(Failure::Uncaught {
+                    phase: Phase::Runtime, error, ..
+                }) if error == "MjsUnitAssertionError"),
+                asynchronous: false,
+                correct_programs: correct == Outcome::Pass,
+            });
+        }
         let assertion = canary("assert.sameValue('NONCE', 2);\n", false)?;
         let asynchronous = canary("$DONE(new Test262Error('NONCE'));\n", true)?;
         let correct = canary("var canary = 'NONCE';\n", false)?;
@@ -151,13 +166,24 @@ impl Runner {
         })
     }
 
+    pub fn path(&self, test: &Test) -> PathBuf {
+        let root = match &self.harness {
+            Harness::Test262(root) | Harness::Mjsunit(root) => root,
+        };
+        root.join("test").join(test.file())
+    }
+
     fn one(&self, place: &Place, test: &Test, mode: Mode) -> Result<Report, String> {
-        let path = self.suite.join("test").join(test.file());
+        let path = self.path(test);
         if test.in_place {
             return self.launch(place, test, mode, &path);
         }
         let source = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        self.source(place, test, mode, &without_metadata(source))
+        let source = match self.harness {
+            Harness::Test262(_) => without_metadata(source),
+            Harness::Mjsunit(_) => source,
+        };
+        self.source(place, test, mode, &source)
     }
 
     /// Runs a copy under a neutral name, so the engine cannot tell which test it is.
@@ -179,11 +205,15 @@ impl Runner {
             argument.push(path);
             arguments.push(argument);
         };
-        if mode != Mode::Raw {
-            let helpers = ["assert.js", "sta.js"].into_iter().chain(test.asynchronous.then_some("doneprintHandle.js"));
-            for name in helpers.chain(test.includes.iter().map(String::as_str)) {
-                load("script", &self.suite.join("harness").join(name));
+        match &self.harness {
+            Harness::Test262(root) if mode != Mode::Raw => {
+                let helpers = ["assert.js", "sta.js"].into_iter().chain(test.asynchronous.then_some("doneprintHandle.js"));
+                for name in helpers.chain(test.includes.iter().map(String::as_str)) {
+                    load("script", &root.join("harness").join(name));
+                }
             }
+            Harness::Test262(_) => {}
+            Harness::Mjsunit(root) => load("script", &root.join("test/mjsunit/mjsunit.js")),
         }
         load(
             match mode {
