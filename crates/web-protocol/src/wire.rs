@@ -13,9 +13,10 @@
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
 //! the serial. FetchFailed carries one failure code after the serial.
 //! Query carries a u32 scope and byte count. OuterHtml carries a u32 node.
-//! HitTest and ClientRects carry two u32 dimensions, followed by u32 x and y
-//! or a u32 element number. Replies carry a u32 hit number (zero for no hit)
-//! or a u32 attachment length respectively.
+//! HitTest carries two u32 dimensions and u32 x and y, returning a u32 hit
+//! number (zero for no hit). ClientRects, ContentQuads and InspectorBounds
+//! carry two u32 dimensions and a u32 node number. Replies carry a u32
+//! attachment length for the sealed rectangle list.
 //! Boxes requests carry two u32 dimensions and replies a u32 byte count.
 //! Mouse carries two u32 dimensions, little-endian binary64 x and y, an
 //! action byte and a click count byte. MouseProcessed has no payload.
@@ -94,6 +95,8 @@ const WHEEL: u8 = 33;
 const SET_ADDRESS: u8 = 34;
 const STORAGE_RESULT: u8 = 35;
 const EVALUATE_BY_VALUE: u8 = 36;
+const GET_CONTENT_QUADS: u8 = 37;
+const GET_INSPECTOR_BOUNDS: u8 = 38;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -128,6 +131,8 @@ const ADDRESS_SET: u8 = 30;
 const LOCAL_STORAGE: u8 = 31;
 const BY_VALUE: u8 = 32;
 const VALUE_ERROR: u8 = 33;
+const CONTENT_QUADS: u8 = 34;
+const INSPECTOR_BOUNDS: u8 = 35;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -401,6 +406,12 @@ fn word(direction: Direction, tag: u8, id: NonZeroU64, value: u32) -> Vec<u8> {
     out
 }
 
+fn node_query(tag: u8, id: NonZeroU64, width: u32, height: u32, node: u32) -> Vec<u8> {
+    let mut out = header(Direction::To, tag, id, 12);
+    for value in [width, height, node] { out.extend_from_slice(&value.to_le_bytes()); }
+    out
+}
+
 fn pair(direction: Direction, tag: u8, id: NonZeroU64, first: u32, second: u32) -> Vec<u8> {
     let mut out = header(direction, tag, id, 8);
     out.extend_from_slice(&first.to_le_bytes());
@@ -514,22 +525,20 @@ impl ToPage {
                 for value in [width, height, x, y] { out.extend_from_slice(&value.to_le_bytes()); }
                 out
             }
-            Self::ClientRects { id, width, height, node } => {
-                let mut out = header(Direction::To, GET_RECTS, *id, 12);
-                for value in [width, height, node] { out.extend_from_slice(&value.to_le_bytes()); }
-                out
-            }
+            Self::ClientRects { id, width, height, node } =>
+                node_query(GET_RECTS, *id, *width, *height, *node),
+            Self::ContentQuads { id, width, height, node } =>
+                node_query(GET_CONTENT_QUADS, *id, *width, *height, *node),
+            Self::InspectorBounds { id, width, height, node } =>
+                node_query(GET_INSPECTOR_BOUNDS, *id, *width, *height, *node),
             Self::Viewport { id, width, height } => pair(Direction::To, GET_VIEWPORT, *id, *width, *height),
             Self::Scroll { id, width, height, x, y } => {
                 let mut out = header(Direction::To, SCROLL, *id, 16);
                 for value in [width, height, x, y] { out.extend_from_slice(&value.to_le_bytes()); }
                 out
             }
-            Self::Reveal { id, width, height, node } => {
-                let mut out = header(Direction::To, REVEAL, *id, 12);
-                for value in [width, height, node] { out.extend_from_slice(&value.to_le_bytes()); }
-                out
-            }
+            Self::Reveal { id, width, height, node } =>
+                node_query(REVEAL, *id, *width, *height, *node),
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
             Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
@@ -637,6 +646,12 @@ impl ToPage {
             GET_RECTS => Self::ClientRects {
                 id, width: reader.number()?, height: reader.number()?, node: reader.number()?,
             },
+            GET_CONTENT_QUADS => Self::ContentQuads {
+                id, width: reader.number()?, height: reader.number()?, node: reader.number()?,
+            },
+            GET_INSPECTOR_BOUNDS => Self::InspectorBounds {
+                id, width: reader.number()?, height: reader.number()?, node: reader.number()?,
+            },
             GET_COUNTERS => Self::Counters { id },
             GET_HEAP_USAGE => Self::HeapUsage { id },
             SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
@@ -709,6 +724,8 @@ impl FromPage {
             Self::Idle { id } => header(Direction::From, IDLE, id, 0),
             Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
+            Self::ContentQuads { id, bytes } => word(Direction::From, CONTENT_QUADS, id, bytes),
+            Self::InspectorBounds { id, bytes } => word(Direction::From, INSPECTOR_BOUNDS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
             Self::LocalStorage { id, serial, request } => request.packet(id, serial),
@@ -754,7 +771,8 @@ impl FromPage {
     /// or [`Self::validate_storage`] and terminal replies with [`Self::validate_reply`].
     /// After verifying the seal and [`Self::attachment_len`], validate inspector
     /// attachments with [`Primitive::bigint_text`] for BigInts, [`crate::Utf16::decode`]
-    /// for strings or [`crate::decode_value`] for [`Self::ByValue`].
+    /// for strings, [`crate::decode_value`] for [`Self::ByValue`] or
+    /// [`crate::decode_rects`] for content quads and inspector bounds.
     ///
     /// # Errors
     /// Rejects malformed packets, other directions, unknown codes and invalid fields.
@@ -786,6 +804,8 @@ impl FromPage {
             IDLE => Self::Idle { id },
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
+            CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
+            INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
             LOCAL_STORAGE => Self::LocalStorage {

@@ -350,6 +350,10 @@ pub enum ToPage {
     HitTest { id: NonZeroU64, width: u32, height: u32, x: u32, y: u32 },
     /// Inspect the fragments of one nonzero element at this CSS viewport.
     ClientRects { id: NonZeroU64, width: u32, height: u32, node: u32 },
+    /// Query inspector fragments for an element or text node by current preorder number.
+    ContentQuads { id: NonZeroU64, width: u32, height: u32, node: u32 },
+    /// Query inspector bounds for an element or text node by current preorder number.
+    InspectorBounds { id: NonZeroU64, width: u32, height: u32, node: u32 },
     /// Process mouse input against current layout at this CSS viewport.
     Mouse { id: NonZeroU64, width: u32, height: u32, input: MouseInput },
     /// Process wheel input at the current viewport without a button transition.
@@ -447,6 +451,10 @@ pub enum FromPage {
     HitTest { id: NonZeroU64, node: Option<NonZeroU32> },
     /// One sealed attachment for [`decode_rects`], even for an empty result.
     ClientRects { id: NonZeroU64, bytes: u32 },
+    /// Sealed viewport-relative inspector fragments in source order, decoded by [decode_rects].
+    ContentQuads { id: NonZeroU64, bytes: u32 },
+    /// Sealed list of zero or one viewport-relative inspector rectangles, decoded by [decode_rects].
+    InspectorBounds { id: NonZeroU64, bytes: u32 },
     /// Processing finished. This grants no gesture authority and reports no target.
     MouseProcessed { id: NonZeroU64 },
     /// Acknowledge [`ToPage::Wheel`] even if script canceled its default action.
@@ -524,6 +532,7 @@ impl ToPage {
             Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
             | Self::Capture { id, .. }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
+            | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
             | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
@@ -557,7 +566,10 @@ impl ToPage {
                 if *x > MAX_SCROLL_EXTENT || *y > MAX_SCROLL_EXTENT { return Err(Error::InvalidViewport); }
                 Ok(None)
             }
-            Self::ClientRects { width, height, node, .. } | Self::Reveal { width, height, node, .. } => {
+            Self::ClientRects { width, height, node, .. }
+            | Self::ContentQuads { width, height, node, .. }
+            | Self::InspectorBounds { width, height, node, .. }
+            | Self::Reveal { width, height, node, .. } => {
                 frame_bytes(*width, *height)?;
                 if *node == 0 { return Err(Error::InvalidNode); }
                 validate_node(*node)?;
@@ -633,6 +645,7 @@ impl FromPage {
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
+            | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
@@ -653,9 +666,13 @@ impl FromPage {
                 metrics.validate()?;
                 Ok(None)
             }
-            Self::ClientRects { bytes, .. } => {
+            Self::ClientRects { bytes, .. } | Self::ContentQuads { bytes, .. }
+            | Self::InspectorBounds { bytes, .. } => {
                 let len = usize::try_from(*bytes).map_err(|_| Error::AttachmentTooLarge)?;
-                boxes::rect_count(len)?;
+                let count = boxes::rect_count(len)?;
+                if matches!(self, Self::InspectorBounds { .. }) && count > 1 {
+                    return Err(Error::InvalidBoxes);
+                }
                 Ok(Some(len))
             }
             Self::Boxes { bytes, .. } => {
@@ -728,7 +745,8 @@ impl FromPage {
     /// Both evaluation modes accept primitive success and exception replies.
     /// Only [`ToPage::EvaluateByValue`] accepts [`Self::ByValue`] or [`Self::ValueError`].
     /// This checks attachment metadata only. Validate sealed content separately
-    /// with [`Primitive::bigint_text`], [`Utf16::decode`] or [`decode_value`] as applicable.
+    /// with [`Primitive::bigint_text`], [`Utf16::decode`], [`decode_value`] or
+    /// [`decode_rects`] as applicable.
     ///
     /// Nested exchanges never qualify as terminal replies. A selected
     /// node must follow the scope in preorder. The embedder checks membership
@@ -765,6 +783,8 @@ impl FromPage {
             | (ToPage::Boxes { .. }, Self::Boxes { .. } | Self::Failed { .. })
             | (ToPage::HitTest { .. }, Self::HitTest { .. } | Self::Failed { .. })
             | (ToPage::ClientRects { .. }, Self::ClientRects { .. } | Self::Failed { .. })
+            | (ToPage::ContentQuads { .. }, Self::ContentQuads { .. } | Self::Failed { .. })
+            | (ToPage::InspectorBounds { .. }, Self::InspectorBounds { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
             | (ToPage::Wheel { .. }, Self::WheelProcessed { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
