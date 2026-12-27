@@ -1,5 +1,6 @@
 #include "probe.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CHECK(test) do { if (!(test)) { fprintf(stderr, "failed line %d: %s\n", __LINE__, #test); return 1; } } while (0)
@@ -72,6 +73,8 @@ static bool fetch(uint32_t kind, const uint8_t* path, size_t size, void* context
 int main(void)
 {
     CHECK(lb_initialize() == 0);
+    char const* markers = getenv("LIBGC_MARKER_THREADS");
+    CHECK(markers && !strcmp(markers, "1"));
     CHECK(!lb_install_services(NULL));
     CHECK(lb_install_services(service));
     CHECK(!lb_install_services(service));
@@ -143,6 +146,9 @@ int main(void)
     CHECK(lb_eval(page, INPUT("document.body.style.height='720px'"), result, sizeof(result), &size) == 0);
     CHECK(lb_viewport(page, 800, 600, &metrics) == 0);
     CHECK(metrics.client_width == 785 && metrics.content_width == 785 && metrics.content_height >= 720);
+    CHECK(lb_eval(page, INPUT("let math=document.createElementNS('http://www.w3.org/1998/Math/MathML','math');"
+        "document.body.append(math);getComputedStyle(math).fontFamily"), result, sizeof(result), &size) == 0);
+    CHECK(size == 4 && !memcmp(result, "math", size));
     lb_close(page);
     puts("PASS navigation");
     return 0;

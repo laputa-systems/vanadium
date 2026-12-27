@@ -2,9 +2,9 @@
 
 ## Status
 
-**2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) is in progress. Defer H4 and broader JavaScript dispatch until the engine comparison and independent heap review are resolved. Continue W1 and the shared page protocol.
+**2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) selected the embedded Ladybird engine for integration. Keep this repository's working engine as the control. The 12 builtin units stay parked even when `make next` lists them.
 
-The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running. Compare the remaining shipping work before selecting a runtime.
+The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running. Next, link the actual interpreter statically and identify every remaining native dependency. Continue W1 and test the shared page protocol in the browser.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
@@ -56,8 +56,9 @@ The product, its scope and the reasons are in Manganese's roadmap, under "Campai
 | H1 | Harness, pinned sources, tables and controls | done |
 | H2 | Architecture contract, reviewed by a second strong agent | accepted |
 | H3 | [The core](#h3-the-core), by strong agents | done |
-| E1 | [Compare the cohesive engine, reduced fork and control](#engine-selection) | Only for a change to product requirements |
-| H4 | Dry run of the worker loop, then [a pilot](#h4-the-pilot) with four worker lanes on 12 builtin units | Only after a second failure |
+| E1 | [Select the engine for integration](#engine-selection) | C selected 2026-12-27 |
+| C1 | Link the interpreter statically, then the page. Identify and replace dependencies outside the shipping contract | Any change to the shipping contract |
+| H4 | [Pilot](#h4-the-pilot) for the independent runtime, parked. Review the chosen collector and host interface before scheduling donor work | Only after a second pilot failure |
 | H5 | Every admitted test262 case; add V8's mjsunit as a second suite; run test262 once with `vsh` linked to Crabc | |
 | H6 | Intl for en-US, then Wasm | |
 
@@ -67,12 +68,16 @@ DOM, CSS and layout are steps W1 and D1 in Manganese's roadmap. They use this re
 
 ### Engine selection
 
-Compare the existing runtime with [Ladybird at the pinned revision](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
-before H4. Manganese owns the [product comparison](https://github.com/laputa-systems/manganese/blob/main/docs/roadmap.md#engine-selection).
-Try retaining LibWeb, LibJS, LibGC and LibWasm together first. The goal
-is the least remaining work to a qualified browser. Treat the current
-engine as the control, the reduced browser fork as an alternative and
-Ladybird as the first source for ports that can stand alone.
+**2026-12-27. Keep Manganese's host and integrate [Ladybird at the
+comparison pin](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
+as one engine.** Keep LibWeb, LibJS, LibGC and LibWasm together. They
+share object identity, tracing, callbacks and a live document. The
+browser already owns the network, storage, profiles and process policy.
+The [reduced fork](https://github.com/laputa-systems/manganese/blob/main/docs/roadmap.md#engine-selection)
+would have to supply those contracts again. The independent engine would
+need to recover over 64000 more JavaScript passes and still wire them
+to the web platform. C is the best current estimate of the shortest path.
+The cost of removing its native dependencies could change that estimate.
 
 Manganese's current results for the [four builds](https://github.com/laputa-systems/manganese/blob/main/docs/roadmap.md#engine-selection)
 use Ladybird `1f8ec02`. The LibJS interpreter left 21 of 93004 cases
@@ -146,37 +151,41 @@ contexts still need host support. A fresh environment ID requested
 entropy after confinement in `dom/abort/abort-signal-timeout.html`.
 No permission or protected case changed.
 
-1. Build the pinned LibJS runner. Replay the admitted test262 files in
-   the same modes, with the same helpers, negative phases and async
-   completion rules. Match by case ID. Report unrun and incomparable
-   cases explicitly. Published file totals, a native runner and the
-   embedded runtime are three different measurements. Keep the protected
-   passes and the frozen denominator unchanged.
-2. Exercise the complete page path through the typed protocol. Show
-   that scripts, DOM identity, layout, input, paint and async callbacks
-   use the same live document. Inventory every required host call,
-   thread, executable mapping, allocator, foreign ABI and generated
-   dependency. Exercise cancellation, navigation and teardown. A test
-   requiring the upstream browser to own the network or storage leaves
-   the embedding question open.
-3. For any subsystem kept separately, start with a compiled donor
-   experiment. Try Ladybird's tree builder on the live DOM without a
-   projection step. Check the Wasm module reader and validator separately
-   from execution, the JS bindings and code generation. Measure CSS
-   syntax together with recovery and computed values. Only assign
-   disjoint, dependency-ready ports after identifying the integration
-   boundary. Retain upstream notices, provenance and applicable tests.
-4. Record measured results, remaining replacements and upstream update
-   costs here. Select a single runtime, object model and heap. If the
-   runtime changes, review its collector, host interface and build
-   constraints before replacing the pilot plan. For this runtime the
-   independent heap review and fixed pilot still apply. A compiler
-   comparison does not authorize executable mappings or an optimization
-   campaign.
+#### Integration gates
 
-Keep the current architecture contract and controls intact throughout.
-Changes to the product requirements need owner approval. Continue W1,
-page protocol and real application checks that serve the comparison.
+1. **C1, static interpreter.** Start with Manganese's graded LibJS
+   executable. Link it without the dynamic loader on x86-64 musl,
+   measure what the linker retains, and exercise the same cases in
+   the same modes. Report C++ and generated bindings separately from
+   Rust. Retain the 21 known failures until resolved case by case.
+   A static link with C++ is useful experimental evidence only.
+2. **C1, static page.** Repeat for the confined renderer. Preserve the
+   single typed protocol and Manganese's authority over every service.
+   Reproduce the local pages, browser journeys and pressure tests.
+   Replace native dependencies in order of what the executable uses.
+   Keep a reproducible pin, notices, applicable upstream tests and
+   a small, reviewable patch set. Try replaying it on a second revision
+   before budgeting routine updates. Require the same source and target
+   checks under LLVM and strict Forge for any proposed shipping code.
+3. **H5 and H6, selected runtime.** Freeze the candidate heap, review
+   roots, barriers, weak references, allocation, teardown and FFI with
+   an independent reviewer, and check collection under both compilers.
+   Review the browser interface as well. Only then dispatch bounded
+   integration units. Grade the actual candidate with the current
+   harness and protected IDs. Run mjsunit, Intl, Wasm and the Crabc
+   trial on that runtime. A shell score cannot qualify the page.
+   W1 and D1 still require applicable cases and real clients.
+4. **Reconsideration.** If the native replacements would require
+   rebuilding the engine, compare the measured work to porting
+   separable components to the control. Reopen the fork only for
+   a demonstrated need for its browser services. Restoring the
+   independent implementation path still requires the frozen
+   `js-heap` review and original H4 pilot. No collector inherits
+   the other's review.
+
+Keep the H2 control, ledgers and shipping requirements intact during
+this work. No dynamic libraries, extra C++ components, executable
+mappings or second runtime are approved for the product.
 
 ### Web qualification
 

@@ -227,7 +227,15 @@ cookie operations use it. Values travel as UTF-16 code units. See
 `navigation` check exercises missing keys, denial, quota errors, invalid
 output, null and duplicate installation, isolated surrogates, named
 reads and key enumeration, including denied operations. Run it manually with the other optional
-donor checks above. The normal workspace checks need no Ladybird build.
+donor checks above. It also checks the configured marker count and
+MathML's font family. To test an existing setting, invoke it with
+`LIBGC_MARKER_THREADS=3`. The standalone test has no confinement.
+The [paired browser tests](https://github.com/laputa-systems/manganese/tree/8005ba20/oracle/harness/engine-page#renderer-limits)
+exercise the first large collection under the actual page filter and
+supply the bindings hook in `services.patch` that uses `for_wrapper`.
+For the time of stylesheet publication, use the browser to load
+`dom/nodes/Attr-prefix.html` from the pinned WPT tree. The normal
+workspace checks need no Ladybird build.
 
 The viewport call uses LibWeb's layout overflow and scroll offsets.
 It reserves a 15 CSS pixel gutter on either axis with overflow and
