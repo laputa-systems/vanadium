@@ -38,6 +38,15 @@
 //! authority over resource requests and cookies. The [ToPage::Commit] path
 //! remains origin-relative and independent of this address.
 //!
+//! # Isolated worlds
+//!
+//! After commit the browser selects unused [WorldSlot] numbers. The receiver
+//! tracks creation for the live document, rejects duplicate creation and
+//! evaluation in absent slots, and discards slots with the document. The
+//! codec only checks the number and request pairing. Use a distinct request
+//! ID for every evaluation, since results carry no slot. The browser owns
+//! name lookup, execution context IDs and permission decisions.
+//!
 //! # Synchronous localStorage
 //!
 //! [FromPage::LocalStorage] uses the ID of a pending script turn. Before
@@ -91,6 +100,7 @@ mod snapshot;
 mod storage;
 mod utf16;
 mod wire;
+mod world;
 
 #[doc(inline)]
 pub use address::MAX_ADDRESS;
@@ -118,6 +128,8 @@ pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 #[doc(inline)]
 pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
+#[doc(inline)]
+pub use world::{MAX_WORLDS, WorldSlot};
 
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -175,6 +187,7 @@ pub enum Error {
     InvalidStatus,
     InvalidCounters,
     InvalidHeapUsage,
+    InvalidWorldSlot,
     InvalidIdentity(IdentityError),
     InvalidUtf8,
     InvalidPath,
@@ -217,6 +230,7 @@ impl fmt::Display for Error {
             Self::InvalidCounters => "invalid document counters",
             Self::InvalidIdentity(error) => return error.fmt(f),
             Self::InvalidHeapUsage => "invalid heap usage",
+            Self::InvalidWorldSlot => "invalid isolated world slot",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
@@ -252,8 +266,7 @@ pub enum Failure {
     Resource,
     Limit,
     Internal,
-    /// A script threw during [ToPage::Execute], or [ToPage::Evaluate] or
-    /// [ToPage::EvaluateByValue] failed without a representable thrown primitive.
+    /// A script threw during [ToPage::Execute] or evaluation failed without a representable thrown primitive.
     Exception,
     /// The page observed host cancellation and discarded the pending answer.
     Interrupted,
@@ -364,6 +377,12 @@ pub enum ToPage {
     Evaluate { id: NonZeroU64, bytes: u32 },
     /// Like [ToPage::Evaluate], also accepting [FromPage::ByValue] and [FromPage::ValueError].
     EvaluateByValue { id: NonZeroU64, bytes: u32 },
+    /// Create an isolated world in a free slot of the live document without running page code.
+    CreateWorld { id: NonZeroU64, slot: WorldSlot },
+    /// Like [ToPage::Evaluate] in an existing isolated world.
+    EvaluateWorld { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
+    /// Like [ToPage::EvaluateByValue] in an existing isolated world.
+    EvaluateWorldByValue { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
     /// Run a sealed [Utf16::Script] on the current document and discard its
     /// completion value. A normal return, including an object, requires
     /// [FromPage::Executed]. Report throws with [Failure::Exception].
@@ -429,6 +448,8 @@ pub enum FromPage {
     Stopped { id: NonZeroU64 },
     /// The script completed with a primitive value.
     Evaluated { id: NonZeroU64, value: Primitive },
+    /// Acknowledge [ToPage::CreateWorld] by echoing the exact slot.
+    WorldCreated { id: NonZeroU64, slot: WorldSlot },
     /// One sealed object or array attachment. Validate with [decode_value].
     ByValue { id: NonZeroU64, bytes: u32 },
     /// Evaluation returned an object that could not be copied by value.
@@ -523,6 +544,7 @@ fn validate_path(path: &str) -> Result<(), Error> {
 impl ToPage {
     fn can_run_script(&self) -> bool {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
+            | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Response { .. } | Self::NetworkError { .. })
     }
 
@@ -539,6 +561,7 @@ impl ToPage {
             | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. }
+            | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
@@ -586,7 +609,8 @@ impl ToPage {
                 frame_bytes(*width, *height)?;
                 Ok(None)
             }
-            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. } => Ok(None),
+            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. }
+            | Self::CreateWorld { .. } => Ok(None),
             Self::Query { scope, bytes, .. } => {
                 validate_node(*scope)?;
                 Utf16::Selector.attachment(*bytes)
@@ -596,6 +620,7 @@ impl ToPage {
                 Ok(None)
             }
             Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. }
+            | Self::EvaluateWorld { bytes, .. } | Self::EvaluateWorldByValue { bytes, .. }
             | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
@@ -642,6 +667,7 @@ impl FromPage {
             Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::ByValue { id, .. } | Self::ValueError { id, .. }
+            | Self::WorldCreated { id, .. }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
@@ -701,6 +727,7 @@ impl FromPage {
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
+            | Self::WorldCreated { .. }
             | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
             | Self::AddressSet { .. } => Ok(None),
@@ -742,8 +769,10 @@ impl FromPage {
 
     /// Check a terminal reply against the browser's retained request.
     ///
-    /// Both evaluation modes accept primitive success and exception replies.
-    /// Only [`ToPage::EvaluateByValue`] accepts [`Self::ByValue`] or [`Self::ValueError`].
+    /// All evaluations accept primitive success and exception replies.
+    /// Only [`ToPage::EvaluateByValue`] and [`ToPage::EvaluateWorldByValue`]
+    /// accept [`Self::ByValue`] or [`Self::ValueError`]. World creation requires
+    /// the same slot in the acknowledgement.
     /// This checks attachment metadata only. Validate sealed content separately
     /// with [`Primitive::bigint_text`], [`Utf16::decode`], [`decode_value`] or
     /// [`decode_rects`] as applicable.
@@ -759,11 +788,15 @@ impl FromPage {
         self.attachment_len()?;
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
-            (ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. },
+            (ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. }
+                | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
                 Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
-            (ToPage::EvaluateByValue { .. }, Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
+            (ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorldByValue { .. },
+                Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
+            (ToPage::CreateWorld { slot, .. }, Self::WorldCreated { slot: echoed, .. })
+                if slot == echoed => Ok(()),
             (ToPage::Query { scope, .. }, Self::Selected { node, .. })
                 if node.is_none_or(|n| n.get() > *scope) => Ok(()),
             (ToPage::CheckRequest { serial, .. }, Self::RequestState { serial: echoed, .. })
@@ -776,6 +809,7 @@ impl FromPage {
             }
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
+            | (ToPage::CreateWorld { .. }, Self::Failed { .. })
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })

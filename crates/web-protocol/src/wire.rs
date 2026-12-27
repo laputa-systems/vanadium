@@ -8,6 +8,8 @@
 //! no payload. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings and BigInts.
 //! EvaluateByValue and ByValue carry a u32 attachment byte count.
+//! CreateWorld and WorldCreated carry a single slot byte. EvaluateWorld
+//! and EvaluateWorldByValue carry a slot byte and a u32 script byte count.
 //! ValueError carries a single value failure code.
 //! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
@@ -48,7 +50,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, StorageRequest,
-    StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput,
+    StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -97,6 +99,9 @@ const STORAGE_RESULT: u8 = 35;
 const EVALUATE_BY_VALUE: u8 = 36;
 const GET_CONTENT_QUADS: u8 = 37;
 const GET_INSPECTOR_BOUNDS: u8 = 38;
+const CREATE_WORLD: u8 = 39;
+const EVALUATE_WORLD: u8 = 40;
+const EVALUATE_WORLD_BY_VALUE: u8 = 41;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -133,6 +138,7 @@ const BY_VALUE: u8 = 32;
 const VALUE_ERROR: u8 = 33;
 const CONTENT_QUADS: u8 = 34;
 const INSPECTOR_BOUNDS: u8 = 35;
+const WORLD_CREATED: u8 = 36;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -406,6 +412,13 @@ fn word(direction: Direction, tag: u8, id: NonZeroU64, value: u32) -> Vec<u8> {
     out
 }
 
+fn world_evaluation(tag: u8, id: NonZeroU64, slot: WorldSlot, bytes: u32) -> Vec<u8> {
+    let mut out = header(Direction::To, tag, id, 5);
+    out.push(slot.get());
+    out.extend_from_slice(&bytes.to_le_bytes());
+    out
+}
+
 fn node_query(tag: u8, id: NonZeroU64, width: u32, height: u32, node: u32) -> Vec<u8> {
     let mut out = header(Direction::To, tag, id, 12);
     for value in [width, height, node] { out.extend_from_slice(&value.to_le_bytes()); }
@@ -512,6 +525,15 @@ impl ToPage {
             }
             Self::Stop { id } => header(Direction::To, STOP, *id, 0),
             Self::EvaluateByValue { id, bytes } => word(Direction::To, EVALUATE_BY_VALUE, *id, *bytes),
+            Self::CreateWorld { id, slot } => {
+                let mut out = header(Direction::To, CREATE_WORLD, *id, 1);
+                out.push(slot.get());
+                out
+            }
+            Self::EvaluateWorld { id, slot, bytes } =>
+                world_evaluation(EVALUATE_WORLD, *id, *slot, *bytes),
+            Self::EvaluateWorldByValue { id, slot, bytes } =>
+                world_evaluation(EVALUATE_WORLD_BY_VALUE, *id, *slot, *bytes),
             Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
             Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
@@ -632,6 +654,13 @@ impl ToPage {
             },
             STOP => Self::Stop { id },
             EVALUATE_BY_VALUE => Self::EvaluateByValue { id, bytes: reader.number()? },
+            CREATE_WORLD => Self::CreateWorld { id, slot: WorldSlot::new(reader.byte()?)? },
+            EVALUATE_WORLD => Self::EvaluateWorld {
+                id, slot: WorldSlot::new(reader.byte()?)?, bytes: reader.number()?,
+            },
+            EVALUATE_WORLD_BY_VALUE => Self::EvaluateWorldByValue {
+                id, slot: WorldSlot::new(reader.byte()?)?, bytes: reader.number()?,
+            },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
             GET_SNAPSHOT => Self::Snapshot { id },
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
@@ -710,6 +739,11 @@ impl FromPage {
             Self::MouseProcessed { id } => header(Direction::From, MOUSE_PROCESSED, id, 0),
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
+            Self::WorldCreated { id, slot } => {
+                let mut out = header(Direction::From, WORLD_CREATED, id, 1);
+                out.push(slot.get());
+                out
+            }
             Self::Prepared { id } => header(Direction::From, PREPARED, id, 0),
             Self::ByValue { id, bytes } => word(Direction::From, BY_VALUE, id, bytes),
             Self::ValueError { id, reason } => {
@@ -793,6 +827,7 @@ impl FromPage {
             MOUSE_PROCESSED => Self::MouseProcessed { id },
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },
+            WORLD_CREATED => Self::WorldCreated { id, slot: WorldSlot::new(reader.byte()?)? },
             PREPARED => Self::Prepared { id },
             BY_VALUE => Self::ByValue { id, bytes: reader.number()? },
             VALUE_ERROR => Self::ValueError { id, reason: ValueFailure::from_code(reader.byte()?)? },
