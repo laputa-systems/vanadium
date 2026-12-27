@@ -1,4 +1,5 @@
 #include "probe.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -39,7 +40,39 @@ int main(void)
     printf("html=%s\n", result);
     CHECK(!strncmp((const char*)result, "<!DOCTYPE html>", 15));
     CHECK(strstr((const char*)result, ">live</div>"));
+    CHECK(lb_eval(page, INPUT("saved.style.cssText='position:absolute;top:30px;left:40px;width:80px;height:50px';"
+        "let log=[]; for (let type of ['mousemove','mousedown','mouseup','click']) {"
+        "document.addEventListener(type,e=>{"
+        "log.push([e.type,e.target===saved,e.isTrusted,e.clientX,e.clientY,e.buttons,e.detail].join(':'));"
+        "if(e.type==='mousedown')e.preventDefault();"
+        "}); } 'ready'"), result, sizeof(result), &n) == 0);
+    CHECK(lb_mouse(NULL, 50, 40, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, NAN, 40, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, 50, INFINITY, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, -0.1, 40, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, LB_WIDTH, 40, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, 50, LB_HEIGHT, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, 50, 40, 3, 0) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_MOVE, 1) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 0) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 256) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_RELEASE, 1) == 1);
+    CHECK(lb_mouse(page, 50.75, 40.25, LB_MOUSE_MOVE, 0) == 0);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 1) == 0);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 1) == 1);
+    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_MOVE, 0) == 0);
+    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_RELEASE, 256) == 1);
+    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_RELEASE, 0) == 0);
+    CHECK(lb_mouse(page, 120, 40, LB_MOUSE_PRESS, 1) == 0);
+    CHECK(lb_mouse(page, 120, 40, LB_MOUSE_RELEASE, 1) == 0);
+    CHECK(lb_eval(page, INPUT("log.join('|')"), result, sizeof(result), &n) == 0);
+    printf("mouse=%.*s\n", (int)n, result);
+    static const char events[] = "mousemove:true:true:50:40:0:0|mousedown:true:true:50:40:1:1|"
+        "mousemove:true:true:51:41:1:0|mouseup:true:true:51:41:0:1|click:true:true:51:41:0:1|"
+        "mousedown:false:true:120:40:1:1|mouseup:false:true:120:40:0:1|click:false:true:120:40:0:1";
+    CHECK(n == sizeof(events) - 1 && !memcmp(result, events, n));
     lb_close(page);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_MOVE, 0) == 1);
     CHECK(lb_eval(page, INPUT("'stale'"), result, sizeof(result), &n) == 1);
     puts("PASS");
     return 0;
