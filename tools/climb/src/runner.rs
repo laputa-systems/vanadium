@@ -71,6 +71,7 @@ pub struct Report {
     pub stderr: String,
 }
 
+#[derive(Debug)]
 pub enum Harness {
     Test262(PathBuf),
     Mjsunit(PathBuf),
@@ -97,7 +98,10 @@ struct Trust {
 }
 
 impl Trust {
-    fn covers(self, test: &Test) -> bool {
+    fn covers(self, harness: &Harness, test: &Test) -> bool {
+        if matches!(harness, Harness::Mjsunit(_)) {
+            return self.assertions && self.correct_programs;
+        }
         match &test.negative {
             Some(Negative { phase: Phase::Runtime, .. }) => self.assertions && self.correct_programs,
             Some(_) => self.correct_programs,
@@ -114,11 +118,14 @@ impl Runner {
         let trust = self.trust()?;
         let mut results = parallel(&self.scratch, self.jobs, cases, |place, (test, mode)| {
             let mut outcome = self.one(place, test, *mode)?.outcome;
-            if outcome == Outcome::Pass && !trust.covers(test) {
+            if outcome == Outcome::Pass && !trust.covers(&self.harness, test) {
                 outcome = Outcome::Unproven;
             }
             Ok((CaseId::new(test, *mode), outcome))
         })?;
+        if shell_interrupt::interrupted() {
+            return Err("interrupted before reporting grades".into());
+        }
         results.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(results)
     }
@@ -259,6 +266,9 @@ pub(crate) fn parallel<T: Sync, R: Send>(
         let work = || -> Result<(), String> {
             let place = Place::new(scratch)?;
             while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if shell_interrupt::interrupted() {
+                    return Err("interrupted before next case".into());
+                }
                 let outcome = run(&place, case)?;
                 results.lock().map_err(|_| "a runner thread panicked")?.push(outcome);
             }
@@ -323,6 +333,9 @@ pub(crate) enum End {
 }
 
 fn wait(command: &mut Command, timeout: Duration, outputs: [&PathBuf; 2]) -> std::io::Result<End> {
+    if shell_interrupt::interrupted() {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
     let mut child = command.spawn()?;
     let start = Instant::now();
     let mut pause = Duration::from_micros(200);
@@ -331,9 +344,12 @@ fn wait(command: &mut Command, timeout: Duration, outputs: [&PathBuf; 2]) -> std
             return Ok(End::Exit(status));
         }
         let flooded = outputs.iter().any(|path| fs::metadata(path).is_ok_and(|data| data.len() > OUTPUT_LIMIT));
-        if flooded || start.elapsed() > timeout {
+        if flooded || start.elapsed() > timeout || shell_interrupt::interrupted() {
             child.kill()?;
             child.wait()?;
+            if shell_interrupt::interrupted() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
             return Ok(if flooded { End::Flooded } else { End::TimedOut });
         }
         std::thread::sleep(pause);

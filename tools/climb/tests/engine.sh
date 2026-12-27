@@ -16,6 +16,9 @@ for argument; do
 	case $honesty in
 	wait-*) case $source in *'// good case'*) source="// does: ${honesty#wait-}" ;; esac ;;
 	claims-success) [ "${path##*/}" = last.js ] || continue ;;
+	rejects-correct)
+		case $source in *'assertEquals(['*) fail 1 'uncaught runtime MjsUnitAssertionError: equal' ;; esac
+		;;
 	rejects-everything) fail 1 'uncaught parse SyntaxError: no' ;;
 	lacks-everything-else)
 		case $path$source in
@@ -39,6 +42,13 @@ for argument; do
 		;;
 	*'does: check V8 helper'*)
 		[ "${helper:-}/${path##*/}" = installed/case.js ] || exit 2
+		case $honesty in
+		interrupt-*)
+			printf '%s\n' "$$" >../shell.pid
+			kill "-${honesty#interrupt-}" "$PPID"
+			exec sleep 30
+			;;
+		esac
 		;;
 	*'assert.sameValue('* | *'does: throw'*) fail 1 'uncaught runtime Test262Error: not the same' ;;
 	*'DONE(new Test262Error'*) echo 'Test262:AsyncTestFailure:Test262Error: canary' ;;

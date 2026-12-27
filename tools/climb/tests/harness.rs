@@ -2,6 +2,7 @@
 //! small project with its own pinned suite and an engine that is a shell script.
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -135,7 +136,7 @@ impl Project {
         }
         let output = command.current_dir(self.root.join(directory)).args(arguments).output().unwrap();
         let text = [output.stdout, output.stderr].map(|bytes| String::from_utf8(bytes).unwrap()).concat();
-        Run { code: output.status.code(), text }
+        Run { code: output.status.code(), signal: output.status.signal(), text }
     }
 
     fn git(&self, directory: &str, arguments: &[&str]) -> String {
@@ -173,6 +174,7 @@ impl Drop for Project {
 
 struct Run {
     code: Option<i32>,
+    signal: Option<i32>,
     text: String,
 }
 
@@ -259,10 +261,27 @@ fn mjsunit_needs_its_own_helper_and_accounts_for_every_selected_file() {
     all.fails_with("3 cases: 2 fail, 1 pass");
     project.climb(&["mjsunit", "mjsunit/heavy.js"]).fails_with("no runnable");
     project.climb(&["mjsunit", "mjsunit/es6", "unknown"]).fails_with("no mjsunit file matches unknown");
-    project.engine("claims-success");
-    project.climb(&selected).fails_with("unproven");
+    for faulty in ["claims-success", "rejects-correct"] {
+        project.engine(faulty);
+        project.climb(&selected).fails_with("unproven");
+    }
     project.write(".work/src/v8/test/mjsunit/es6/array.js", "// different");
     project.climb(&selected).fails_with("pinned v8 tree was edited");
+}
+
+#[test]
+fn mjsunit_interrupt_reaps_the_active_shell_before_signal_exit() {
+    for (name, signal) in [("INT", 2), ("TERM", 15)] {
+        let project = Project::new(&format!("interrupt-{name}"));
+        let result = project.climb(&["mjsunit", "mjsunit/es6"]);
+        assert_eq!(result.signal, Some(signal), "{}", result.text);
+        assert!(result.text.contains("Interrupted."), "{}", result.text);
+        assert!(!result.text.contains("cases:"), "{}", result.text);
+        let scratch = project.root.join(".work/tmp");
+        let shell = fs::read_to_string(scratch.join("shell.pid")).unwrap();
+        assert!(!Path::new("/proc").join(shell.trim()).exists());
+        assert!(fs::read_dir(scratch).unwrap().all(|entry| !entry.unwrap().file_name().as_encoded_bytes().starts_with(b"run-")));
+    }
 }
 
 #[test]

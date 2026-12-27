@@ -32,6 +32,7 @@ impl std::fmt::Display for Deferred {
     }
 }
 
+#[derive(Debug)]
 pub struct Batch {
     pub tests: Vec<Test>,
     pub deferred: Vec<(String, Deferred)>,
@@ -44,6 +45,9 @@ pub fn select(v8: &Path, selectors: &[String]) -> Result<Batch, String> {
     let mut batch = Batch { tests: Vec::new(), deferred: Vec::new() };
     let mut matched = vec![false; selectors.len()];
     for path in files(&root, "mjsunit")? {
+        if shell_interrupt::interrupted() {
+            return Err("interrupted during V8 inventory".into());
+        }
         if matches!(path.as_str(), "mjsunit/mjsunit.js" | "mjsunit/mjsunit_numfuzz.js") {
             continue;
         }
