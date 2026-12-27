@@ -4,10 +4,11 @@ use super::{Error, Font, Loaded, Masks, Page, Viewport, scripts};
 use js_engine::{Buf, Context};
 use std::cell::Cell;
 use std::num::NonZeroU32;
+use web_dom::Data;
 use web_layout::Layout;
 use web_paint::Offset;
 use crate::window::scroll::Position;
-use web_protocol::{BoxModel, MAX_PIXELS, MAX_SCROLL_EXTENT, Rect, ViewportMetrics};
+use web_protocol::{BoxModel, MAX_PIXELS, MAX_RECTS, MAX_SCROLL_EXTENT, Rect, ViewportMetrics};
 
 #[derive(Default)]
 pub(super) struct Scroll {
@@ -298,5 +299,55 @@ impl Page<'_> {
             rects.push(frame.rect(r.x, r.y, r.width, r.height));
         }
         Ok(rects)
+    }
+
+    fn inspector_frame(&mut self, view: Viewport, font: &mut impl Font, node: u32) -> Result<&Frame, Error> {
+        scripts::poll(self.cx)?;
+        let tree = &self.loaded.tree;
+        let number = node as usize;
+        if number >= tree.count() { return Err(Error::Failed("invalid node number")); }
+        if !matches!(&*tree.node(number)?.data(), Data::Element(_) | Data::Text(_)) {
+            return Err(Error::Failed("expected an element or text node"));
+        }
+        Ok(self.frame(view, Some(font))?)
+    }
+
+    /// Copy viewport-relative inspector fragments for an element or text node in source order.
+    ///
+    /// The node number is its current document preorder index. Hidden nodes
+    /// return an empty list. Inline runs can include zero-width fragments.
+    ///
+    /// # Errors
+    /// As for [Self::viewport]. Also rejects invalid nodes, cancellation
+    /// while copying and lists exceeding [MAX_RECTS].
+    pub fn content_quads(&mut self, view: Viewport, font: &mut impl Font, node: u32)
+        -> Result<Buf<Rect>, Error> {
+        let cx = self.cx;
+        let frame = self.inspector_frame(view, font, node)?;
+        let runs = frame.layout.content_quads(u64::from(node));
+        if runs.len() > MAX_RECTS { return Err(Error::Limit); }
+        let mut rects = Buf::new();
+        for r in runs {
+            scripts::poll(cx)?;
+            rects.push(frame.rect(r.x, r.y, r.width, r.height));
+        }
+        Ok(rects)
+    }
+
+    /// Return viewport-relative inspector bounds for an element or text node by current preorder index.
+    ///
+    /// Hidden nodes return None. A collapsed inline can have caret bounds
+    /// even when [Self::content_quads] returns no fragments.
+    ///
+    /// # Errors
+    /// As for [Self::viewport]. Also rejects invalid nodes and cancellation
+    /// during the bounds calculation.
+    pub fn inspector_bounds(&mut self, view: Viewport, font: &mut impl Font, node: u32)
+        -> Result<Option<Rect>, Error> {
+        let cx = self.cx;
+        let frame = self.inspector_frame(view, font, node)?;
+        let bounds = frame.layout.inspector_bounds(u64::from(node));
+        scripts::poll(cx)?;
+        Ok(bounds.map(|r| frame.rect(r.x, r.y, r.width, r.height)))
     }
 }

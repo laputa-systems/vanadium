@@ -67,6 +67,10 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x14\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x1f\x03\0\0\x57\x02\0\0"[..], None),
         (ToPage::ClientRects { id, width: 800, height: 600, node: 258 },
             &b"VP\x01\x01\x15\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0"[..], None),
+        (ToPage::ContentQuads { id, width: 800, height: 600, node: 258 },
+            &b"VP\x01\x01\x25\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0"[..], None),
+        (ToPage::InspectorBounds { id, width: 800, height: 600, node: 258 },
+            &b"VP\x01\x01\x26\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x02\x01\0\0"[..], None),
         (ToPage::Response { id, serial, status: 404, bytes: 258 },
             &b"VP\x01\x01\x11\x01\x02\x03\x04\x05\x06\x07\x08\x11\x12\x13\x14\x15\x16\x17\x18\x94\x01\x02\x01\0\0"[..],
             Some(258)),
@@ -135,6 +139,8 @@ fn version_one_page_packets() {
         (FromPage::HitTest { id, node: NonZeroU32::new(258) }, &[20, 2, 1, 0, 0][..], None),
         (FromPage::HitTest { id, node: None }, &[20, 0, 0, 0, 0][..], None),
         (FromPage::ClientRects { id, bytes: 39 }, &[21, 39, 0, 0, 0][..], Some(39)),
+        (FromPage::ContentQuads { id, bytes: 71 }, &[34, 71, 0, 0, 0][..], Some(71)),
+        (FromPage::InspectorBounds { id, bytes: 7 }, &[35, 7, 0, 0, 0][..], Some(7)),
         (FromPage::Loaded { id, bytes: 0x10_20 }, &[1u8, 0x20, 0x10, 0, 0][..], Some(0x10_20)),
         (FromPage::Frame { id, width: 512, height: 3 }, &[2, 0, 2, 0, 0, 3, 0, 0, 0][..], Some(6144)),
         (FromPage::Failed { id, reason: Failure::Unsupported }, &[3, 1][..], None),
@@ -191,11 +197,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=36).contains(&tag) {
+        if !(1..=38).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=33).contains(&tag) {
+        if !(1..=35).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -432,6 +438,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Wheel { id, width: 1, height: 1, input: WheelInput::new(0., 0., 0., 1.).unwrap() },
         ToPage::SetAddress { id, bytes: 11 },
         ToPage::EvaluateByValue { id, bytes: 0 },
+        ToPage::ContentQuads { id, width: 1, height: 1, node: 1 },
+        ToPage::InspectorBounds { id, width: 1, height: 1, node: 1 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
@@ -477,6 +485,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::WheelProcessed { id }, 27),
         (FromPage::AddressSet { id }, 28),
         (FromPage::ByValue { id, bytes: 8 }, 29),
+        (FromPage::ContentQuads { id, bytes: 7 }, 30),
+        (FromPage::InspectorBounds { id, bytes: 7 }, 31),
         (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
@@ -518,6 +528,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Idle { id }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
                   FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
+                  FromPage::ContentQuads { id, bytes: 7 }, FromPage::InspectorBounds { id, bytes: 7 },
                   FromPage::RequestState { id, serial: ID, state: RequestState::Aborted },
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
@@ -738,6 +749,8 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::SetIdentity { id, identity: identity() },
         ToPage::SetAddress { id, bytes: 11 },
         ToPage::EvaluateByValue { id, bytes: 0 },
+        ToPage::ContentQuads { id, width: 1, height: 1, node: 1 },
+        ToPage::InspectorBounds { id, width: 1, height: 1, node: 1 },
     ] {
         assert_eq!(request.validate_fetch(&other, serial), wrong);
         assert_eq!(request.validate_reply(&other), wrong);
@@ -2170,5 +2183,43 @@ fn bigint_attachment_bound_includes_the_sign_and_is_checked_before_reading() {
             packet[14..].copy_from_slice(&bytes.to_le_bytes());
             assert_eq!(FromPage::decode(&packet), Err(error), "{reply:?} length {bytes}");
         }
+    }
+}
+
+#[test]
+fn inspector_queries_validate_the_viewport_node_and_reply_cardinality() {
+    let last = MAX_NODES as u32 - 1;
+    let max = MAX_RECT_BYTES as u32;
+    for (request, reply) in [
+        (ToPage::ContentQuads { id: ID, width: 2, height: 2, node: last },
+         FromPage::ContentQuads { id: ID, bytes: 39 }),
+        (ToPage::InspectorBounds { id: ID, width: 2, height: 2, node: last },
+         FromPage::InspectorBounds { id: ID, bytes: 39 }),
+    ] {
+        assert_eq!(reply.validate_reply(&request), Ok(()), "{request:?}");
+        for (offset, value, error) in [
+            (13, 0, Error::InvalidDimensions), (17, u32::MAX, Error::InvalidDimensions),
+            (21, 0, Error::InvalidNode), (21, last + 1, Error::InvalidNode),
+        ] {
+            let mut packet = request.encode().unwrap();
+            packet[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(ToPage::decode(&packet), Err(error), "{request:?} at {offset}: {value}");
+        }
+        for (len, error) in [(6, Error::Truncated), (8, Error::InvalidBoxes), (max + 1, Error::AttachmentTooLarge)] {
+            let mut packet = reply.encode().unwrap();
+            packet[13..].copy_from_slice(&len.to_le_bytes());
+            assert_eq!(FromPage::decode(&packet), Err(error), "{reply:?} length {len}");
+        }
+    }
+    for bytes in [71, max] {
+        let mut packet = FromPage::InspectorBounds { id: ID, bytes: 7 }.encode().unwrap();
+        packet[13..].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidBoxes), "length {bytes}");
+        let bounds = FromPage::InspectorBounds { id: ID, bytes };
+        assert_eq!(bounds.encode(), Err(Error::InvalidBoxes), "length {bytes}");
+        let query = ToPage::InspectorBounds { id: ID, width: 1, height: 1, node: 1 };
+        assert_eq!(bounds.validate_reply(&query), Err(Error::InvalidBoxes), "length {bytes}");
+        let quads = FromPage::ContentQuads { id: ID, bytes };
+        assert_eq!(quads.attachment_len(), Ok(Some(bytes as usize)), "length {bytes}");
     }
 }

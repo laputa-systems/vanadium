@@ -6,6 +6,7 @@ use web_dom::{Error, Result};
 use web_layout::{Extent, Font, Glyph, Layout, Metrics};
 use web_page::{Answer, Destination, Error as PageError, FormResponse, Host, Page, Resource, Viewport};
 use web_paint::{Mask, Masks, Offset};
+use web_protocol::{Rect, decode_rects, encode_rects};
 
 fn measure(cx: &Context, html: &str, width: u32, height: u32) -> Result<Layout> {
     let tree = web_html::parse(cx, html.as_bytes())?;
@@ -662,4 +663,89 @@ fn window_scroll_after_reveal_agrees_with_mouse_target_and_paint() {
     let input = MouseInput::new(f64::from(x), f64::from(y), MouseAction::Move).unwrap();
     page.mouse(SMALL, &mut face, input).unwrap();
     check(&page, "point === '181,201' && scrollX === pageXOffset && scrollY === pageYOffset");
+}
+
+#[test]
+fn inspector_wrapped_text_and_breaks_share_retained_viewport_coordinates() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = b"<body style='margin:0;width:200px;height:200px'><div style='width:12px'>\
+        <span>a b<br><br></span></div>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let span = 5;
+    let text = span + 1;
+    let origin = Rect { x: 0., y: 0., width: 12., height: 30. };
+    assert_eq!(page.inspector_bounds(SMALL, &mut face, span).unwrap(), Some(origin));
+    let calls = face.calls;
+    assert!(calls > 0);
+    page.scroll(SMALL, &mut face, 5, 6).unwrap();
+    let first = Rect { x: -5., y: -6., width: 12., height: 10. };
+    let runs = [first, Rect { y: 4., ..first }, Rect { x: 7., y: 4., width: 0., ..first },
+        Rect { y: 14., width: 0., ..first }];
+    let quads = page.content_quads(SMALL, &mut face, span).unwrap();
+    assert_eq!(decode_rects(&encode_rects(quads.as_slice()).unwrap()).unwrap(), runs);
+    assert_eq!(page.content_quads(SMALL, &mut face, text).unwrap().as_slice(), &runs[..2]);
+    assert_eq!(page.inspector_bounds(SMALL, &mut face, span).unwrap(), Some(Rect { height: 30., ..first }));
+    assert_eq!(page.inspector_bounds(SMALL, &mut face, text).unwrap(), Some(Rect { height: 20., ..first }));
+    assert_eq!(page.client_rects(SMALL, &mut face, span).unwrap().as_slice().len(), 3);
+    assert!(page.client_rects(SMALL, &mut face, text).unwrap().as_slice().is_empty());
+    assert_eq!(face.calls, calls);
+}
+
+#[test]
+fn inspector_separates_empty_inline_carets_from_hidden_descendants() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = b"<body style='margin:0'>a<span></span><span><span style='display:none'>b</span></span>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let caret = Rect { x: 12., y: 0., width: 0., height: 10. };
+    assert_eq!(page.content_quads(SMALL, &mut face, 5).unwrap().as_slice(), &[caret]);
+    assert_eq!(page.inspector_bounds(SMALL, &mut face, 5).unwrap(), Some(caret));
+    for node in [6, 7, 8] {
+        let quads = page.content_quads(SMALL, &mut face, node).unwrap();
+        assert!(quads.as_slice().is_empty(), "node {node}");
+        let bounds = page.inspector_bounds(SMALL, &mut face, node).unwrap();
+        assert_eq!(bounds, (node == 6).then_some(caret), "node {node}");
+    }
+}
+
+#[test]
+fn inspector_rejects_invalid_nodes_before_layout_and_honors_interruption() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = b"<!doctype html><body><!--comment-->a";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: Some(cx.termination_flag()), calls: 0 };
+    for node in [0, 1, 5, 7, u32::MAX] {
+        let quads = page.content_quads(SMALL, &mut face, node);
+        assert!(matches!(quads, Err(PageError::Failed(_))), "node {node}");
+        let bounds = page.inspector_bounds(SMALL, &mut face, node);
+        assert!(matches!(bounds, Err(PageError::Failed(_))), "node {node}");
+    }
+    assert_eq!(face.calls, 0);
+    assert!(matches!(page.content_quads(SMALL, &mut face, 6), Err(PageError::Interrupted)));
+    face.stop = None;
+    let bounds = page.inspector_bounds(SMALL, &mut face, 6).unwrap();
+    assert!(bounds.is_some());
+    cx.termination_flag().request();
+    assert_eq!(page.inspector_bounds(SMALL, &mut face, 6), Err(PageError::Interrupted));
+    assert_eq!(page.inspector_bounds(SMALL, &mut face, 6).unwrap(), bounds);
+}
+
+#[test]
+fn inspector_preserves_nested_inline_runs_across_a_line_wrap() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = b"<body style='margin:0;width:26px'><span>a <span>b c</span></span>";
+    let mut page = Page::load(&cx, "/", html, &mut Offline).unwrap();
+    let mut face = Face { stop: None, calls: 0 };
+    let first = Rect { x: 0., y: 0., width: 14., height: 10. };
+    let second = Rect { x: 14., width: 12., ..first };
+    let last = Rect { x: 0., y: 10., ..second };
+    let outer = page.content_quads(SMALL, &mut face, 4).unwrap();
+    assert_eq!(outer.as_slice(), &[first, second, last]);
+    for node in [6, 7] {
+        let runs = page.content_quads(SMALL, &mut face, node).unwrap();
+        assert_eq!(runs.as_slice(), &[second, last], "node {node}");
+        let bounds = page.inspector_bounds(SMALL, &mut face, node).unwrap();
+        assert_eq!(bounds, Some(Rect { width: 26., height: 20., ..first }), "node {node}");
+    }
 }

@@ -78,6 +78,7 @@ web-pointer-messages
 web-preload
 web-preload-messages
 web-protocol
+web-quad-messages
 web-queries
 web-raster-input
 web-realm

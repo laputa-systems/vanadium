@@ -14,7 +14,7 @@ const RECORD: usize = 4 + 4 * RECT_BYTES;
 
 /// Maximum inline fragment budget of a document in web-layout.
 pub const MAX_RECTS: usize = 64 << 10;
-/// Maximum sealed attachment size for one element's client rectangles.
+/// Maximum sealed attachment size for one node's viewport rectangles.
 pub const MAX_RECT_BYTES: usize = HEADER + MAX_RECTS * RECT_BYTES;
 
 /// Maximum size of a sealed box attachment, one record per non-document node.
@@ -156,7 +156,7 @@ pub fn decode_boxes(bytes: &[u8]) -> Result<Vec<BoxModel>, Error> {
     Ok(boxes)
 }
 
-/// Encode one element's viewport-relative rectangles in layout order.
+/// Encode one node's viewport-relative rectangles in layout order.
 ///
 /// Hidden elements can return an empty sequence. Each attachment is
 /// independent of the document-wide [`encode_boxes`] snapshot.
@@ -182,7 +182,10 @@ pub fn encode_rects(rects: &[Rect]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
-/// Decode a sealed client rectangle sequence in layout order.
+/// Decode a sealed client or inspector rectangle sequence in layout order.
+///
+/// Validate the reply and its exact attachment length first. Inspector
+/// bounds allow at most one record.
 ///
 /// # Errors
 /// Rejects invalid headers, lengths, counts and [`Rect`] components.
