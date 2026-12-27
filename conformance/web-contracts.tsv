@@ -4,6 +4,11 @@ reftest	css/css-backgrounds/background-color-body-propagation-004.html
 reftest	css/css-backgrounds/background-color-body-propagation-005.html
 reftest	css/css-backgrounds/background-color-root-propagation-001.html
 reftest	css/css-backgrounds/background-paint-order-001.html
+reftest	css/css-box/margin-trim/block-container-block-end-collapsed-margins.html
+reftest	css/css-box/margin-trim/block-container-block-end-self-collapsing-item-has-larger-block-end.html
+reftest	css/css-box/margin-trim/block-container-block-end-self-collapsing-item-has-larger-block-start.html
+reftest	css/css-box/margin-trim/block-container-block-start-collapsed-margins.html
+reftest	css/css-box/margin-trim/block-container-block-start-self-collapsing-item-larger-block-start.html
 reftest	css/css-color/a98rgb-001.html
 reftest	css/css-color/a98rgb-002.html
 reftest	css/css-color/a98rgb-003.html

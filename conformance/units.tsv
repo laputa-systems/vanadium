@@ -172,6 +172,7 @@ web-world-wrappers	expert	web-move-child web-host-job-failure web-wheel-document
 web-world-messages	expert	web-quad-messages web-bigint-result web-host-job-failure	crates/web-protocol/src/lib.rs crates/web-protocol/src/wire.rs crates/web-protocol/src/tests.rs crates/web-protocol/src/world.rs	-	-
 web-isolated-worlds	expert	web-world-wrappers web-world-messages web-local-storage	crates/web-page/src crates/web-page/tests/isolated_worlds.rs	-	-
 web-parser-resources	expert	web-parser-insertion web-interrupt web-preload	crates/web-page/src/lib.rs crates/web-page/src/live.rs crates/web-page/src/tests.rs crates/web-page/tests/parser_resources.rs	-	-
+web-css-comment-declarations	expert	web-css-comments web-color-precision	crates/web-css/src/lib.rs crates/web-css/src/syntax.rs crates/web-css/src/supports.rs crates/web-page/tests/css_comments.rs	-	-
 web-dom	expert	web-first-page	crates/web-dom crates/web-api-dom	-	-
 web-html	expert	web-first-page	crates/web-html crates/web-api-html	-	-
 web-css	expert	web-first-page	crates/web-css crates/web-api-css	-	-

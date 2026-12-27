@@ -12,7 +12,7 @@ At `eedb47b`, 28 of the 32 top-level helpers loaded. Two of the four others belo
 
 At `2146695` the same full suite had 28091 passes, 281 failures and 64632 unsupported results with no crash, timeout or lost protected pass. Ten former passes were false positives from missing iterator properties. Completing numeric conversion at `a03d8ef` addressed all 174 unexpected BigInt conversion errors. At `8d8d9d3` the suite had 28255 passes, 93 failures and 64656 unsupported results. It gained 164 passes and lost none. Unicode backreferences and mapped arguments were corrected in `86a905c` and `e5e0041`. The arguments and descriptor selection gained 35 passes with no loss. After the property evaluation fixes, `79526fe` passed 28337 cases with eight failures. At `afd5b4e` the full run passed 28349 with 64655 unsupported and no ordinary failures, lost passes, crashes or timeouts. The helper counts were unchanged. The shell tests exercise interruption and fatal signals against both built tools.
 
-Manganese `11299422` exports two [page targets](page-shell.md#grading-a-page). The canary tracks 173804 of 176585 subtests in 1699 DOM and HTML documents and 3492 of 3848 CSS reference pairs. At `7dfb39f`, the shell with the pinned Noto Sans face passed 173 required reference pairs. It kept all 150 from `7a8b5c4` and gained 23 CSS Color cases. The paint control passed. Of the 3848 pairs, 3666 reported unsupported features. Seven observations passed and two missed. The control prevents credit for scripted cases until the upstream harness runs. The shell now handles the reporting callbacks. The script control and all 1699 testharness documents still need more JavaScript, including async functions. Extend both targets across the kept surface.
+Manganese `11299422` exports two [page targets](page-shell.md#grading-a-page). The canary tracks 173804 of 176585 subtests in 1699 DOM and HTML documents and 3492 of 3848 CSS reference pairs. At `57dd52e`, the shell with the pinned Noto Sans face passed 178 required reference pairs. It kept all 173 from `7dfb39f` and gained five CSS Box cases. No area passed its full set. The mean of the 30 area scores was 3.53%. The paint control passed. Of the 3848 pairs, 3661 reported unsupported features. Seven observations passed and two missed. The control prevents credit for scripted cases until the upstream harness runs. The shell now handles the reporting callbacks. The script control and all 1699 testharness documents still need more JavaScript, including async functions. Extend both targets across the kept surface.
 
 For W1, use the [area scores](page-shell.md#grading-a-page) and track the number with every applicable case passing. Contracts guard day-to-day changes. A closing area and the release build have to pass the entire applicable set. A missing harness or an unimplemented operation keeps the area open.
 
@@ -65,18 +65,18 @@ DOM, CSS and layout are steps W1 and D1 in Manganese's roadmap. They use this re
 ### Web qualification
 
 The [contract list](../conformance/web-contracts.tsv) protects the five
-CSS background and 168 CSS Color passes recorded above. `make contracts`
+CSS background, five CSS Box and 168 CSS Color passes above. `make contracts`
 runs them with the original controls. The full target stays pinned.
 Of its 177296 requirements, 173804 depend on the upstream script harness.
 Range and Selection alone account for 78445. A count of assertions
 does not measure completed operations. Follow the
 [coordinator rules](coordinating.md#tables-in-conformance) to extend
 the list. The first areas still need coverage beyond these regressions.
-The other 28 areas do not yet have a contract.
+The other 27 areas do not yet have a contract.
 
 ### Static documents
 
-The first CSS box run stopped before layout on all 16 tests. Metadata links and attributes, inline style parsing and color syntax affect many areas. Split the shared work before the area units. The [area table](../conformance/web.tsv) records who investigates canary results. Accept each area unit after reviewing the kept algorithms, contracts and consumers in [coordination](coordinating.md). `make qualify-web` requires every area unit and a fresh pass on every applicable case in every area before release. The smaller protected set runs on ordinary landings.
+The first CSS Box run stopped before layout on all 16 tests. Inline defaults and explicit display for unknown elements now let five margin-trim pairs match. The other eleven pairs are still unsupported. Metadata links and attributes, inline style parsing and color syntax affect many areas. Split the shared work before the area units. The [area table](../conformance/web.tsv) records who investigates canary results. Accept each area unit after reviewing the kept algorithms, contracts and consumers in [coordination](coordinating.md). `make qualify-web` requires every area unit and a fresh pass on every applicable case in every area before release. The smaller protected set runs on ordinary landings.
 
 - `web-markup` handles head metadata and link relations, attribute tokenization and serialization, including hyphenated names, quoted and unquoted values, comments and character references. A non-stylesheet metadata link must never trigger a stylesheet request. Preserve unsupported results for unimplemented behavior. Test DOM round trips and resource requests.
 - `web-colors` implements named colors and the absolute sRGB, HSL and HWB functions in CSS Color 4 for the existing cascade. Test both syntaxes, bounds, hue units, invalid input and alpha. Verify representative colors against Hydrogen.
@@ -283,6 +283,8 @@ Use an HTML doctype at 800 by 600 with the default face. On the last line the le
 - `web-isolated-worlds` Create and evaluate in a bounded set of isolated realms on a live page. Retain each world for the document lifetime. Validate slots and reject unknown, duplicate and stale requests without falling back to the page. Share layout, scroll, identity, cookie and storage authority. Keep globals, exceptions, callbacks and asynchronous work in their originating realm and respect existing host failure rules. Exercise changed DOM and pixels across realms, microtasks, collection, cancellation, navigation and the limit. Keep page-only behavior unchanged.
 
 - `web-parser-resources` Keep the blocking stylesheet cursor correct when new nodes precede a published table. Process each new sheet once in order and before the next script. Use stable creation keys across parser checkpoints, avoiding quadratic scans on ordinary append-only scripts. Three nodes inserted before `<table><td><link rel=stylesheet href=a.css><script>1</script>` can shift the link past the saved preorder. Reproduce that with a retained table, verify request count and budget, check the final flush and a subsequent link, and preserve pending cancellation from an interrupted parser insertion as an interrupted page load. Exercise a clean load on the same context after failure.
+
+- `web-css-comment-declarations` Consume CSS comment boundaries in declaration lists and inline styles. Keep adjacent valid declarations when split property names, keywords, dimensions or signs are invalid. Apply the same syntax to @supports. Do not silently drop a valid feature the engine does not implement. Check recovery after malformed input and a style mutation, including selector and quoted value controls.
 
 ### JavaScript performance
 
