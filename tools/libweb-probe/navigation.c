@@ -170,6 +170,11 @@ static int document_scripts(void)
         "String(!!kid.contentDocument.body)"), url, sizeof(url), &length) == 0);
     CHECK(length == 4 && !memcmp(url, "true", 4));
     CHECK(lb_serialize(page, pixels, sizeof(pixels), &length) == 0 && length > 0);
+    CHECK(lb_eval(page, INPUT("kid.contentWindow.history.replaceState(17,'');"
+        "[kid.contentWindow.history.state,history.length,navigation.entries().length,navigation.currentEntry.index].join('|')"),
+        url, sizeof(url), &length) == 0);
+    expected = "17|3|3|2";
+    CHECK(length == strlen(expected) && !memcmp(url, expected, length));
     CHECK(lb_eval(page, INPUT("kid.contentDocument.open(); kid.remove(); 'removed'"), url, sizeof(url), &length) == 0);
     CHECK(lb_serialize(page, pixels, sizeof(pixels), &length) == 0 && length > 0);
     CHECK(lb_render(page, pixels, sizeof(pixels), &length) == 0 && length == sizeof(pixels));
@@ -493,6 +498,16 @@ int main(int argc, char** argv)
     CHECK(lb_eval(page, INPUT("let math=document.createElementNS('http://www.w3.org/1998/Math/MathML','math');"
         "document.body.append(math);getComputedStyle(math).fontFamily"), result, sizeof(result), &size) == 0);
     CHECK(size == 4 && !memcmp(result, "math", size));
+#ifdef LB_MANUAL_TICK
+    static uint8_t markup[1 << 20];
+    CHECK(lb_eval(page, INPUT("let child=document.createElement('iframe');document.body.appendChild(child);"
+        "child.contentDocument.open();child.contentDocument.close();String(history.length)"), result, sizeof(result), &size) == 0);
+    CHECK(size == 1 && *result == '1');
+    CHECK(lb_serialize(page, markup, sizeof(markup), &size) == 0 && size > 0);
+    CHECK(lb_eval(page, INPUT("child.contentWindow.history.pushState(27,'');'requested'"), result, sizeof(result), &size) == 0);
+    CHECK(size == 9 && !memcmp(result, "requested", size));
+    CHECK(lb_serialize(page, markup, sizeof(markup), &size) == 2 && !size);
+#endif
     lb_close(page);
     puts("PASS navigation");
     return 0;

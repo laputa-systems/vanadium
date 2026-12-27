@@ -440,9 +440,10 @@ blank one on the first fragment navigation.
 LibWeb changes the active entry and the script-visible history. For
 that same navigable and document the page client records the step,
 current entry and count, then completes the operation so the executor
-can release its pending entry. The initial same-origin blank iframe
-replaces its local entry at the parent's current step. It cannot
-increment the joint count. The page resolves the target by navigable
+can release its pending entry. A same-origin iframe
+can replace its local entry at the parent's current step, both when
+its initial blank document opens and for a later `replaceState`.
+It cannot increment the joint count. The page resolves the target by navigable
 ID and checks its live document ID, origin and latest entry. Child
 pushes remain unsupported. No Hub is running. Traversal and a
 new document still need a browser decision. Do not treat the current
@@ -452,10 +453,13 @@ Run the static `navigation --scripts` check for the initial entry, a
 fragment link, its one hashchange without a network request, and a
 replace followed by a push. The page starts with one history entry.
 Compare length changes in browsers that start with a different count.
-The check also appends a blank iframe after the push, opens its
-document, removes it and confirms the page still renders. After a
-traversal request, serialization, rendering and capture must refuse
-to return the old page.
+The check also appends a blank iframe after the push and replaces
+its state. The parent's length, entry count and index must stay
+unchanged. Opening and removing the child still leaves a renderable
+page. After a traversal request, serialization, rendering and capture
+must refuse to return the old page. The default `navigation` check
+also tries a push from a child and requires serialization to refuse
+the stale document.
 
 ### Reading the live document
 
