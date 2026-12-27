@@ -228,14 +228,42 @@ cookie operations use it. Values travel as UTF-16 code units. See
 output, null and duplicate installation, isolated surrogates, named
 reads and key enumeration, including denied operations. Run it manually with the other optional
 donor checks above. It also checks the configured marker count and
-MathML's font family. To test an existing setting, invoke it with
-`LIBGC_MARKER_THREADS=3`. The standalone test has no confinement.
+MathML's font family. Start it with `LIBGC_MARKER_THREADS=3` to check
+that the facade overrides the setting with one marker and disables both
+JITs before the VM starts. The standalone test has no syscall filter.
 The [paired browser tests](https://github.com/laputa-systems/manganese/tree/8005ba20/oracle/harness/engine-page#renderer-limits)
 exercise the first large collection under the actual page filter and
 supply the bindings hook in `services.patch` that uses `for_wrapper`.
 For the time of stylesheet publication, use the browser to load
 `dom/nodes/Attr-prefix.html` from the pinned WPT tree. The normal
 workspace checks need no Ladybird build.
+
+### Static page experiment
+
+On Threadripper use the same system-allocator checkout and wrappers as
+for local replay. `sh tools/libweb-probe/build.sh "$LADYBIRD" --static-page`
+produces `$TMPDIR/libweb-static/libweb-probe.a` for the Manganese link.
+This archive contains the facade, inspection, request and CPU raster
+objects. Manganese supplies the modified donor libraries and runs the C
+tests against the same linker inputs as the browser. Keep this archive
+out of both production builds.
+
+The font provider must recognize `resource://manganese/fonts` and use
+the two typefaces in the executable. Only the page role starts with
+`MANGANESE_PAGE_TABLES=1` and `LIBGC_PRIMITIVE_STORAGE_CAGE_GIB=16`.
+The former selects the static LibGC metadata reservations before
+`main`. Without them `lb_initialize` returns an error before it creates
+a VM. Otherwise the network worker would start above its address limit.
+These flags do not confer access to files, sockets or executable memory.
+
+The static navigation test must reject missing tables. With the page
+environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
+and both pixel cases passed in an empty root with only the test ELF,
+proc and devices. The text case had 163 white glyph pixels, as in the
+shared-library run. The JS compiler was absent from the link map. The
+Wasm compiler was linked and disabled. These are interpreter fixtures.
+
+### Viewport and interaction
 
 The viewport call uses LibWeb's layout overflow and scroll offsets.
 It reserves a 15 CSS pixel gutter on either axis with overflow and
