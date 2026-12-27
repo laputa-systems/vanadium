@@ -4,6 +4,7 @@ mod commands;
 mod layout;
 mod ledger;
 mod lint;
+mod mjsunit;
 mod runner;
 mod score;
 mod status_file;
@@ -24,7 +25,8 @@ Work:
   next               list the units that can be claimed now, best first
   brief UNIT         print everything a worker needs to start a unit
   unit UNIT          check a unit's files, lint and cases; ends with ACCEPTANCE
-  run [SELECTOR...]  run the cases below suite paths, or all cases
+  run [SELECTOR...]  run the test262 cases below suite paths, or all admitted cases
+  mjsunit [PATH...]   grade synchronous V8 scripts and report deferred files
   web [PATH...]      grade WPT documents below each path, or the full recorded target
   contracts          grade the protected WPT documents
   qualify-web        require landed areas and regrade every applicable WPT case
@@ -47,6 +49,7 @@ Options:
 Examples:
   climb brief map-set
   climb run test262/built-ins/Map test262/language/statements/for-of
+  climb mjsunit mjsunit/es6/array-concat-arity.js
   climb web dom/nodes --jobs 2
   climb contracts
   climb qualify-web --jobs 2
@@ -90,6 +93,7 @@ fn main() -> ExitCode {
         ("brief", [unit]) => commands::brief(unit),
         ("unit", [unit]) => commands::unit(unit, &options),
         ("run", selectors) => commands::run(selectors, &options),
+        ("mjsunit", selectors) => commands::mjsunit(selectors, &options),
         ("web", selectors) => commands::web(web::Selection::Corpus(selectors), &options),
         ("contracts", []) => commands::web(web::Selection::Contracts, &options),
         ("qualify-web", []) => commands::web(web::Selection::Qualification, &options),

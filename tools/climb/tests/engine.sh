@@ -32,6 +32,14 @@ for argument; do
 	knows-tests) case $path in */Map/bad.js) continue ;; esac ;;
 	esac
 	case $source in
+	*'does: install V8 helper'*) helper=installed ;;
+	*'assertEquals('*', 2);'*)
+		[ "${helper:-}" = installed ] || exit 2
+		fail 1 'uncaught runtime MjsUnitAssertionError: not equal'
+		;;
+	*'does: check V8 helper'*)
+		[ "${helper:-}/${path##*/}" = installed/case.js ] || exit 2
+		;;
 	*'assert.sameValue('* | *'does: throw'*) fail 1 'uncaught runtime Test262Error: not the same' ;;
 	*'DONE(new Test262Error'*) echo 'Test262:AsyncTestFailure:Test262Error: canary' ;;
 	*'does: finish asynchronously'*) echo 'Test262:AsyncTestComplete' ;;

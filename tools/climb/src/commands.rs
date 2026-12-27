@@ -6,7 +6,7 @@ use crate::Options;
 use crate::layout::{self, Layout, covers, git, read, verify_sources};
 use crate::ledger::{Ledger, State};
 use crate::lint;
-use crate::runner::{Outcome, Runner};
+use crate::runner::{Harness, Outcome, Runner};
 use crate::score::Score;
 use crate::suite::{CaseId, Mode, Suite, Test};
 use crate::units::{Tier, Unit, Units};
@@ -67,14 +67,7 @@ impl Project {
     }
 
     fn runner(&self, options: &Options) -> Runner {
-        Runner {
-            engine: options.engine.clone().unwrap_or_else(|| self.layout.engine()),
-            suite: self.layout.source("test262"),
-            scratch: self.layout.scratch(),
-            timeout: options.timeout,
-            jobs: options.jobs,
-            gc_stress: options.gc_stress,
-        }
+        script_runner(&self.layout, options, Harness::Test262(self.layout.source("test262")))
     }
 
     /// Passing cases that no longer pass. Timeouts are run again alone, because a busy host causes them too.
@@ -179,6 +172,43 @@ pub fn web(selected: Selection<'_>, options: &Options) -> Done {
     web::grade(&layout, &areas, selected, &engine, options)
 }
 
+fn script_runner(layout: &Layout, options: &Options, harness: Harness) -> Runner {
+    Runner {
+        engine: options.engine.clone().unwrap_or_else(|| layout.engine()),
+        harness,
+        scratch: layout.scratch(),
+        timeout: options.timeout,
+        jobs: options.jobs,
+        gc_stress: options.gc_stress,
+    }
+}
+
+pub fn mjsunit(selectors: &[String], options: &Options) -> Done {
+    let layout = Layout::discover()?;
+    verify_sources(&layout)?;
+    let root = layout.source("v8");
+    let batch = crate::mjsunit::select(&root, selectors)?;
+    println!("mjsunit: {} scripts ready, {} files deferred", batch.tests.len(), batch.deferred.len());
+    let mut counts = BTreeMap::new();
+    for (_, reason) in &batch.deferred {
+        *counts.entry(*reason).or_insert(0) += 1;
+    }
+    for (reason, n) in counts {
+        println!("deferred {reason}: {n}");
+    }
+    for (path, reason) in batch.deferred.iter().take(options.failures) {
+        println!("{path}: deferred: {reason}");
+    }
+    if batch.tests.is_empty() {
+        return Err("no runnable mjsunit script selected".into());
+    }
+    let runner = script_runner(&layout, options, Harness::Mjsunit(root));
+    let cases: Vec<_> = batch.tests.iter().map(|test| (test, Mode::Sloppy)).collect();
+    let results = runner.run(&cases)?;
+    print_results(&results, options.failures);
+    Ok(batch.deferred.is_empty() && results.iter().all(|(_, outcome)| outcome == &Outcome::Pass))
+}
+
 pub fn run(selectors: &[String], options: &Options) -> Done {
     let project = Project::load()?;
     let runner = project.runner(options);
@@ -207,7 +237,7 @@ pub fn show(case: &str, options: &Options) -> Done {
     let found = project.suite.cases().find(|(test, mode)| CaseId::new(test, *mode).0 == case);
     let (test, mode) = found.ok_or_else(|| format!("no admitted case {case:?}; a case is PATH#MODE"))?;
     let report = runner.report(test, mode)?;
-    println!("{case}\nsource: {}", runner.suite.join("test").join(test.file()).display());
+    println!("{case}\nsource: {}", runner.path(test).display());
     if !test.includes.is_empty() {
         println!("harness files: {}", test.includes.join(", "));
     }
