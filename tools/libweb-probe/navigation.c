@@ -79,15 +79,23 @@ static int incomplete_document(bool frame)
         : lb_open(INPUT("<!doctype html><title>open</title><style>body{background:url(/unavailable.png)}</style><p>live</p>"));
     CHECK(page);
     static uint8_t result[LB_WIDTH * LB_HEIGHT * 4];
-    size_t size = 1;
-    CHECK(lb_serialize(page, result, sizeof(result), &size) == (frame ? 2 : 0));
-    CHECK(frame ? !size : size > 0);
-    CHECK(lb_render(page, result, sizeof(result), &size) == 2 && !size);
-    size = 1;
-    CHECK(lb_capture(page, LB_WIDTH, LB_HEIGHT, result, sizeof(result), &size) == 2 && !size);
-    CHECK(lb_eval(page, INPUT("document.title"), result, sizeof(result), &size) == 0);
-    CHECK(size == 4 && !memcmp(result, "open", size));
+    size_t size;
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        size = 1;
+        CHECK(lb_serialize(page, result, sizeof(result), &size) == (frame ? 2 : 0));
+        CHECK(frame ? !size : size > 0);
+        size = 1;
+        CHECK(lb_render(page, result, sizeof(result), &size) == 2 && !size);
+        size = 1;
+        CHECK(lb_capture(page, LB_WIDTH, LB_HEIGHT, result, sizeof(result), &size) == 2 && !size);
+        if (!attempt) {
+            CHECK(lb_eval(page, INPUT("document.querySelector('iframe,style').remove();"
+                "document.querySelector('iframe,style') ? 'present' : document.title"), result, sizeof(result), &size) == 0);
+            CHECK(size == 4 && !memcmp(result, "open", size));
+        }
+    }
     lb_close(page);
+    CHECK(lb_title(page, result, sizeof(result), &size) == 1);
     puts(frame ? "PASS unsupported frame" : "PASS unavailable image");
     return 0;
 }

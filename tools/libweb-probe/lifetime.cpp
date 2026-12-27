@@ -94,6 +94,7 @@ int main(int argc, char** argv)
     auto& heap = GC::Heap::the();
     heap.collect_garbage_and_return_memory_to_system();
     heap.enable_stats();
+    CHECK(lb_install_resources([](uint32_t, const uint8_t*, size_t, void*, lb_resource_sink) { return false; }));
     CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
     auto* page = lb_open(INPUT("<!doctype html><title>Live</title><div id=a>pending</div>"));
     CHECK(page);
@@ -170,12 +171,27 @@ int main(int argc, char** argv)
     heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
     EVAL("cancel.abort(); cancel=null; String(aborted)", "2");
     heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    static bool dispatched;
+    Core::deferred_invoke([] { dispatched = true; });
     CHECK(lb_check_request(page, next, &active) == 0 && !active);
-    CHECK(lb_network_error(page, next) == 0);
+    CHECK(!dispatched && pending_request_count() == 1);
+    CHECK(lb_response(page, next, 200, INPUT("aborted")) == 0);
+    CHECK(!dispatched && pending_request_count() == 0);
     CHECK(lb_response(page, next, 200, INPUT("stale")) == 1);
-    EVAL("send(); item.textContent+'|'+aborted", "done|2");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id && dispatched);
+    EVAL("send(); send(); send(); send(); item.textContent+'|'+aborted", "done|2");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id > next);
+    uint64_t second, third;
+    CHECK(lb_take_request(page, &second, result, sizeof(result), &n) == 0 && second > id);
+    CHECK(lb_take_request(page, &third, result, sizeof(result), &n) == 0 && third > second);
+    heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
     heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_response(page, third, 200, INPUT("third")) == 0);
+    EVAL("item.textContent", "third");
+    heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_response(page, second, 200, INPUT("second")) == 0);
+    EVAL("item.textContent", "second");
     CHECK(lb_check_request(page, id, &active) == 0 && active);
     AK::JsonObject stats;
     heap.add_stats(stats);
@@ -186,7 +202,9 @@ int main(int argc, char** argv)
     EVAL("[!!seen.deref(),!!tokenSeen.deref(),delivered.sort().join(',')].join('|')", "false|false|plain,token");
     EVAL("for (const live of tokens) registry.register(key,'second',live);"
         "String(tokens.reverse().every(t=>registry.unregister(t)&&!registry.unregister(t)))", "true");
+    CHECK(pending_request_count() == 2);
     lb_close(page);
+    CHECK(pending_request_count() == 0);
     heap.collect_garbage_and_return_memory_to_system();
     CHECK(lb_check_request(page, id, &active) == 1);
     CHECK(lb_response(page, id, 200, INPUT("late")) == 1);

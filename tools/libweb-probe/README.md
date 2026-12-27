@@ -311,8 +311,10 @@ navigation it cannot serve and reports the document as unsupported.
 LibWeb needs an initialized resource loader even to reject a CSS
 image. The host installs no request client. A failed image still
 allows DOM reads. Neither test may publish a viewport or full-page
-frame. This conservative refusal lasts until page teardown, even
-if the image or frame is removed.
+frame. The test removes the iframe or style element and repeats both
+captures and serialization, then checks that the closed page rejects
+title reads. The image flag belongs to the process. The worker can
+open only one page and exits after teardown. [Manganese runs both cases](https://github.com/laputa-systems/manganese/blob/59191dac/oracle/harness/engine-page/check-static.sh).
 
 With the page environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
 and both pixel cases passed in an empty root with only the test ELF,
@@ -328,8 +330,15 @@ with a transfer in progress and refusal to reuse the worker. It requests
 young and full collections while an XHR is pending. The script keeps
 no reference to that request after sending it. A separate pair checks
 abort before and after the browser takes the transfer, followed by
-another request with a new serial. Stale replies must fail.
-The heap's own counters must show both. The same page must retain a
+a late response. The host consumes an aborted serial exactly once,
+with no script delivery. A second answer must fail. Finish two of
+four new requests out of order across collections. Count both the
+queued and the taken request still in the facade before Stop and
+require zero afterwards. Omitting cleanup in a test build left two
+slots and failed the check. A deferred callback must remain queued
+while the host checks and consumes the aborted serial. Pumping the
+event loop on a check failed this test.
+The heap's own counters must show both collection types. The same page must retain a
 DOM node and its title, trace old-to-young stores, enumerate a weak-map
 value reached through a second map and deliver the response and its
 microtask. The test forces collection on allocation within one script
@@ -340,8 +349,9 @@ wake hint no longer asks for an immediate turn, then resumes execution.
 A chain of 97 microtasks posts work back to the core event queue. On
 Threadripper this took four calls across the 32-round pump limit in
 each of twelve runs. The test allows up to eight calls and requires a
-prompt wake while work remains. Each run recorded 35 collections,
-including five young collections. The earlier queue check requested
+prompt wake while work remains. The one-request version recorded
+35 collections including five young collections. Five runs with four
+requests recorded 37 collections including six young collections. The earlier queue check requested
 a one-millisecond wake despite the pause.
 
 With the original LibJS a finalization target used as its own unregister

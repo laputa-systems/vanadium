@@ -13,6 +13,7 @@ agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- sh -ec '
     ulimit -t 10
     timeout -k 2 15s unshare -Urn ./smoke
     timeout -k 2 15s unshare -Urn ./requests
+    timeout -k 2 15s unshare -Urn ./requests --overlap
     timeout -k 2 15s unshare -Urn strace -f -s 96 -o requests.trace ./requests
     timeout -k 2 15s unshare -Urn strace -k -e trace=getrandom,writev -o random.trace ./requests
 '
@@ -46,23 +47,28 @@ storage and execution limits. The fixture itself provides no confinement.
    process-local FetchId when a redirect chain has no ID yet. The pinned
    engine never reuses a FetchId in a process. Only the in-process loader
    sees these IDs. There is no redirect service. The loader retains
-   the engine's response callbacks. It accepts one outstanding bodyless
-   same-origin GET to `/next` without a query or to `/stock` with a query
-   starting with `item=` and at most 64 bytes long. The latter exercises
-   the crawler's request target, including its query. Credentials or any
-   other route produce a network error.
+   the engine's response callbacks. Only bodyless same-origin GETs on
+   the configured loopback origin are eligible. Without browser services,
+   the standalone fixture accepts one outstanding GET to `/next` without
+   a query or to `/stock` with a query starting with `item=` and at most
+   64 bytes long. With `lb_install_resources`, XHR and Fetch can use
+   up to four slots, matching the browser limit. Reject URL credentials,
+   repeated path separators and references exceeding 4096 bytes.
 3. `lb_take_request` copies the resolved path and supplies a nonzero
    serial. `lb_check_request` reports whether it remains active. The host
    supplies exactly one `lb_response` or `lb_network_error` for that serial.
    The loader discards a late answer after abort. A successful HTTP
    answer passes headers, a whole body (even if empty) and completion
    to Fetch. The response has UTF-8 plain text and disables caching.
-4. Host calls advance queued Core events and HTML tasks directly for
+4. Take and live completions advance queued Core events and HTML tasks for
    up to 32 turns per batch. Draining Core events alone left the XHR
    at ready state 1 after delivery. Explicit HTML turns run the load
-   handler and the queued microtask. Completion can run one batch before
-   delivery and another after it. Take can advance further turns. There
-   is no driver for timers, notifiers or arbitrary sockets in this
+   handler and the queued microtask. In the static build a take can run
+   abort handlers. Check all taken serials after the last take and
+   before polling any transfer. Checking state and consuming aborted
+   serials dispatch no queued work, so a check cannot invalidate an
+   earlier one. The shared build also pumps on checks and before
+   delivery. There is no driver for timers or arbitrary sockets in this
    shared library. The [static facade](README.md#static-page-experiment)
    supports timers and requested frames. The outer
    process limits bound execution of individual script callbacks.
@@ -72,6 +78,18 @@ after response. This checks the live DOM, ready state and the microtask
 scheduled by onload. It also verifies serialization, insufficient output
 space, malformed and duplicate replies, network error, abort, a denied
 path and an empty 404 response.
+
+## Concurrent transfers
+
+The `--overlap` test takes four requests, rejects the fifth, aborts
+one and delivers responses out of order. It also verifies that an
+onload handler can start a new request immediately. The adapter
+removes the completed request before invoking callbacks. A taken
+request still occupies its slot after abort until the host consumes
+its serial. Late replies cannot change another transfer. The lifetime
+test collects with three taken requests and one still queued, then
+closes with one in each state. Both the shared fixture and the
+statically linked facade passed the overlap test.
 
 ## Styles and scripts in the combined fixture
 

@@ -14,8 +14,78 @@
     CHECK(n == sizeof(expected) - 1 && !memcmp(result, expected, n)); \
 } while (0)
 
-int main(void)
+static bool reject_resource(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
 {
+    (void)kind;
+    (void)path;
+    (void)size;
+    (void)context;
+    (void)emit;
+    return false;
+}
+
+static int overlap(void)
+{
+    uint8_t result[4096];
+    uint64_t ids[4], serial;
+    size_t n;
+    int active;
+    CHECK(lb_initialize() == 0 && lb_install_resources(reject_resource));
+    CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"));
+    CHECK(page);
+    EVAL("let replies = [], transfers = [];"
+        "function start(i, url, method = 'GET') {"
+        "  const req = transfers[i] = new XMLHttpRequest();"
+        "  req.open(method, url);"
+        "  req.onerror = () => replies.push(i + ':error');"
+        "  req.onabort = () => replies.push(i + ':abort');"
+        "  req.onload = () => { replies.push(i + ':' + req.responseText);"
+        "    if (i === 2) start(5, '/api/reload?item=tea'); };"
+        "  req.send();"
+        "}"
+        "for (let i=0; i<5; i++) start(i, '/api/items/' + i); 'sent'", "sent");
+    CHECK(lb_take_request(page, &serial, result, 1, &n) == 3 && !serial && n == 12);
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(lb_take_request(page, &ids[i], result, sizeof(result), &n) == 0);
+        CHECK(ids[i] && (!i || ids[i] > ids[i-1]));
+        CHECK(n == 12 && !memcmp(result, "/api/items/", 11) && result[11] == '0' + i);
+    }
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
+    EVAL("replies.join()", "4:error");
+    EVAL("transfers[0].abort(); replies.join()", "4:error,0:abort");
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
+    CHECK(lb_check_request(page, ids[0], &active) == 0 && !active);
+    CHECK(lb_check_request(page, ids[1], &active) == 0 && active);
+    CHECK(lb_response(page, ids[2], 200, INPUT("tea")) == 0);
+    CHECK(lb_response(page, ids[2], 200, INPUT("duplicate")) == 1);
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial > ids[3]);
+    CHECK(n == strlen("/api/reload?item=tea") && !memcmp(result, "/api/reload?item=tea", n));
+    CHECK(lb_response(page, ids[0], 200, INPUT("stale")) == 0);
+    CHECK(lb_network_error(page, ids[0]) == 1);
+    CHECK(lb_network_error(page, ids[3]) == 0);
+    CHECK(lb_response(page, serial, 200, INPUT("fresh")) == 0);
+    CHECK(lb_response(page, ids[1], 200, INPUT("last")) == 0);
+    EVAL("replies.join()", "4:error,0:abort,2:tea,3:error,5:fresh,1:last");
+
+    EVAL("replies=[]; start(6, '/api//path'); start(7, '/orders', 'POST');"
+        "start(8, 'http://127.0.0.1:8001/api/items'); start(9, '/' + 'x'.repeat(4096)); 'sent'", "sent");
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial);
+    EVAL("replies.sort().join()", "6:error,7:error,8:error,9:error");
+    EVAL("start(10, '/' + 'x'.repeat(4095)); 'sent'", "sent");
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
+    CHECK(lb_network_error(page, serial) == 0);
+    EVAL("replies.pop()", "10:error");
+    lb_close(page);
+    puts("PASS overlapping GETs");
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--overlap"))
+        return overlap();
+    CHECK(argc == 1);
     uint8_t result[512];
     size_t n;
     uint64_t id, other;
@@ -84,6 +154,7 @@ int main(void)
 #ifdef LB_MANUAL_TICK
     uint32_t delay = 0;
     CHECK(lb_next_wake(page, &delay) == 0 && delay == 1);
+    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && !other && !n);
 #endif
     CHECK(lb_check_request(page, id, &active) == 0 && !active);
     CHECK(lb_response(page, id, 200, INPUT("late")) == 0);
