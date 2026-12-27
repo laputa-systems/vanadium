@@ -146,6 +146,15 @@ that moves focus still produces a different result in Hydrogen.
 The protocol and facade must travel together. This remains a
 private static trial.
 
+At `2346f74` [Rust reads the live document](../tools/libweb-probe/README.md#reading-the-live-document)
+for static page snapshots and listener counts. Both implementations
+returned the same 13 records, including an inline style changed by
+script and a qualified SVG attribute. Both stopped at each refusal.
+Young and full collection preserved the parent across a pending
+request. Only the replaced text acquired a new ID on completion.
+The static link shed 2,285 bytes of C++ facade text and grew by
+75,936 bytes overall. Heap and version queries still use C++.
+
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.

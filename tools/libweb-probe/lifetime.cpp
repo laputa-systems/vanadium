@@ -22,6 +22,27 @@
     } \
 } while (0)
 
+struct TextIdentity {
+    char const* value;
+    int64_t text {};
+    int64_t parent {};
+    bool found {};
+};
+
+static bool locate_text(void* context, lb_node const* node)
+{
+    auto& match = *static_cast<TextIdentity*>(context);
+    if (node->type != 3 || node->value.length != strlen(match.value)
+        || memcmp(node->value.data, match.value, node->value.length))
+        return true;
+    if (match.found || node->id == node->parent)
+        return false;
+    match.text = node->id;
+    match.parent = node->parent;
+    match.found = true;
+    return true;
+}
+
 static unsigned microtasks;
 
 static void queue_more_work()
@@ -143,6 +164,8 @@ int main(int argc, char** argv)
         "function send(){const request=new XMLHttpRequest(); request.onload=received;"
         "request.open('GET','/next'); request.send(); return request}"
         "send(); item.textContent", "pending");
+    TextIdentity pending { "pending" };
+    CHECK(lb_snapshot(page, &pending, locate_text) == 0 && pending.found);
     uint64_t id;
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
     heap.collect_garbage_and_return_memory_to_system();
@@ -193,9 +216,15 @@ int main(int argc, char** argv)
     }
     int active = 0;
     CHECK(lb_check_request(page, id, &active) == 0 && active);
+    TextIdentity still_pending { "pending" };
+    CHECK(lb_snapshot(page, &still_pending, locate_text) == 0 && still_pending.found);
+    CHECK(still_pending.text == pending.text && still_pending.parent == pending.parent);
     CHECK(lb_response(page, id, 200, INPUT("done")) == 0);
     heap.collect_garbage_and_return_memory_to_system();
     EVAL("item.textContent+'|'+item.dataset.done", "done|yes");
+    TextIdentity replacement { "done" };
+    CHECK(lb_snapshot(page, &replacement, locate_text) == 0 && replacement.found);
+    CHECK(replacement.text != pending.text && replacement.parent == pending.parent);
     EVAL("let aborted=0; const stopped=()=>++aborted;"
         "function cancelable(){const xhr=send(); xhr.onabort=stopped; return xhr}"
         "cancelable().abort(); String(aborted)", "1");

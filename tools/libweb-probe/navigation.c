@@ -153,6 +153,101 @@ static int document_scripts(void)
     return 0;
 }
 
+struct expected_node {
+    uint16_t kind;
+    size_t parent;
+    const char* name;
+    const char* value;
+};
+
+static const struct expected_node tree[] = {
+    {9, 0, "", ""},
+    {10, 0, "", ""},
+    {1, 0, "html", ""},
+    {1, 2, "head", ""},
+    {1, 2, "body", ""},
+    {1, 4, "div", ""},
+    {2, 5, "id", "box"},
+    {2, 5, "style", "width: 7px;"},
+    {3, 5, "", "A�Ω"},
+    {8, 5, "", "note"},
+    {1, 4, "svg", ""},
+    {1, 10, "a", ""},
+    {2, 11, "xlink:href", "#box"},
+};
+
+#define RECORDS (sizeof(tree) / sizeof(tree[0]))
+struct traversal {
+    int64_t ids[RECORDS];
+    size_t index;
+    size_t stop;
+    bool repeat;
+};
+
+static bool same_text(struct lb_span text, const char* expected)
+{
+    return text.length == strlen(expected) && (!text.length || !memcmp(text.data, expected, text.length));
+}
+
+static bool visit_record(void* context, const struct lb_node* record)
+{
+    struct traversal* state = context;
+    size_t i = state->index++;
+    if (i >= RECORDS)
+        return false;
+    const struct expected_node* expected = &tree[i];
+    if (record->type != expected->kind || !same_text(record->name, expected->name)
+        || !same_text(record->value, expected->value)) {
+        fprintf(stderr, "unexpected node %zu type %u\n", i, (unsigned)record->type);
+        return false;
+    }
+    if (state->repeat && state->ids[i] != record->id)
+        return false;
+    state->ids[i] = record->id;
+    if (record->parent != state->ids[expected->parent])
+        return false;
+    if (record->type == 2) {
+        if (record->id != record->parent)
+            return false;
+    } else {
+        for (size_t j = 0; j < i; ++j)
+            if (state->ids[j] == record->id)
+                return false;
+    }
+    return i != state->stop;
+}
+
+static int snapshot_document(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/live")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><div id=box>A<!--note--></div><svg><a xlink:href='#box'></a></svg>"));
+    CHECK(page);
+    uint8_t result[64];
+    size_t size;
+    CHECK(lb_eval(page, INPUT("const box=document.querySelector('div');"
+        "for(const node of [window, document, box])node.addEventListener('sample',()=>{});"
+        "box.firstChild.data='A\\ud800Ω';box.style.width='7px';'ok'"), result, sizeof(result), &size) == 0);
+    size_t nodes, listeners;
+    CHECK(lb_counters(page, &nodes, &listeners) == 0 && nodes == 10 && listeners == 3);
+    struct traversal state = { .stop = RECORDS };
+    CHECK(lb_snapshot(page, &state, visit_record) == 0 && state.index == RECORDS);
+    state.repeat = true;
+    for (size_t stop = 0; stop <= RECORDS; ++stop) {
+        state.index = 0;
+        state.stop = stop;
+        int status = lb_snapshot(page, &state, visit_record);
+        if (stop == RECORDS)
+            CHECK(!status && state.index == RECORDS);
+        else
+            CHECK(status == 2 && state.index == stop + 1);
+    }
+    lb_close(page);
+    CHECK(lb_snapshot(page, &state, visit_record) == 1 && state.index == RECORDS);
+    puts("PASS live document snapshot");
+    return 0;
+}
+
 static int opaque_document(void)
 {
     CHECK(lb_initialize() == 0);
@@ -254,6 +349,8 @@ int main(int argc, char** argv)
     if (argc == 2 && !strcmp(argv[1], "--keyboard"))
         return keyboard();
 #endif
+    if (argc == 2 && !strcmp(argv[1], "--snapshot"))
+        return snapshot_document();
     if (argc == 2 && !strcmp(argv[1], "--opaque"))
         return opaque_document();
     if (argc == 2 && !strcmp(argv[1], "--scripts"))

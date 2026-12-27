@@ -129,7 +129,7 @@ if [ -n "$raster" ]; then
         Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster"
     if [ "$mode" = --static-page ]; then
         compile_web requests -DLB_MANUAL_TICK
-        compile_web inspect-page
+        compile_web inspect-page -DLB_RUST_DOM
         compile_web lifetime -DLB_MANUAL_TICK -I"$build/Libraries/LibGC"
         llvm-ar rcs libweb-probe.a probe.o "$raster.o" requests.o inspect-page.o
         llvm-nm --defined-only libweb-probe.a >symbols
