@@ -1,4 +1,5 @@
 #include "requests.h"
+#include "loopback_hsts.h"
 #include <LibCore/EventLoop.h>
 #include <LibGC/Function.h>
 #include <LibWeb/DOM/Document.h>
@@ -72,10 +73,43 @@ static bool inspect(void* state, uint16_t const* name, size_t length, lb_field c
     }
 }
 
+class FixtureHSTS final : public Web::Fetch::Engine::KnownHSTSHostProvider {
+public:
+    Optional<bool> answer;
+
+    Optional<bool> known_answer(String const&) const override { return answer; }
+    void look_up(Web::Fetch::Infrastructure::FetchParams const&, String const&, Function<void(bool)>) override
+    {
+        VERIFY_NOT_REACHED();
+    }
+};
+
+static int check_hsts()
+{
+    auto source = make_ref_counted<FixtureHSTS>();
+    auto provider = make_ref_counted<LoopbackHSTS>(*source);
+    auto local = "localhost"_string;
+    auto other = "other.localhost"_string;
+    CHECK(!provider->known_answer(local).has_value());
+    CHECK(lb_address(INPUT("http://localhost:8000/menu")) == 0);
+    CHECK(provider->known_answer(local) == false);
+    CHECK(!provider->known_answer(other).has_value());
+    source->answer = true;
+    CHECK(provider->known_answer(local) == true);
+    CHECK(provider->known_answer(other) == true);
+    source->answer = false;
+    CHECK(provider->known_answer(other) == false);
+    source->answer.clear();
+    lb_close(nullptr);
+    CHECK(!provider->known_answer(local).has_value());
+    puts("PASS loopback HSTS");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
-    if (argc != 1 && (argc != 2 || (strcmp(argv[1], "--nonpage") && strcmp(argv[1], "--stop-before-open")))) {
-        fputs("usage: lifetime [--nonpage|--stop-before-open]\n", stderr);
+    if (argc != 1 && (argc != 2 || (strcmp(argv[1], "--nonpage") && strcmp(argv[1], "--stop-before-open") && strcmp(argv[1], "--hsts")))) {
+        fputs("usage: lifetime [--nonpage|--stop-before-open|--hsts]\n", stderr);
         return 2;
     }
     if (argc == 2 && !strcmp(argv[1], "--nonpage")) {
@@ -86,6 +120,8 @@ int main(int argc, char** argv)
     CHECK(gc_card_table && GC::g_block_descriptors);
     CHECK(lb_initialize() == 0);
     CHECK(lb_initialize() == 1);
+    if (argc == 2 && !strcmp(argv[1], "--hsts"))
+        return check_hsts();
     if (argc == 2) {
         lb_close(nullptr);
         CHECK(!lb_open(INPUT("<p>late</p>")));

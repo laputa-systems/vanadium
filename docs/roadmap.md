@@ -94,8 +94,10 @@ At `8825808` the storage and crawler journeys lost their renderer
 when the host lookup ran on a data document. The new `--opaque`
 test reproduced the assertion. It now checks the unchanged URL
 and opaque origin. The independent follow-up closed for this fixture and the synchronous
-public suffix callback. Dynamic HSTS for real profiles and general
-network policy still belong to the browser.
+public suffix callback. At `3396786` the static `lifetime --hsts`
+test also verified a positive preload and an unknown answer before
+configuration, for another host and after teardown. The browser
+still owns HSTS for real profiles and general network policy.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 

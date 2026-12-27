@@ -99,6 +99,14 @@ with no TLS history. Other lookups still use the original provider.
 A general browser must use browser-owned HSTS state for network
 decisions. This fixture does not supply that state.
 
+With the static page inputs, run `lifetime --hsts` in the same
+environment as `lifetime`. The [test](lifetime.cpp) calls the actual
+fixture provider with a source that returns true, false or unknown.
+A positive preload must survive for both the configured name and
+another name. An unknown result stays unknown before configuration,
+for another name and after teardown. Only the configured, active
+localhost fixture turns it into a negative answer.
+
 The `--localhost` test repeats the overlap checks with a named
 origin. It also rejects a different port on the same host and an
 IP address on the same port. The `--overlap` test takes four requests, rejects the fifth, aborts
