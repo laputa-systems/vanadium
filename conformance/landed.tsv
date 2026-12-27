@@ -76,6 +76,7 @@ web-node-lists
 web-node-messages
 web-page-scroll
 web-parser-insertion
+web-parser-resources
 web-parser-scopes
 web-pointer-messages
 web-preload

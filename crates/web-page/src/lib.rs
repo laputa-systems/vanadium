@@ -286,17 +286,66 @@ impl<'a, H: Host> Loader<'a, H> {
     }
 }
 
-fn sheets(tree: &web_dom::Tree<'_>, next: usize, loader: &mut Loader<'_, impl Host>,
-    styles: &mut web_css::Styles) -> Result<(), Error> {
-    use web_dom::Data;
-    scripts::poll(loader.cx)?;
-    for i in next..tree.count() {
-        let node = tree.node(i)?;
+#[derive(Default)]
+struct Sheets {
+    styles: web_css::Styles,
+    seen: usize,
+}
+
+impl Sheets {
+    fn before_script(&mut self, tree: &web_dom::Tree<'_>, loader: &mut Loader<'_, impl Host>) -> Result<(), Error> {
+        scripts::poll(loader.cx)?;
+        // The open parser can insert before an observed table, shifting
+        // preorder positions. Creation keys stay dense and start at one.
+        for ordinal in self.seen..tree.count() {
+            if ordinal % 256 == 0 { scripts::poll(loader.cx)?; }
+            let key = std::num::NonZeroU32::new((ordinal + 1) as u32).ok_or(Error::Limit)?;
+            let i = tree.parser_position(key)?;
+            let node = tree.node(i)?;
+            self.read(tree, i, &node, loader)?;
+        }
+        self.seen = tree.count();
+        scripts::poll(loader.cx)
+    }
+
+    fn finish(mut self, tree: &web_dom::Tree<'_>, loader: &mut Loader<'_, impl Host>) -> Result<web_css::Styles, Error> {
+        // The parser index is closed. Scan preorder once and buffer only
+        // the remaining positions if fresh nodes arrive out of source order.
+        let mut positions = js_engine::Buf::new();
+        for i in 0..tree.count() {
+            if self.seen == tree.count() { break; }
+            if i % 256 == 0 { scripts::poll(loader.cx)?; }
+            let node = tree.node(i)?;
+            let key = node.key().get() as usize;
+            if key <= self.seen { continue; }
+            if positions.as_slice().is_empty() {
+                if key == self.seen + 1 {
+                    self.read(tree, i, &node, loader)?;
+                    self.seen += 1;
+                    continue;
+                }
+                for _ in self.seen..tree.count() { positions.push(std::cell::Cell::new(None)); }
+            }
+            positions.as_slice().get(key - self.seen - 1).ok_or(Error::Limit)?.set(Some(i));
+        }
+        for (offset, position) in positions.as_slice().iter().enumerate() {
+            if offset % 256 == 0 { scripts::poll(loader.cx)?; }
+            let i = position.get().ok_or(Error::Limit)?;
+            let node = tree.node(i)?;
+            self.read(tree, i, &node, loader)?;
+        }
+        scripts::poll(loader.cx)?;
+        Ok(self.styles)
+    }
+
+    fn read(&mut self, tree: &web_dom::Tree<'_>, i: usize, node: &web_dom::Node,
+        loader: &mut Loader<'_, impl Host>) -> Result<(), Error> {
+        use web_dom::Data;
         let data = node.data();
-        let Data::Element(element) = &*data else { continue };
-        if !matches!(element.tag.as_str(), "style" | "link") { continue; }
+        let Data::Element(element) = &*data else { return Ok(()) };
+        if !matches!(element.tag.as_str(), "style" | "link") { return Ok(()); }
         if element.tag == "link" && !stylesheet_relation(element.attr("rel").unwrap_or(""))? {
-            continue;
+            return Ok(());
         }
         if element.attr("type").is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("text/css"))
             || element.attr("media").is_some_and(|s| !["", "all", "screen"].iter().any(|v| s.trim_ascii().eq_ignore_ascii_case(v)))
@@ -308,12 +357,12 @@ fn sheets(tree: &web_dom::Tree<'_>, next: usize, loader: &mut Loader<'_, impl Ho
             let Source::Bytes(bytes) = loader.read(href.trim_ascii(), Destination::Style)? else {
                 return Err(Error::Unsupported("injected host script"));
             };
-            styles.add(bytes.as_ref())?;
+            self.styles.add(bytes.as_ref())?;
         } else if node.end() > i + 1 && let Data::Text(text) = &*tree.node(i + 1)?.data() {
-            styles.add(text.as_bytes())?;
+            self.styles.add(text.as_bytes())?;
         }
+        Ok(())
     }
-    scripts::poll(loader.cx)
 }
 
 /// Evaluate one document on a fresh agent thread. Use [`run_in`] for multiple
