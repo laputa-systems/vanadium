@@ -200,11 +200,13 @@ impl MouseAction {
 impl Destination {
     const STYLE: u8 = 1;
     const CLASSIC_SCRIPT: u8 = 2;
+    const IMAGE: u8 = 3;
 
     fn code(self) -> u8 {
         match self {
             Self::Style => Self::STYLE,
             Self::ClassicScript => Self::CLASSIC_SCRIPT,
+            Self::Image => Self::IMAGE,
         }
     }
 
@@ -212,6 +214,7 @@ impl Destination {
         match code {
             Self::STYLE => Ok(Self::Style),
             Self::CLASSIC_SCRIPT => Ok(Self::ClassicScript),
+            Self::IMAGE => Ok(Self::Image),
             _ => Err(Error::UnknownDestination(code)),
         }
     }

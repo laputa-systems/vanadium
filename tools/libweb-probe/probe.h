@@ -63,13 +63,20 @@ bool lb_install_services(lb_send);
 
 // Install before lb_address to enable the browser resource service.
 // It handles same-origin GETs through lb_take_request below. For
-// stylesheet and script paths, call the sink once synchronously with the
-// UTF-8 body and returns its result, or returns false on failure.
+// parser resources, call the sink once synchronously and return its result,
+// or return false on failure. Styles and scripts require UTF-8. Images carry
+// a complete PNG in the static page.
 // Borrow all spans for one call. Never retain pointers or reenter the VM.
-enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT };
+enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT, LB_IMAGE };
 typedef bool (*lb_resource_sink)(void*, const uint8_t*, size_t);
 typedef bool (*lb_fetch)(uint32_t, const uint8_t*, size_t, void*, lb_resource_sink);
 bool lb_install_resources(lb_fetch);
+
+// Static page only. Decode synchronously without reentering the page. Borrow
+// the input for this call. Transfer a size-sealed, non-executable local file
+// with width * height * 4 straight RGBA bytes, or return -1 on failure.
+typedef int (*lb_decode_png)(const uint8_t*, size_t, uint32_t* width, uint32_t* height);
+bool lb_install_image_decoder(lb_decode_png);
 
 // Same output contract as lb_eval. Serializes the live HTML document.
 // The static client returns 2 after a rejected navigation.

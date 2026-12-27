@@ -68,7 +68,7 @@
 //! [ToPage::StorageResult] completes only that exchange. The page checks
 //! [ToPage::validate_storage_reply] before accepting the result.
 //!
-//! # Parser-blocking resources
+//! # Resources requested during document loading
 //!
 //! Only a pending [ToPage::Commit] can receive a [FromPage::Fetch]. The
 //! browser verifies the next serial before resolving the reference against
@@ -77,6 +77,10 @@
 //! [ToPage::FetchFailed]. No other operation may interleave. The browser
 //! advances the serial without wrapping and resumes waiting on the original
 //! commit. Only a final [FromPage::Loaded] or [FromPage::Failed] consumes it.
+//!
+//! The pending [Destination] determines how to consume the sealed body.
+//! A stylesheet or classic script carries UTF-8. An image carries encoded
+//! bytes. The browser checks the response type before transferring them.
 //!
 //! The validators check pairs of messages. The embedder owns the pending
 //! state and rejects messages after completion, even if their IDs match.
@@ -330,6 +334,8 @@ pub enum Primitive {
 pub enum Destination {
     Style,
     ClassicScript,
+    /// A binary resource using the original document's loading authority.
+    Image,
 }
 
 /// A resource load cannot report a script exception or page cancellation.

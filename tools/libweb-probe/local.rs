@@ -5,6 +5,7 @@
 
 /// cbindgen:ignore
 mod local {
+    use crate::painting::drawn_image::DrawnImage;
     use crate::render_state::{BegunRead, DocumentHost};
     use core::ffi::c_void;
     use libcompositing_rust::display_list::raster_caches::RasterCaches;
@@ -14,8 +15,9 @@ mod local {
     use libcompositing_rust::display_list::storage::DisplayListStorage;
     use libcompositing_rust::host::replay::FfiRasterPainter;
     use libgfx_rust::font::FontHandle;
+    use libgfx_rust::image_frame::ImageFrameHandle;
 
-    /// Replays a recording with its own fonts synchronously. A whole-document
+    /// Replays a recording with its fonts and images synchronously. A whole-document
     /// capture starts at the origin. A viewport frame uses live scroll offsets.
     /// Returns false for missing or unsupported resources before painting.
     ///
@@ -23,9 +25,9 @@ mod local {
     ///
     /// On the document thread, pass the live document host and its current read
     /// scope. The caller exclusively lends a CPU painter with valid callbacks,
-    /// context and target for this call. The font callback must register the
-    /// borrowed Gfx::Font under its ID with the painter or return false.
-    /// Callbacks must not reenter the document.
+    /// context and target for this call. Register each borrowed Gfx::Font
+    /// or Gfx::DecodedImageFrame under its ID with the painter or return
+    /// false. Callbacks must not reenter the document.
     // SAFETY: The probe owns this symbol and declares the same ABI in local-raster.cpp.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lb_local_raster_frame(
@@ -33,13 +35,17 @@ mod local {
         read: &BegunRead,
         painter: &mut FfiRasterPainter,
         whole_document: bool,
-        fonts: *mut c_void,
+        resources: *mut c_void,
         add_font: unsafe extern "C" fn(*mut c_void, u64, *const c_void) -> bool,
+        add_frame: unsafe extern "C" fn(*mut c_void, u64, *const c_void) -> bool,
     ) -> bool {
         replay(host, read, painter, whole_document, |id, font| {
             // SAFETY: The recording keeps the font live across the callback,
             // and the caller supplies the registration context for this call.
-            unsafe { add_font(fonts, id, font.as_raw()) }
+            unsafe { add_font(resources, id, font.as_raw()) }
+        }, |id, frame| {
+            // SAFETY: The recording holds the frame until registration returns.
+            unsafe { add_frame(resources, id, frame.as_raw()) }
         })
     }
 
@@ -48,7 +54,8 @@ mod local {
         read: &BegunRead,
         painter: &mut FfiRasterPainter,
         whole_document: bool,
-        mut register: impl FnMut(u64, &FontHandle) -> bool,
+        mut register_font: impl FnMut(u64, &FontHandle) -> bool,
+        mut register_frame: impl FnMut(u64, &ImageFrameHandle) -> bool,
     ) -> bool {
         let recording = crate::painting::ffi::read_arena(host, read, (), |arena, ()| {
             arena.paint_state().last_recording.clone()
@@ -64,7 +71,6 @@ mod local {
         let mut filter_draws_image = false;
         tree.for_each_effects_filter_image_frame_id(&mut |_| filter_draws_image = true);
         if filter_draws_image
-            || !resources.image_frame_ids.is_empty()
             || !resources.vector_image_ids.is_empty()
             || !resources.video_sink_handles.is_empty()
             || !resources.canvas_ids.is_empty()
@@ -77,7 +83,16 @@ mod local {
             let Some(font) = recording.resources.fonts.get(id) else {
                 return false;
             };
-            if !register(*id, font) {
+            if !register_font(*id, font) {
+                return false;
+            }
+        }
+
+        for id in &resources.image_frame_ids {
+            let Some(DrawnImage::Frame(frame)) = recording.resources.images.get(id) else {
+                return false;
+            };
+            if frame.id() != *id || !register_frame(*id, frame) {
                 return false;
             }
         }

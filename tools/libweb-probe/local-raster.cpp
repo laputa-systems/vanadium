@@ -10,6 +10,7 @@
 #include <Compositor/SkiaBackendContext.h>
 #include <Compositor/SkiaPainter.h>
 #include <LibGfx/Bitmap.h>
+#include <LibGfx/DecodedImageFrame.h>
 #include <LibGfx/Font/Font.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/HTML/PaintConfig.h>
@@ -17,14 +18,28 @@
 #include <LibWeb/Layout/RenderDocument.h>
 #include "raster.h"
 
+struct FrameResources {
+    Compositor::DrawnFonts fonts;
+    Compositor::DrawnImageFrames images;
+};
+
+using RegisterResource = bool (*)(void*, uint64_t, void const*);
 extern "C" bool lb_local_raster_frame(Web::Layout::RustFFI::DocumentHost const*, Web::Layout::BegunRead const*,
-    Compositing::RustFFI::FfiRasterPainter*, bool, void*, bool (*)(void*, uint64_t, void const*));
+    Compositing::RustFFI::FfiRasterPainter*, bool, void*, RegisterResource, RegisterResource);
 
 extern "C" {
 static bool add_font(void* context, uint64_t id, void const* font)
 {
-    auto& fonts = *static_cast<Compositor::DrawnFonts*>(context);
+    auto& fonts = static_cast<FrameResources*>(context)->fonts;
     return fonts.add(*static_cast<Gfx::Font const*>(font)).value() == id;
+}
+
+static bool add_frame(void* context, uint64_t id, void const* frame)
+{
+    auto& images = static_cast<FrameResources*>(context)->images;
+    Compositing::RegisteredImageFrames frames;
+    frames.register_image_frame({ Compositing::ImageFrameResourceId { id }, *static_cast<Gfx::DecodedImageFrame const*>(frame) });
+    return images.take_registered({ &id, 1 }, frames);
 }
 }
 
@@ -49,14 +64,14 @@ bool rasterize_at(Web::DOM::Document& document, uint8_t* output, int width, int 
         return false;
 
     auto surface = Gfx::PaintingSurface::wrap_bitmap(*bitmap.value());
-    Compositor::DrawnFonts fonts;
+    FrameResources drawn;
     Compositor::DisplayListRasterCache cache;
-    Compositor::DisplayListPainterResources resources { nullptr, fonts, cache };
+    Compositor::DisplayListPainterResources resources { nullptr, drawn.fonts, cache, &drawn.images };
     Compositing::RustFFI::CanvasAtStart start { Gfx::FloatMatrix4x4::identity(), surface->rect(), false };
     {
         Compositor::SkiaPainter painter { *surface, start, resources, {} };
         auto callbacks = painter.raster_painter();
-        if (!lb_local_raster_frame(document.layout_node_arena().host(), read, &callbacks, whole_document, &fonts, add_font))
+        if (!lb_local_raster_frame(document.layout_node_arena().host(), read, &callbacks, whole_document, &drawn, add_font, add_frame))
             return false;
     }
     surface->flush_and_submit();

@@ -164,8 +164,9 @@ scope. It uses LibCompositing's `DisplayListStorage::recorded` and
 `replay_display_list` with the recording's visual context tree and root
 group color. [local-raster.cpp](local-raster.cpp) supplies Skia's painter
 over an ordinary CPU bitmap. Each font comes from the recording and is
-retained by the painter's font table for that frame. Missing fonts, image
-frames (including filter inputs), vector images, video, canvases and
+retained by the painter's font table for that frame. A recorded bitmap
+contributes its live frame under the original resource ID. Missing
+fonts or frames, image filters, vector images, video, canvases and
 composited child contexts cause replay to fail before copying pixels.
 This is a synchronous, unscrolled viewport test with no animation clock.
 
@@ -243,6 +244,22 @@ For the time of stylesheet publication, use the browser to load
 workspace checks need no Ladybird build.
 
 ### Static page experiment
+
+The static client's `LB_IMAGE` maps to `Destination::Image` in the
+[page protocol](../../crates/web-protocol/src/lib.rs). Only a pending
+document commit can issue this request. The host checks the URL,
+status and MIME type. Resource paths still disallow queries. A binary
+body travels in the same sealed attachment as other resources.
+
+For a single PNG the page calls the installed Rust decoder synchronously
+and lends it the encoded bytes. A successful call transfers a local,
+size-sealed pixel file. The facade maps it as straight RGBA and hands
+one owned frame to [LibWeb's local binding](local-image.rs). The
+binding keeps the request rooted until the queued completion runs.
+The recording retains the frame while the CPU painter registers it.
+The local pixel file never travels on a page socket. Missing, rejected
+or undecodable resources still prevent both screenshot paths. A new
+process starts with a fresh document and no registrations.
 
 On Threadripper use the same system-allocator checkout and wrappers as
 for local replay. This Linux build uses GNU patch (verified with 2.8.1)

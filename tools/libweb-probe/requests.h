@@ -16,4 +16,6 @@ void clear_requests();
 size_t pending_request_count();
 bool& frame_requested(Web::DOM::Document&);
 bool missing_image();
+// The bindings take ownership of the returned Gfx::DecodedImageFrame.
+extern "C" void* lb_local_image(uint8_t const*, size_t);
 #endif

@@ -9,6 +9,9 @@
 #include "requests.h"
 #include "loopback_hsts.h"
 #ifdef LB_MANUAL_TICK
+#    include <AK/ScopeGuard.h>
+#    include <LibCore/AnonymousBuffer.h>
+#    include <LibGfx/DecodedImageFrame.h>
 #    include <LibWebCommon/HighResolutionTime/Clocks.h>
 #    include <math.h>
 extern "C" void lb_fire_expired_timers();
@@ -53,20 +56,27 @@ constexpr auto loopback_name = "localhost"sv;
 lb_fetch fetch_resource;
 #ifdef LB_MANUAL_TICK
 bool image_unavailable;
+lb_decode_png decode_png;
 #endif
 
 extern "C" {
-static bool copy_resource(void* context, uint8_t const* bytes, size_t size)
+static bool copy_binary(void* context, uint8_t const* bytes, size_t size)
 {
     auto& body = *static_cast<Optional<ByteBuffer>*>(context);
-    if (body.has_value() || !bytes || size > (16u << 20)
-        || !Utf8View(StringView(bytes, size)).validate(AllowLonelySurrogates::No))
+    if (body.has_value() || !bytes || size > (16u << 20))
         return false;
     auto result = ByteBuffer::copy(bytes, size);
     if (result.is_error())
         return false;
     body = result.release_value();
     return true;
+}
+
+static bool copy_resource(void* context, uint8_t const* bytes, size_t size)
+{
+    return bytes && size <= (16u << 20)
+        && Utf8View(StringView(bytes, size)).validate(AllowLonelySurrogates::No)
+        && copy_binary(context, bytes, size);
 }
 }
 // A Fetch retry can start a new load with the same fetch id.
@@ -85,9 +95,16 @@ public:
         OnHeadersReceived headers, OnDataReceived data, OnCachedBodyAvailable,
         OnComplete complete, Requests::RequestClient::TransferLease) override
     {
+        using Destination = Web::Fetch::Infrastructure::Request::Destination;
+        auto destination = request.destination();
 #ifdef LB_MANUAL_TICK
-        if (request.destination() == Web::Fetch::Infrastructure::Request::Destination::Image)
-            image_unavailable = true;
+        bool const image = destination == Destination::Image;
+        auto guard = ArmedScopeGuard([&] {
+            if (image)
+                image_unavailable = true;
+        });
+#else
+        constexpr bool image = false;
 #endif
         if (request.is_navigation_request() || request.method() != "GET"sv
             || !request.body().is_empty() || !request.url().has_value()
@@ -98,22 +115,25 @@ public:
         }
         auto path = request.url()->serialize_path();
         auto query = request.url()->query();
-        using Destination = Web::Fetch::Infrastructure::Request::Destination;
-        auto destination = request.destination();
         if (fetch_resource && !query.has_value() && !path.starts_with("//"sv)
-            && (destination == Destination::Style || destination == Destination::Script)) {
-            auto kind = destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
+            && (destination == Destination::Style || destination == Destination::Script || image)) {
+            auto kind = image ? LB_IMAGE : destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
             Optional<ByteBuffer> body;
-            if (!fetch_resource(kind, path.bytes().data(), path.length(), &body, copy_resource) || !body.has_value()) {
+            if (!fetch_resource(kind, path.bytes().data(), path.length(), &body, image ? copy_binary : copy_resource) || !body.has_value()) {
                 complete(false, {}, "resource unavailable"sv, {});
                 return nullptr;
             }
             auto fields = HTTP::HeaderList::create();
-            if (kind == LB_STYLE)
+            if (image)
+                fields->append({ "Content-Type", "image/png" });
+            else if (kind == LB_STYLE)
                 fields->append({ "Content-Type", "text/css;charset=utf-8" });
             else
                 fields->append({ "Content-Type", "text/javascript;charset=utf-8" });
             fields->append({ "Cache-Control", "no-store" });
+#ifdef LB_MANUAL_TICK
+            guard.disarm();
+#endif
             headers(nullptr, *fields, 200, {}, Requests::CacheState::NotCached);
             data(nullptr, Requests::ResponseData::from_bytes(body->bytes()));
             complete(true, { .encoded_body_size = static_cast<i64>(body->size()) }, {}, {});
@@ -332,6 +352,39 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
 }
 
 #ifdef LB_MANUAL_TICK
+bool lb_install_image_decoder(lb_decode_png decode)
+{
+    if (!decode || decode_png || allowed_origin.has_value())
+        return false;
+    decode_png = decode;
+    return true;
+}
+
+extern "C" void* lb_local_image(uint8_t const* bytes, size_t size)
+{
+    auto guard = ArmedScopeGuard([] { image_unavailable = true; });
+    if (!bytes || !size || !decode_png)
+        return nullptr;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int fd = decode_png(bytes, size, &width, &height);
+    if (fd < 0)
+        return nullptr;
+    auto handle = Core::Handle::adopt(fd);
+    auto pixels = static_cast<uint64_t>(width) * height;
+    if (!pixels || pixels > (2u << 20))
+        return nullptr;
+    auto buffer = Core::AnonymousBuffer::create_from_handle(move(handle), pixels * 4);
+    if (buffer.is_error() || buffer.value().validate_backing_size().is_error())
+        return nullptr;
+    auto frame = Gfx::DecodedImageFrame::create_over_shared_memory(buffer.release_value(), 0,
+        { static_cast<int>(width), static_cast<int>(height) }, Gfx::BitmapFormat::RGBA8888, Gfx::AlphaType::Unpremultiplied);
+    if (frame.is_error())
+        return nullptr;
+    guard.disarm();
+    return new Gfx::DecodedImageFrame(frame.release_value());
+}
+
 bool missing_image()
 {
     return image_unavailable;
