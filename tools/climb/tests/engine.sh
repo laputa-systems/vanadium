@@ -45,7 +45,7 @@ for argument; do
 		case $honesty in
 		interrupt-*)
 			printf '%s\n' "$$" >../shell.pid
-			kill "-${honesty#interrupt-}" "$PPID"
+			kill "-${honesty#interrupt-}" "$CLIMB_PARENT"
 			exec sleep 30
 			;;
 		esac

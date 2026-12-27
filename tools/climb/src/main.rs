@@ -72,7 +72,7 @@ Options:
   --jobs N           cases to run at once (default: CPU_SLOT_COUNT, else all cores)
   --timeout SECONDS  time limit of one case (default: 10)
   --failures N       failures to print in full (default: 20)
-  --gc-stress        collect at every allocation; raise --timeout too
+  --gc-stress        collect at every allocation (run and show only). Raise --timeout too
   --land             with unit: also run every passing case, then record the unit (make land only)
   -h, --help         print this help
 

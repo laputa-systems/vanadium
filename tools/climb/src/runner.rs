@@ -123,9 +123,6 @@ impl Runner {
             }
             Ok((CaseId::new(test, *mode), outcome))
         })?;
-        if shell_interrupt::interrupted() {
-            return Err("interrupted before reporting grades".into());
-        }
         results.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(results)
     }
@@ -277,6 +274,9 @@ pub(crate) fn parallel<T: Sync, R: Send>(
         let threads: Vec<_> = (0..jobs.max(1).min(cases.len())).map(|_| scope.spawn(work)).collect();
         threads.into_iter().try_for_each(|thread| thread.join().map_err(|_| "a runner thread panicked")?)
     })?;
+    if shell_interrupt::interrupted() {
+        return Err("interrupted before reporting grades".into());
+    }
     results.into_inner().map_err(|_| "a runner thread panicked".into())
 }
 
