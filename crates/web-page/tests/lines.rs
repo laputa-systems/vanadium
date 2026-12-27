@@ -1,4 +1,5 @@
 use js_engine::{Buf, Context};
+use web_layout::Rect;
 use web_page::text::{self, Font, Glyph, Mask, Masks, Metrics};
 use web_page::{Answer, Destination, Error, FormResponse, Host, Page, Resource, Viewport};
 
@@ -421,6 +422,119 @@ fn empty_and_collapsed_inlines_share_the_line_only_when_one_exists() {
             assert_eq!((rect.x, rect.y, rect.width, rect.height), *bounds, "{text}");
             if rect.width == 0. { assert!(!rect.intersects_pixel(rect.x - 0.5, rect.y)); }
         }
+    }
+}
+
+#[test]
+fn inspector_keeps_source_runs_separate_from_client_and_hit_rectangles() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div style='width:8px;padding:1px;border:1px solid'>\
+        <span>a <span>b</span><span></span> a</span></div>";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let view = Viewport { width: 12, ..VIEW };
+    let layout = page.layout_with_text(view, &mut Face::default()).unwrap();
+    let [_, _, block, outer, inner, empty] = layout.boxes() else { panic!("expected six elements"); };
+    assert_eq!(layout.content_quads(block.node), &[*block]);
+    assert_eq!(layout.inspector_bounds(block.node), Some(Rect { x: 0., y: 0., width: 12., height: 8. }));
+    assert_eq!(layout.client_rects(outer.node), &[*outer]);
+    let runs = layout.content_quads(outer.node);
+    let [a, b, caret, last] = runs else { panic!("expected four runs, got {runs:?}"); };
+    assert_eq!((a.node, b.node, caret.node, last.node), (outer.node + 1, inner.node + 1, empty.node, empty.node + 1));
+    for (rect, (x, width)) in runs.iter().zip([(2., 3.), (5., 2.), (7., 0.), (7., 3.)]) {
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (x, 2., width, 4.));
+        assert_eq!(layout.content_quads(rect.node), &[*rect]);
+    }
+    assert_eq!(layout.content_quads(inner.node), &[*b]);
+    assert_eq!(layout.inspector_bounds(outer.node), Some(Rect { x: 2., y: 2., width: 8., height: 4. }));
+    assert!(layout.client_rects(b.node).is_empty());
+    assert_eq!(layout.hit_regions().find(|r| r.intersects_pixel(5., 2.)).map(|r| r.node), Some(inner.node));
+    assert!(layout.content_quads(u64::MAX).is_empty());
+    assert_eq!(layout.inspector_bounds(u64::MAX), None);
+}
+
+#[test]
+fn inspector_includes_breaks_in_the_union_and_wrapped_text_in_source_order() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0;width:2px'><span>a b<br><br></span>";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let layout = page.layout_with_text(VIEW, &mut Face::default()).unwrap();
+    let [_, _, span, br, last] = layout.boxes() else { panic!("expected five elements"); };
+    let runs = layout.content_quads(span.node);
+    assert_eq!(runs.len(), 4);
+    assert_eq!(layout.content_quads(span.node + 1), &runs[..2]);
+    assert_eq!(layout.content_quads(br.node), &[*br]);
+    assert_eq!(layout.content_quads(last.node), &[*last]);
+    for (rect, (x, y, width)) in runs.iter().zip([(0., 0., 2.), (0., 4., 2.), (2., 4., 0.), (0., 8., 0.)]) {
+        assert_eq!((rect.x, rect.y, rect.width, rect.height), (x, y, width, 4.));
+    }
+    assert_eq!(layout.inspector_bounds(span.node), Some(Rect { x: 0., y: 0., width: 2., height: 12. }));
+    assert_eq!(layout.inspector_bounds(span.node + 1), Some(Rect { x: 0., y: 0., width: 2., height: 8. }));
+    assert_eq!(layout.client_rects(span.node).len(), 3);
+    assert_eq!(span.height, 8.);
+}
+
+#[test]
+fn inspector_distinguishes_empty_inlines_from_omitted_descendants_and_ligatures() {
+    const HIDDEN: &str = "<span style='display:none'>b</span>";
+    let cx = Context::new(16 << 20, false).unwrap();
+    for (child, count) in [
+        ("", 1), ("<span></span>", 1), ("<!--comment-->", 0),
+        (HIDDEN, 0), (" ", 0), ("<span> </span>", 0),
+    ] {
+        let html = format!("<body style='margin:0'>a<span>{child}</span>");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+        let layout = page.layout_with_text(VIEW, &mut Face::default()).unwrap();
+        let span = layout.boxes()[2];
+        assert_eq!(layout.content_quads(span.node).len(), count, "{child}");
+        assert_eq!(layout.inspector_bounds(span.node), Some(Rect { x: 2., y: 0., width: 0., height: 4. }));
+        if child == HIDDEN {
+            for node in [span.node + 1, span.node + 2] {
+                assert!(layout.content_quads(node).is_empty());
+                assert_eq!(layout.inspector_bounds(node), None);
+            }
+        }
+    }
+    let html = b"<body style='margin:0'><span>f<span>i</span></span>";
+    let mut page = Page::load(&cx, "/", html, &mut Local).unwrap();
+    let layout = page.layout_with_text(VIEW, &mut Face::default()).unwrap();
+    let [_, _, outer, inner] = layout.boxes() else { panic!("expected four elements"); };
+    let [f, i] = layout.content_quads(outer.node) else { panic!("expected split ligature"); };
+    assert_eq!((f.x, f.width, i.x, i.width), (0., 2., 2., 0.));
+    assert_eq!(layout.content_quads(inner.node), &[*i]);
+    assert_eq!(layout.content_quads(inner.node + 1), &[*i]);
+}
+
+#[test]
+fn inspector_carets_stay_before_soft_wraps_and_follow_forced_breaks() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    for (markup, count, x, y, height) in [
+        ("a<span></span> b", 1, 2., 0., 4.),
+        ("a <span></span>b", 1, 2., 0., 4.),
+        ("a<span> </span>b", 0, 2., 0., 4.),
+        ("a<br><span></span>b", 1, 0., 4., 4.),
+        ("a<br><span></span>", 1, 0., 4., 0.),
+    ] {
+        let html = format!("<body style='width:3px;margin:0'>{markup}");
+        let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+        let layout = page.layout_with_text(VIEW, &mut Face::default()).unwrap();
+        let span = layout.boxes().last().unwrap();
+        assert_eq!(layout.content_quads(span.node).len(), count, "{markup}");
+        assert_eq!(layout.inspector_bounds(span.node), Some(Rect { x, y, width: 0., height }), "{markup}");
+    }
+}
+
+#[test]
+fn nested_inspector_queries_share_their_leaf_storage() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = format!("<body>{}{}{}", "<span>".repeat(256), "<span></span>".repeat(512), "</span>".repeat(256));
+    let mut page = Page::load(&cx, "/", html.as_bytes(), &mut Local).unwrap();
+    let layout = page.layout_with_text(Viewport { width: 80, height: 60, scale: 1 }, &mut Face::default()).unwrap();
+    let spans = &layout.boxes()[2..];
+    let leaves = layout.content_quads(spans[0].node);
+    assert_eq!(leaves, &spans[256..]);
+    assert_eq!(leaves.len(), 512);
+    for ancestor in &spans[..256] {
+        assert!(std::ptr::eq(layout.content_quads(ancestor.node), leaves));
     }
 }
 
