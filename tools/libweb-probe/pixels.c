@@ -14,10 +14,24 @@ static int matches(size_t x, size_t y, uint8_t red, uint8_t green, uint8_t blue)
     return p[0] == red && p[1] == green && p[2] == blue && p[3] == 255;
 }
 
-int main(void)
+static size_t white_pixels_in_box(void)
+{
+    size_t count = 0;
+    for (size_t y = 0; y < 24; ++y) {
+        for (size_t x = 0; x < 64; ++x) {
+            const uint8_t* p = pixels + 4 * (y * LB_WIDTH + x);
+            if (p[0] == 255 && p[1] == 255 && p[2] == 255 && p[3] == 255)
+                ++count;
+        }
+    }
+    return count;
+}
+
+int main(int argc, char** argv)
 {
     static const char html[] = "<!doctype html><style>body{margin:0;background:#14283c}"
         "div{width:32px;height:24px;background:#c8280a}</style><div></div>";
+    CHECK(argc == 1 || (argc == 2 && !strcmp(argv[1], "--text")));
     CHECK(lb_initialize() == 0);
     struct lb_page* page = lb_open(INPUT(html));
     CHECK(page);
@@ -41,6 +55,21 @@ int main(void)
     CHECK(matches(8, 9, 5, 172, 222));
     CHECK(matches(40, 9, 5, 172, 222));
     CHECK(matches(8, 32, 20, 40, 60));
+    if (argc == 2) {
+        CHECK(white_pixels_in_box() == 0);
+        CHECK(lb_eval(page, INPUT("box.style.font='20px/24px SerenitySans'; box.style.color='white'; "
+            "box.textContent='Hello'"), result, sizeof(result), &n) == 0);
+        CHECK(n == 5 && !memcmp(result, "Hello", n));
+        CHECK(lb_render(page, pixels, sizeof(pixels), &n) == 0 && n == sizeof(pixels));
+        size_t ink = white_pixels_in_box();
+        printf("white pixels in text=%zu\n", ink);
+        CHECK(ink > 0 && ink < 64 * 24);
+        CHECK(matches(8, 32, 20, 40, 60));
+        CHECK(lb_eval(page, INPUT("box.textContent=''"), result, sizeof(result), &n) == 0 && n == 0);
+        CHECK(lb_render(page, pixels, sizeof(pixels), &n) == 0 && n == sizeof(pixels));
+        CHECK(white_pixels_in_box() == 0);
+        CHECK(matches(8, 9, 5, 172, 222));
+    }
     lb_close(page);
     CHECK(lb_render(page, pixels, sizeof(pixels), &n) == 1 && n == 0);
     puts("PASS");

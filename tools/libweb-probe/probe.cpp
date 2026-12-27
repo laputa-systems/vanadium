@@ -14,6 +14,7 @@
 #ifdef LB_PIXELS
 #    include "raster.h"
 #endif
+#include <AK/ByteBuffer.h>
 #include <Tests/LibWeb/TestPageClient.h>
 #include <LibCore/EventLoop.h>
 #include <LibGC/Root.h>
@@ -79,6 +80,13 @@ int lb_initialize()
         document->relevant_settings_object(), document->url());
     if (!script->run())
         return 1;
+#ifdef LB_LOCAL_PIXELS
+    // The first recording starts the paint thread. Finish startup before
+    // the host applies the page filter and supplies its document.
+    auto pixels = ByteBuffer::create_uninitialized(LB_WIDTH * LB_HEIGHT * 4);
+    if (pixels.is_error() || !rasterize(*document, pixels.value().data()))
+        return 1;
+#endif
     active.document = document;
     return 0;
 }
