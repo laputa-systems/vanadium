@@ -20,12 +20,15 @@
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/XMLSerializer.h>
+#include <LibWebCommon/Page/EventResult.h>
+#include <LibWebCommon/UIEvents/MouseButton.h>
 #include <stdlib.h>
 #include <string.h>
 
 struct lb_page {
     GC::Root<Web::HTML::LocalTraversableNavigable> traversable;
     GC::Root<Web::DOM::Document> document;
+    bool primary_down { false };
 };
 
 static lb_page active;
@@ -54,8 +57,10 @@ int lb_initialize()
 
     Web::CSS::prepare_non_author_stylesheets(*document);
     document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
-    // Resolve the lazy HTMLDocument bindings without declaring globals or touching the DOM.
-    auto script = Web::HTML::ClassicScript::create("startup.js"sv, "void document;"_utf16,
+    // Trusted bootstrap resolves the document bindings and initializes the
+    // OpenSSL generator that WindowEventTimingState first needs on input.
+    auto script = Web::HTML::ClassicScript::create("startup.js"sv,
+        "void document; void crypto.getRandomValues(new Uint8Array(1));"_utf16,
         document->relevant_settings_object(), document->url());
     if (!script->run())
         return 1;
@@ -106,6 +111,42 @@ int lb_eval(lb_page* page, uint8_t const* source, size_t length, uint8_t* output
     auto result = script->run_for_string_result();
     document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return copy_result(result, output, capacity, written);
+}
+
+int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_count)
+{
+    if (page != &active || !opened || !active.document || click_count > 255)
+        return 1;
+    if (!(x >= 0 && x < LB_WIDTH && y >= 0 && y < LB_HEIGHT))
+        return 1;
+
+    auto& target = page->document->page();
+    Web::DevicePixelPoint point { static_cast<int>(x), static_cast<int>(y) };
+    constexpr auto primary = Web::UIEvents::MouseButton::Primary;
+    Web::EventResult result;
+    switch (action) {
+    case LB_MOUSE_MOVE:
+        if (click_count)
+            return 1;
+        result = target.handle_mousemove(point, point, page->primary_down ? primary : Web::UIEvents::MouseButton::None, 0);
+        break;
+    case LB_MOUSE_PRESS:
+        // A zero-count press makes Ladybird drop the following release.
+        if (!click_count || page->primary_down)
+            return 1;
+        result = target.handle_mousedown(point, point, primary, primary, 0, static_cast<int>(click_count));
+        page->primary_down = result != Web::EventResult::Dropped;
+        break;
+    case LB_MOUSE_RELEASE:
+        if (!page->primary_down)
+            return 1;
+        result = target.handle_mouseup(point, point, primary, 0, 0);
+        page->primary_down = false;
+        break;
+    default:
+        return 1;
+    }
+    return result == Web::EventResult::Dropped ? 2 : 0;
 }
 
 int lb_serialize(lb_page* page, uint8_t* output, size_t capacity, size_t* written)

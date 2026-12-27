@@ -24,6 +24,17 @@ int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
 // Same output contract as lb_eval. Serializes the live HTML document.
 int lb_serialize(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
+// Scale-one viewport coordinates in [0, LB_WIDTH) x [0, LB_HEIGHT), floored
+// to device pixels. Move takes count 0. Alternate primary presses (1..255)
+// and releases (0..255). The press count determines release and click detail.
+// 0 dispatched (including preventDefault), 1 invalid input, 2 dropped.
+enum lb_mouse_action {
+    LB_MOUSE_MOVE = 0,
+    LB_MOUSE_PRESS = 1,
+    LB_MOUSE_RELEASE = 2,
+};
+int lb_mouse(struct lb_page* page, double x, double y, unsigned action, unsigned click_count);
+
 #define LB_WIDTH 800
 #define LB_HEIGHT 600
 
