@@ -40,7 +40,7 @@ cell! { struct Document: EventTarget {
     event_prototype: Value, mouse_prototype: Value, wheel_prototype: Value, readiness: Shared<events::ReadyState>,
     window: Option<Gc<events::Window>>, cookies: Option<Shared<CookieAccess>>, location: Option<Gc<location::Location>>
 } }
-cell! { struct ChildNode: EventTarget { document: Gc<Document>, number: usize, child_nodes: Value } }
+cell! { struct ChildNode: EventTarget { document: Gc<Document>, handle: Gc<Node>, child_nodes: Value } }
 cell! { struct Element: ChildNode {} }
 cell! { struct CharacterData: ChildNode {} }
 cell! { struct DocumentType: ChildNode {} }
@@ -99,10 +99,10 @@ pub fn install_with_address(cx: &Context, tree: &Tree<'_>, cookies: Option<Share
         getter("doctype", nodes::doctype).attributes(PROPERTY),
         method("getElementById", 1, get_by_id).attributes(Attributes::ORDINARY),
         method("querySelector", 1, |cx, args| {
-            query(cx, args, document_receiver(cx, args.this())?, 0, Query::First)
+            query(cx, args, document_receiver(cx, args.this())?, None, Query::First)
         }).attributes(Attributes::ORDINARY),
         method("querySelectorAll", 1, |cx, args| {
-            query(cx, args, document_receiver(cx, args.this())?, 0, Query::All)
+            query(cx, args, document_receiver(cx, args.this())?, None, Query::All)
         }).attributes(Attributes::ORDINARY),
     ])?;
     let element = interfaces.element;
@@ -163,9 +163,19 @@ fn node(index: &Index, number: usize) -> Lease<Node> {
     index.node(number).expect("the leased index traces every node in the tree")
 }
 
+impl ChildNode {
+    fn node(&self) -> Lease<Node> {
+        self.handle.get().borrow().expect("the child wrapper traces its node")
+    }
+
+    fn position(&self, cx: &Context) -> JsResult<usize> {
+        index(self.document.get()).position(&self.node()).map_err(|_| cx.range_error("Invalid DOM position"))
+    }
+}
+
 fn read_element<T>(cx: &Context, receiver: Value, read: impl FnOnce(&web_dom::Element) -> JsResult<T>) -> JsResult<T> {
     let element = element_receiver(cx, receiver)?;
-    let data = node(&index(element.document.get()), element.number.get()).data();
+    let data = element.node().data();
     let Data::Element(item) = &*data else { return Err(cx.type_error("Illegal invocation")); };
     read(item)
 }
@@ -183,12 +193,17 @@ fn find(cx: &Context, document: Gc<Document>, matches: impl Fn(&web_dom::Element
 
 fn wrap(cx: &Context, document: Gc<Document>, number: Option<usize>) -> JsResult<Value> {
     let Some(number) = number else { return Ok(Value::null()); };
-    let node = node(&index(document), number);
+    let handle = index(document).handle(number).map_err(|_| cx.range_error("Invalid DOM position"))?;
+    wrap_handle(cx, document, handle)
+}
+
+fn wrap_handle(cx: &Context, document: Gc<Document>, handle: Gc<Node>) -> JsResult<Value> {
+    let node = handle.borrow().ok_or_else(|| cx.range_error("Invalid DOM node"))?;
     let existing = node.wrapper();
     if !existing.same_bits(Value::undefined()) { return Ok(existing); }
     let owner = document.borrow().expect("the window traces its document");
     let child = |prototype| -> JsResult<_> {
-        Ok(ChildNode::new(EventTarget::new(cx.object_base(prototype, None)?, None), document, number, Value::undefined()))
+        Ok(ChildNode::new(EventTarget::new(cx.object_base(prototype, None)?, None), document, handle, Value::undefined()))
     };
     let wrapper = match &*node.data() {
         Data::Document => document.into(),
@@ -206,11 +221,11 @@ fn find_tag(cx: &Context, args: Args<'_>, tag: &str) -> JsResult<Value> {
     wrap(cx, document, find(cx, document, |element| element.tag == tag)?)
 }
 
-fn parent_number(cx: &Context, element: &ChildNode) -> JsResult<usize> {
-    let number = element.number.get();
-    node(&index(element.document.get()), number).parent()
-        .filter(|&parent| parent < number)
-        .ok_or_else(|| cx.range_error("Invalid DOM parent"))
+fn element_sibling(cx: &Context, item: &ChildNode, query: fn(usize) -> Child) -> JsResult<Value> {
+    let number = item.position(cx)?;
+    let parent = item.node().parent().filter(|&parent| parent < number)
+        .ok_or_else(|| cx.range_error("Invalid DOM parent"))?;
+    child(cx, item.document.get(), parent, query(number))
 }
 
 enum Child { First, Last, Count, Before(usize), After(usize) }
@@ -221,12 +236,12 @@ fn document_child(cx: &Context, args: Args<'_>, query: Child) -> JsResult<Value>
 
 fn element_child(cx: &Context, args: Args<'_>, query: Child) -> JsResult<Value> {
     let element = element_receiver(cx, args.this())?;
-    child(cx, element.document.get(), element.number.get(), query)
+    child(cx, element.document.get(), element.position(cx)?, query)
 }
 
 fn sibling(cx: &Context, args: Args<'_>, query: fn(usize) -> Child) -> JsResult<Value> {
     let element = element_receiver(cx, args.this())?;
-    child(cx, element.document.get(), parent_number(cx, &element)?, query(element.number.get()))
+    element_sibling(cx, &element, query)
 }
 
 fn child(cx: &Context, document: Gc<Document>, parent: usize, query: Child) -> JsResult<Value> {
@@ -261,11 +276,12 @@ enum Query { First, All, Matches, Closest }
 
 fn element_query(cx: &Context, args: Args<'_>, operation: Query) -> JsResult<Value> {
     let element = element_receiver(cx, args.this())?;
-    query(cx, args, element.document.get(), element.number.get(), operation)
+    query(cx, args, element.document.get(), Some(&element), operation)
 }
 
-fn query(cx: &Context, args: Args<'_>, document: Gc<Document>, scope: usize, operation: Query) -> JsResult<Value> {
+fn query(cx: &Context, args: Args<'_>, document: Gc<Document>, scope: Option<&ChildNode>, operation: Query) -> JsResult<Value> {
     let text = argument(cx, args)?;
+    let scope = scope.map_or(Ok(0), |element| element.position(cx))?;
     let index = index(document);
     let error = |e| match e {
         web_dom::Error::Limit => cx.range_error("Selector query limit"),
@@ -298,10 +314,10 @@ fn query(cx: &Context, args: Args<'_>, document: Gc<Document>, scope: usize, ope
             if end <= scope || end > index.count() { return Err(error(web_dom::Error::Limit)); }
             for number in scope + 1..end {
                 if !matches(number)? { continue; }
-                let Some(numbers) = all else { return wrap(cx, document, Some(number)); };
-                numbers.push(cx.heap(), number)?;
+                let Some(handles) = all else { return wrap(cx, document, Some(number)); };
+                handles.push(cx.heap(), index.handle(number).map_err(error)?)?;
             }
-            if let Some(numbers) = all { return lists::snapshot(cx, document, numbers); }
+            if let Some(handles) = all { return lists::snapshot(cx, document, handles); }
         }
         Query::Closest => {
             let mut number = scope;
@@ -380,7 +396,7 @@ fn update(cx: &Context, element: &ChildNode, name: &str, value: Option<Value>) -
     let value = value.map(|v| attribute_value(cx, v)).transpose()?;
     cx.poll()?;
     let document = element.document.get().borrow().expect("the element traces its document");
-    let target = node(&index(element.document.get()), element.number.get());
+    let target = element.node();
     let remaining = target.update_attribute(name, value.as_deref(), document.attribute_budget.get())
         .map_err(|error| match error {
             web_dom::Error::Limit => cx.range_error("Attribute storage limit"),

@@ -558,3 +558,35 @@ fn wheel_passive_page_coordinates_and_mutated_scroll_range_match_hydrogen() {
     wheel(&mut page, 0., 50.).unwrap();
     check(&page, "scrollY === 50");
 }
+
+#[test]
+fn a_new_wrapper_during_capture_can_receive_the_original_bubble_path() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = br#"<body style="margin:0"><section><div style="height:20px"></div></section>
+        <script>
+        let held, parent, order = '';
+        window.addEventListener('mousedown', e => {
+            held = e.target;
+            parent = held.parentNode;
+            parent.addEventListener('mousedown', e => {
+                if (e.currentTarget === parent && e.target === held) order += e.eventPhase;
+            });
+            held.addEventListener('mousedown', e => { order += e.eventPhase });
+        }, true);
+        document.addEventListener('mouseup', e => {
+            if (e.target === held) {
+                held.id = 'changed';
+                parent.addEventListener('click', e => {
+                    if (e.target === held && e.currentTarget === parent) order += e.target.id;
+                });
+            }
+        });
+        </script>"#;
+    let mut page = Page::load(&cx, "/", html, &mut Offline::default()).unwrap();
+    send(&mut page, 1., 1., DOWN).unwrap();
+    cx.heap().collect();
+    check(&page, "order === '23' && held === parent.firstChild && parent === document.querySelector('section')");
+    send(&mut page, 1., 1., UP).unwrap();
+    cx.heap().collect();
+    check(&page, "order === '23changed' && document.getElementById('changed') === held");
+}

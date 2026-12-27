@@ -10,7 +10,7 @@ use web_api_dom::CookieAccess;
 cell! { struct Root { realm: Gc<Realm>, requests: Gc<request::Queue> } }
 
 pub(super) struct Press {
-    pub target: usize,
+    pub target: std::num::NonZeroU32,
     pub count: u8,
 }
 

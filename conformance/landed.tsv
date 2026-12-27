@@ -64,6 +64,7 @@ web-local-storage
 web-markup
 web-navigator
 web-node-api
+web-node-handles
 web-node-identity
 web-node-lists
 web-node-messages

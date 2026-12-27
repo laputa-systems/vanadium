@@ -212,3 +212,25 @@ fn live_character_growth_and_escaped_output_have_independent_limits() {
     check(&page, "text.data = 'short'; note.data = 'é'; note.length === 1");
     assert_eq!(page.outer_html(3).unwrap(), "<body>short<!--é--></body>");
 }
+
+#[test]
+fn equal_creation_keys_in_different_documents_never_share_receivers() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = b"<body><p>text</p>";
+    let first = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    let other = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    let local = first.evaluate(source("document.body").as_slice()).unwrap();
+    let foreign = other.evaluate(source("document.body").as_slice()).unwrap();
+    cx.define(local, cx.key("foreign").unwrap(), foreign).unwrap();
+    cx.heap().collect();
+    check(&first, "let parent = document.body; let foreign = parent.foreign; \
+        !parent.contains(foreign) && !document.contains(foreign.firstChild) && \
+        foreign.ownerDocument !== document && foreign.firstChild.parentNode === foreign");
+    check(&first, "let target = foreign.querySelector({toString(){parent.firstChild.id = 'here'; \
+        foreign.firstChild.id = 'there'; return '#there'}}); target === foreign.firstChild && \
+        target !== parent.firstChild && parent.firstChild.id === 'here'");
+    drop(other);
+    cx.heap().collect();
+    check(&first, "foreign.firstChild === target && foreign.ownerDocument.querySelector('#there') === target && \
+        target.firstChild.data === 'text' && document.getElementById('there') === null");
+}

@@ -1,10 +1,10 @@
-//! Node bindings for the insertion-ordered tree published by the HTML parser.
+//! Node bindings for the live tree published by the HTML parser.
 
 use js_engine::{Args, Attributes, Builtin, Context, Descriptor, Function, Gc, JsResult, Object, Symbol,
     Value, accessor, constant, getter, method};
-use web_dom::Data;
-use super::{CharacterData, ChildNode, Document, DocumentType, Element, PROPERTY, child, Child,
-    document_receiver, index, node, parent_number, wrap};
+use web_dom::{Data, Node};
+use super::{CharacterData, ChildNode, Document, DocumentType, Element, PROPERTY, Child,
+    document_receiver, element_sibling, index, node, wrap};
 
 pub(super) struct Prototypes {
     pub event: Value,
@@ -134,15 +134,23 @@ pub(super) fn install(cx: &Context) -> JsResult<Prototypes> {
     Ok(Prototypes { event, mouse, wheel, document, element, text, comment, doctype, list })
 }
 
-pub(super) fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, usize)> {
-    if let Some(document) = value.downcast::<Document>() { return Ok((document, 0)); }
+fn receiver(cx: &Context, value: Value) -> JsResult<(Gc<Document>, js_engine::Lease<Node>)> {
+    if let Some(document) = value.downcast::<Document>() {
+        return Ok((document, node(&index(document), 0)));
+    }
     let child = value.downcast::<ChildNode>().and_then(Gc::borrow).ok_or_else(|| cx.type_error("Illegal invocation"))?;
-    Ok((child.document.get(), child.number.get()))
+    Ok((child.document.get(), child.node()))
+}
+
+pub(super) fn position(cx: &Context, value: Value) -> JsResult<(Gc<Document>, usize)> {
+    let (document, node) = receiver(cx, value)?;
+    let number = index(document).position(&node).map_err(|_| cx.range_error("Invalid DOM position"))?;
+    Ok((document, number))
 }
 
 fn node_type(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let (document, number) = receiver(cx, args.this())?;
-    Ok(Value::number(match &*node(&index(document), number).data() {
+    let (_, node) = receiver(cx, args.this())?;
+    Ok(Value::number(match &*node.data() {
         Data::Element(_) => 1.,
         Data::Text(_) => 3.,
         Data::Comment(_) => 8.,
@@ -152,8 +160,8 @@ fn node_type(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 }
 
 fn node_name(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let (document, number) = receiver(cx, args.this())?;
-    match &*node(&index(document), number).data() {
+    let (_, node) = receiver(cx, args.this())?;
+    match &*node.data() {
         Data::Element(e) => cx.string(&e.tag.to_ascii_uppercase()),
         Data::Text(_) => cx.string("#text"),
         Data::Comment(_) => cx.string("#comment"),
@@ -181,12 +189,12 @@ fn doctype_field(cx: &Context, args: Args<'_>, value: &str) -> JsResult<Value> {
 }
 
 fn owner(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let (document, number) = receiver(cx, args.this())?;
-    Ok(if number == 0 { Value::null() } else { document.into() })
+    let (document, node) = receiver(cx, args.this())?;
+    Ok(if matches!(&*node.data(), Data::Document) { Value::null() } else { document.into() })
 }
 
 fn connected(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let (document, number) = receiver(cx, args.this())?;
+    let (document, number) = position(cx, args.this())?;
     // Every parser-inserted node belongs to this document. Only the
     // checkpointed range is visible to script. There are no detached roots.
     Ok(Value::bool(number < node(&index(document), 0).end()))
@@ -208,10 +216,10 @@ fn root(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 }
 
 fn contains(cx: &Context, args: Args<'_>) -> JsResult<Value> {
-    let (document, number) = receiver(cx, args.this())?;
+    let (document, number) = position(cx, args.this())?;
     if args.count() == 0 { return Err(cx.type_error("1 argument required, but only 0 present")); }
     if nullish(args.get(0)) { return Ok(Value::bool(false)); }
-    let (owner, target) = receiver(cx, args.get(0))?;
+    let (owner, target) = position(cx, args.get(0))?;
     // A checkpoint publishes the exclusive end even for currently open ancestors.
     let range = number..node(&index(document), number).end();
     Ok(Value::bool(Value::from(document).same_bits(owner.into()) && range.contains(&target)))
@@ -220,7 +228,7 @@ fn contains(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 enum Relative { Parent, ParentElement, First, Last, Any, Previous, Next }
 
 fn relative(cx: &Context, args: Args<'_>, relation: Relative) -> JsResult<Value> {
-    let (document, number) = receiver(cx, args.this())?;
+    let (document, number) = position(cx, args.this())?;
     let index = index(document);
     let current = node(&index, number);
     let invalid = || cx.range_error("Invalid DOM tree");
@@ -267,12 +275,12 @@ fn character(cx: &Context, args: Args<'_>) -> JsResult<js_engine::Lease<ChildNod
 
 fn sibling(cx: &Context, args: Args<'_>, query: fn(usize) -> Child) -> JsResult<Value> {
     let item = character(cx, args)?;
-    child(cx, item.document.get(), parent_number(cx, &item)?, query(item.number.get()))
+    element_sibling(cx, &item, query)
 }
 
 fn character_data(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     let item = character(cx, args)?;
-    let data = node(&index(item.document.get()), item.number.get()).data();
+    let data = item.node().data();
     match &*data {
         Data::Text(text) | Data::Comment(text) => cx.string(text),
         _ => Err(cx.type_error("Illegal invocation")),
@@ -288,7 +296,7 @@ fn write_character_data(cx: &Context, item: &ChildNode, value: Value) -> JsResul
     let value = if value.same_bits(Value::null()) { None } else { Some(cx.to_string(value)?) };
     cx.poll()?;
     let document = item.document.get().borrow().expect("the node traces its document");
-    let target = node(&index(item.document.get()), item.number.get());
+    let target = item.node();
     let replace = |units: &[u16]| target.replace_character_data(units, document.character_budget.get());
     let remaining = match value {
         Some(string) => cx.with_str(string, replace)?,
@@ -309,7 +317,7 @@ fn node_value(cx: &Context, args: Args<'_>) -> JsResult<Value> {
 
 fn text_content(cx: &Context, args: Args<'_>) -> JsResult<Value> {
     if args.this().downcast::<Element>().is_none() { return node_value(cx, args); }
-    let (document, number) = receiver(cx, args.this())?;
+    let (document, number) = position(cx, args.this())?;
     let index = index(document);
     let mut text = String::new();
     for i in number + 1..node(&index, number).end() {

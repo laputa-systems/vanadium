@@ -2,6 +2,7 @@
 
 use super::{Error, Font, Page, Viewport};
 use crate::scripts::{self, Press};
+use std::num::NonZeroU32;
 use web_api_dom::{MouseInput as MouseEvent, MouseKind};
 use web_dom::Data;
 use web_protocol::{MouseAction, MouseInput, WheelInput};
@@ -56,16 +57,23 @@ impl Page<'_> {
                 self.scripts.pressed = pressed;
             }
             MouseAction::Press { click_count } => {
+                let key = self.loaded.tree.node(target)?.key();
                 send(target, MouseKind::Down, click_count)?;
-                self.scripts.pressed = Some(Press { target, count: click_count });
+                self.scripts.pressed = Some(Press { target: key, count: click_count });
             }
             MouseAction::Release { .. } => {
                 let count = pressed.as_ref().map_or(0, |press| press.count);
+                let released = self.loaded.tree.node(target)?.key();
                 send(target, MouseKind::Up, count)?;
                 if let Some(press) = pressed && count != 0 {
-                    let common = self.common_ancestor(press.target, target)?;
+                    let Some(down) = self.target_position(press.target)? else { return Ok(()) };
+                    let Some(up) = self.target_position(released)? else { return Ok(()) };
+                    let common = self.common_ancestor(down, up)?;
+                    let clicked = self.loaded.tree.node(common)?.key();
                     send(common, MouseKind::Click, count)?;
-                    if count == 2 { send(common, MouseKind::DoubleClick, count)?; }
+                    if count == 2 && let Some(position) = self.target_position(clicked)? {
+                        send(position, MouseKind::DoubleClick, count)?;
+                    }
                 }
             }
         }
@@ -126,6 +134,17 @@ impl Page<'_> {
             self.scripts.event(self.cx, web_api_dom::dispatch_scroll)?;
         }
         Ok(())
+    }
+
+    fn target_position(&self, key: NonZeroU32) -> Result<Option<usize>, Error> {
+        for number in 1..self.loaded.tree.count() {
+            scripts::poll(self.cx)?;
+            let node = self.loaded.tree.node(number)?;
+            if node.key() == key {
+                return Ok(matches!(&*node.data(), Data::Element(_)).then_some(number));
+            }
+        }
+        Ok(None)
     }
 
     fn common_ancestor(&self, a: usize, b: usize) -> Result<usize, Error> {

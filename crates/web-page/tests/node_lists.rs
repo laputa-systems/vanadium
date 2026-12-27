@@ -131,3 +131,20 @@ fn a_snapshot_traces_its_document_and_retains_order_during_reentrant_callbacks()
     let body = cx.get(document, cx.key("body").unwrap()).unwrap();
     assert!(cx.get(body, cx.key("lastChild").unwrap()).unwrap().same_bits(last));
 }
+
+#[test]
+fn snapshots_keep_unwrapped_members_across_later_parser_checkpoints() {
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body><div class=hit id=a></div><div class=hit id=b></div>\
+        <script>let early = document.querySelectorAll('.hit'); let live = document.body.childNodes;</script>\
+        <div class=hit id=c></div><script>let mid = document.querySelectorAll('.hit');</script>\
+        <div class=hit id=d></div>";
+    let page = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    cx.heap().collect();
+    check(&page, "let b = early.item({valueOf(){document.getElementById('b').className = ''; return 1}}); \
+        early.length === 2 && mid.length === 3 && early[0] === mid[0] && b === mid[1] && b === live[1] && \
+        b.id === 'b' && mid[2] === live[3] && mid[2].id === 'c' && live[5].id === 'd'");
+    cx.heap().collect();
+    check(&page, "let now = document.querySelectorAll('.hit'); now.length === 3 && now[0] === early[0] && \
+        now[1] === mid[2] && now[2] === live[5] && early[1] === b");
+}
