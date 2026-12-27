@@ -9,13 +9,17 @@
 #include "requests.h"
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/ThreadEventQueue.h>
 #include <LibFetch/Fetch/Engine/EngineCommand.h>
 #include <LibFetch/Fetch/Engine/InlineFetchExecutor.h>
 #include <LibFetch/Fetch/Fetching/FetchEngine.h>
+#include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibRequests/Request.h>
 #include <LibURL/Parser.h>
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
+#include <LibWeb/HTML/EventLoop/EventLoop.h>
+#include <LibWeb/HTML/EventLoop/TaskQueue.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 
@@ -72,8 +76,14 @@ public:
 
     void handle_command(Engine::EngineCommand command) override
     {
-        if (auto* start = command.get_pointer<Engine::Command::StartFetch>())
+        if (auto* start = command.get_pointer<Engine::Command::StartFetch>()) {
+            // FetchId is unique within this process. The fixture has one
+            // document and no external RequestServer or redirect service.
+            auto request = start->input.main_fetch.fetch_params->request();
+            if (request->redirect_chain_id() == 0)
+                request->set_redirect_chain_id(start->input.fetch_id.value());
             start->input.network_loader = adopt_ref(*new HostLoader(start->input.fetch_id));
+        }
         if (auto* abort = command.get_pointer<Engine::Command::Abort>())
             cancel(abort->fetch_id);
         if (auto* stop = command.get_pointer<Engine::Command::Stop>())
@@ -100,8 +110,12 @@ private:
 
 void pump()
 {
+    auto& loop = Web::HTML::main_thread_event_loop();
     for (unsigned i = 0; i < 32; ++i) {
-        if (!Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents))
+        auto dispatched = Core::ThreadEventQueue::current().process();
+        if (!loop.task_queue().is_empty() || !loop.microtask_queue_empty())
+            loop.process();
+        else if (!dispatched)
             break;
     }
 }

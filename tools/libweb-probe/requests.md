@@ -7,7 +7,7 @@ Set `LADYBIRD` to the absolute donor checkout path.
 ```sh
 export TMPDIR="$PWD/.work/tmp" LADYBIRD
 agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- sh -ec '
-    tools/libweb-probe/requests.sh "$LADYBIRD"
+    tools/libweb-probe/build.sh "$LADYBIRD" --requests
     cd "$TMPDIR/libweb-probe"
     ulimit -c 0
     ulimit -t 10
@@ -20,10 +20,9 @@ agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- sh -ec '
 
 The ordinary library and smoke test retain about:blank. The separate
 `libweb-probe-requests.so` supports the calls in [probe.h](probe.h) for
-one page per fresh process. Only run the in-memory fixture in
-[requests.c](requests.c). The experiment neither implements browser
-policy nor confines untrusted script. Manganese would own authorization,
-network, storage and the outer time and memory limits.
+one page per fresh process. Use only the trusted [in-memory fixture](requests.c)
+or the Manganese page trial. The browser owns authorization, network,
+storage and execution limits. The fixture itself provides no confinement.
 
 ## How the request crosses the boundary
 
@@ -36,7 +35,10 @@ network, storage and the outer time and memory limits.
    `http://127.0.0.1:8000/`. This exercises a fixture, without navigation.
 2. After `lb_open`, script starts asynchronous XHR in `lb_eval`.
    The inline executor forwards commands to the pinned FetchEngine,
-   replacing only the network loader on StartFetch. The loader retains
+   replacing its network loader on StartFetch. It assigns the nonzero
+   process-local FetchId when a redirect chain has no ID yet. The pinned
+   engine never reuses a FetchId in a process. Only the in-process loader
+   sees these IDs. There is no redirect service. The loader retains
    the engine's response callbacks. It accepts one outstanding bodyless
    GET to the exact fixture URL ending in `/next`. Other loads reaching
    it receive a network error.
@@ -46,10 +48,13 @@ network, storage and the outer time and memory limits.
    The loader discards a late answer after abort. A successful HTTP
    answer passes headers, a whole body (even if empty) and completion
    to Fetch. The response has UTF-8 plain text and disables caching.
-4. Host calls advance queued work with up to 32 nonblocking platform
-   pumps per batch. Completion can run a batch before and after delivery.
-   Take can advance further turns. There is no idle timer driver. The
-   outer process limits bound execution of individual script callbacks.
+4. Host calls advance queued Core events and HTML tasks directly for
+   up to 32 turns per batch. Draining Core events alone left the XHR
+   at ready state 1 after delivery. Explicit HTML turns run the load
+   handler and the queued microtask. Completion can run one batch before
+   delivery and another after it. Take can advance further turns. There
+   is no driver for timers, notifiers or arbitrary sockets. The outer
+   process limits bound execution of individual script callbacks.
 
 The test observes `start:1` while waiting and `200:live π:4:200`
 after response. This checks the live DOM, ready state and the microtask
@@ -59,19 +64,16 @@ path and an empty 404 response.
 
 ## Resources observed
 
-In the five-request trace both thread starts occurred before the
-`initialized` marker. Bootstrap includes an initial turn to start the
-user agent style index. The main thread subsequently used nonblocking
-`ppoll` on the event loop pipe, memory and synchronization calls, and ten
-`getrandom` calls. The trace contained no sockets and no post-marker
-file opens. The C fixture uses stdout for observations.
+The original path at `7100a35` polled the event loop pipe and read 24
+random bytes for each of five requests. Using host turns and the
+process-local FetchId removes the poll and the eight-byte redirect ID
+read in `LibFetch/Fetch/Fetching/Fetching.cpp`. The stock LibWeb still
+calls `URL::Origin::create_opaque` in `snapshot_client_context` before
+immediately overwriting that site with the document's site for cookies.
 
-The stack trace shows two entropy reads per request. In
-`Libraries/LibWeb/Fetch/Fetching/ClientContextSnapshots.cpp`,
-`snapshot_client_context` constructs an opaque cookie origin (16 bytes)
-before replacing it with the document's value. In
-`Libraries/LibFetch/Fetch/Fetching/Fetching.cpp`,
-`http_network_or_cache_fetch` chooses the redirect chain ID (8 bytes).
-These calls recur after initialization. A host filter denying them or
-event loop polling still needs separate integration work. These runs
-used isolated network namespaces and left the production filter unchanged.
+Manganese's isolated `oracle/harness/engine-page/replay.sh --requests`
+variant constructs an opaque site only in the fallback branch. The
+document and worker branches keep their original values. With that
+variant the page filter admitted the live exchange, abort, network
+error and Stop on a 384 MiB no-swap trial leaf. This test supplies the
+reply from the protocol driver. It does not exercise a real server.
