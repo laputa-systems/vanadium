@@ -70,8 +70,15 @@ starting with `mjsunit/`. In a fresh shell per case it loads V8's
 `mjsunit.js` and the original source in order. The grader requires
 both a positive assertion and a failing assertion recognized as
 `MjsUnitAssertionError` before crediting ordinary successes. The
-usual end marker, deadline and output limits apply. The helper and
-its numeric fuzzing variant do not count as tests.
+usual end marker, deadline and output limits apply. A shell that
+fails either control earns no passes. The helper and its numeric
+fuzzing variant do not count as tests.
+
+For `climb run` and `climb mjsunit`, Ctrl-C or SIGTERM stops new cases,
+kills and reaps the active shells and removes their scratch directories.
+A second signal forces exit. The first signal is raised again after
+cleanup, so Ctrl-C gives status 130. Discard any printed rows and
+restart the batch from the beginning.
 
 After [building the harness](roadmap.md#resume) on Threadripper, set
 `SHELL_UNDER_TEST` to the absolute path of an executable implementing

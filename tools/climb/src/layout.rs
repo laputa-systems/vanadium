@@ -36,6 +36,9 @@ impl Layout {
 
 /// Trimmed standard output of a Git command that must succeed.
 pub fn git(directory: &Path, arguments: &[&str]) -> Result<String, String> {
+    if shell_interrupt::interrupted() {
+        return Err("interrupted before invoking git".into());
+    }
     let output = Command::new("git").arg("-C").arg(directory).args(arguments).output();
     let output = output.map_err(|error| format!("git: {error}"))?;
     if !output.status.success() {

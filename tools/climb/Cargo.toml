@@ -8,3 +8,6 @@ description = "Grades the engine against the pinned suites and hands out work"
 
 [lints]
 workspace = true
+
+[dependencies]
+shell-interrupt = { path = "../shell-interrupt" }

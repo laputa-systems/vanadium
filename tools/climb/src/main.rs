@@ -16,7 +16,38 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-const HELP: &str = "\
+struct ScriptCommand {
+    name: &'static str,
+    parameter: &'static str,
+    summary: &'static str,
+    example: &'static str,
+    execute: fn(&[String], &Options) -> Result<bool, String>,
+}
+
+const SCRIPTS: &[ScriptCommand] = &[
+    ScriptCommand {
+        name: "run", parameter: "SELECTOR",
+        summary: "run the test262 cases below suite paths, or all admitted cases",
+        example: "test262/built-ins/Map test262/language/statements/for-of",
+        execute: commands::run,
+    },
+    ScriptCommand {
+        name: "mjsunit", parameter: "PATH",
+        summary: "grade synchronous V8 scripts and report deferred files",
+        example: "mjsunit/es6/array-concat-arity.js",
+        execute: commands::mjsunit,
+    },
+];
+
+fn help() -> String {
+    let scripts = SCRIPTS.iter().map(|command| {
+        let usage = format!("{} [{}...]", command.name, command.parameter);
+        format!("  {usage:19}{}", command.summary)
+    }).collect::<Vec<_>>().join("\n");
+    let examples = SCRIPTS.iter().map(|command| {
+        format!("  climb {} {}", command.name, command.example)
+    }).collect::<Vec<_>>().join("\n");
+    format!("\
 climb - grade the engine against the pinned suites and hand out work
 
 Usage: climb COMMAND [ARGUMENTS] [OPTIONS]
@@ -25,8 +56,7 @@ Work:
   next               list the units that can be claimed now, best first
   brief UNIT         print everything a worker needs to start a unit
   unit UNIT          check a unit's files, lint and cases; ends with ACCEPTANCE
-  run [SELECTOR...]  run the test262 cases below suite paths, or all admitted cases
-  mjsunit [PATH...]   grade synchronous V8 scripts and report deferred files
+{scripts}
   web [PATH...]      grade WPT documents below each path, or the full recorded target
   contracts          grade the protected WPT documents
   qualify-web        require landed areas and regrade every applicable WPT case
@@ -48,8 +78,7 @@ Options:
 
 Examples:
   climb brief map-set
-  climb run test262/built-ins/Map test262/language/statements/for-of
-  climb mjsunit mjsunit/es6/array-concat-arity.js
+{examples}
   climb web dom/nodes --jobs 2
   climb contracts
   climb qualify-web --jobs 2
@@ -59,8 +88,11 @@ Examples:
 
 A case is SUITE/PATH#MODE with mode sloppy, strict, module or raw.
 Exit status: 0 success, 1 failure or unmet acceptance, 2 usage error.
-Ctrl-C stops at once. Only a complete unit --land records anything.
-";
+In script batches Ctrl-C or SIGTERM stops dispatch, reaps active shells and
+discards partial grades. A second signal forces exit. After Ctrl-C (130),
+restart from the beginning. Only a complete unit --land records anything.
+")
+}
 
 pub struct Options {
     pub engine: Option<PathBuf>,
@@ -83,17 +115,21 @@ fn main() -> ExitCode {
     };
     let (name, arguments, options) = match request {
         Request::Help => {
-            print!("{HELP}");
+            print!("{}", help());
             return ExitCode::SUCCESS;
         }
         Request::Command { name, arguments, options } => (name, arguments, options),
     };
+    if let Some(command) = SCRIPTS.iter().find(|command| command.name == name) {
+        return shell_interrupt::run(|| {
+            let result = (command.execute)(&arguments, &options);
+            if shell_interrupt::interrupted() { ExitCode::FAILURE } else { finish(result) }
+        });
+    }
     let result = match (name.as_str(), &arguments[..]) {
         ("next", []) => commands::next(),
         ("brief", [unit]) => commands::brief(unit),
         ("unit", [unit]) => commands::unit(unit, &options),
-        ("run", selectors) => commands::run(selectors, &options),
-        ("mjsunit", selectors) => commands::mjsunit(selectors, &options),
         ("web", selectors) => commands::web(web::Selection::Corpus(selectors), &options),
         ("contracts", []) => commands::web(web::Selection::Contracts, &options),
         ("qualify-web", []) => commands::web(web::Selection::Qualification, &options),
@@ -111,6 +147,10 @@ fn main() -> ExitCode {
         }
         _ => return usage(&format!("unknown command {name:?}")),
     };
+    finish(result)
+}
+
+fn finish(result: Result<bool, String>) -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -203,11 +243,15 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
 
 #[cfg(test)]
 mod tests {
-    use super::{HELP, Request, parse};
+    use super::{Request, SCRIPTS, help, parse};
 
     #[test]
     fn every_example_in_the_help_parses() {
-        let examples: Vec<&str> = HELP.lines().filter_map(|line| line.strip_prefix("  climb ")).collect();
+        let help = help();
+        for script in SCRIPTS {
+            assert!(help.contains(&format!("  climb {} {}\n", script.name, script.example)));
+        }
+        let examples: Vec<&str> = help.lines().filter_map(|line| line.strip_prefix("  climb ")).collect();
         assert!(examples.len() > 3);
         for example in examples {
             let words = example.split(' ').map(|word| word.trim_matches('\'').into());
