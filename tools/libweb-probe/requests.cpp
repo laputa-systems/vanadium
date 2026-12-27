@@ -258,8 +258,12 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
     if (!parsed.has_value() || parsed->includes_credentials() || parsed->serialize() != input)
         return false;
     auto& url = *parsed;
-    auto host = url.serialized_host();
-    if (url.scheme() == "http"sv && (host == "127.0.0.1"sv || host == "localhost"sv)) {
+    if (url.scheme() == "http"sv) {
+        if (!url.host().has_value())
+            return false;
+        auto host = url.serialized_host();
+        if (host != "127.0.0.1"sv && host != "localhost"sv)
+            return false;
         document.set_origin(url.origin());
         allowed_origin = url.origin();
     } else if (!input.starts_with("data:text/html,"sv) || !document.origin().is_opaque()) {
