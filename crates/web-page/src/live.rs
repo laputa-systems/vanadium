@@ -278,7 +278,9 @@ impl<'a> Page<'a> {
     pub fn complete_request(&self, serial: NonZeroU64, result: Result<TextResponse<'_>, NetworkError>)
         -> Result<(), Error> {
         self.scroll.invalidate();
-        self.scripts.turn(|| self.scripts.requests().complete(self.cx, self.scripts.realm(), serial, result))
+        self.scripts.turn(self.cx, || {
+            self.scripts.requests().complete(self.cx, self.scripts.realm(), serial, result)
+        })
     }
 
     /// Read the normalized title directly from the live tree without running script.
@@ -370,6 +372,7 @@ impl<'a> Page<'a> {
     ///
     /// # Errors
     /// Returns syntax errors, script or job exceptions and uncatchable stops.
+    /// A fatal cookie or storage failure discards this turn's unstarted jobs.
     /// Check [`Self::cookie_error`], [`Self::storage_error`] and [`Context::take_stop`] before describing an exception.
     pub fn evaluate(&self, source: &[u16]) -> Result<Value, EvaluationError> {
         self.scroll.invalidate();

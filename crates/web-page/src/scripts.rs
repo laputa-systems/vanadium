@@ -97,9 +97,18 @@ impl Scripts {
         self.storage.as_ref()?.get().error()
     }
 
-    pub(super) fn turn<T>(&self, run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    pub(super) fn host_failed(&self) -> bool {
+        self.cookie_error().is_some() || self.storage_error().is_some()
+    }
+
+    pub(super) fn with_host_jobs<T>(&self, cx: &Context, run: impl FnOnce() -> T) -> T {
+        if self.cookies.is_none() && self.storage.is_none() { return run(); }
+        cx.with_job_scope(run, || self.host_failed())
+    }
+
+    pub(super) fn turn<T>(&self, cx: &Context, run: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
         self.begin_turn();
-        let result = run();
+        let result = self.with_host_jobs(cx, run);
         if matches!(result, Err(Error::Interrupted)) { return result; }
         match self.storage_error() {
             Some(StorageError::Limit) => return Err(Error::Limit),
@@ -139,7 +148,7 @@ impl Scripts {
 
     fn run(&self, cx: &Context, source: &[u16], report: Option<&Report>) -> Result<(), Error> {
         poll(cx)?;
-        let failed = self.turn(|| cx.in_realm(self.realm(), || -> JsResult<bool> {
+        let failed = self.turn(cx, || cx.in_realm(self.realm(), || -> JsResult<bool> {
             let result = js_engine::evaluate(cx, source, Goal::Script).map_err(Throw::from);
             let result = match report {
                 Some(report) => result.and_then(|script| {
@@ -161,7 +170,7 @@ impl Scripts {
     }
 
     pub(super) fn event(&self, cx: &Context, dispatch: impl FnOnce(&Context) -> JsResult<()>) -> Result<(), Error> {
-        self.turn(|| cx.in_realm(self.realm(), || {
+        self.turn(cx, || cx.in_realm(self.realm(), || {
             cx.poll()?;
             dispatch(cx)?;
             checkpoint(cx)?;
@@ -171,13 +180,13 @@ impl Scripts {
 
     pub(super) fn evaluate(&self, cx: &Context, source: &[u16]) -> Result<Value, EvaluationError> {
         self.begin_turn();
-        cx.in_realm(self.realm(), || {
+        self.with_host_jobs(cx, || cx.in_realm(self.realm(), || {
             let result = js_engine::evaluate(cx, source, Goal::Script);
-            if self.cookie_error().is_some() || self.storage_error().is_some() { return Ok(result); }
+            if self.host_failed() { return Ok(result); }
             cx.poll()?;
             cx.run_jobs()?;
             Ok(result)
-        }).map_err(EvaluationError::Runtime)?
+        })).map_err(EvaluationError::Runtime)?
     }
 }
 

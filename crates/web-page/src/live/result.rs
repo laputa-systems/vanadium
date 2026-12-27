@@ -7,7 +7,7 @@ impl Page<'_> {
     /// Copy an already evaluated object in this page's realm. Getters can
     /// execute script. Their jobs run after traversal, even after an ordinary
     /// exception. A retained storage or cookie failure prevents further
-    /// getters and jobs from running during this inspection.
+    /// getters and jobs from running and discards this inspection's unstarted jobs.
     ///
     /// # Errors
     /// Cycles and depth overflow return [`Chain`]. Primitive roots, unsupported
@@ -20,9 +20,8 @@ impl Page<'_> {
     pub fn inspect_value(&self, value: Value) -> Result<InspectorValue, ValueFailure> {
         let _root = value.downcast::<Object>().and_then(Gc::borrow).ok_or(Unsupported)?;
         self.scroll.invalidate();
-        self.cx.in_realm(self.scripts.realm(), || {
-            let host_failed = || self.cookie_error().is_some() || self.storage_error().is_some();
-            if host_failed() { return Ok(Err(Internal)); }
+        self.scripts.with_host_jobs(self.cx, || self.cx.in_realm(self.scripts.realm(), || {
+            if self.scripts.host_failed() { return Ok(Err(Internal)); }
             let mut copy = CopyTree {
                 cx: self.cx,
                 ancestors: [Value::undefined(); MAX_VALUE_DEPTH],
@@ -31,11 +30,11 @@ impl Page<'_> {
                 keys: MAX_VALUE_NODES * 2,
             };
             let result = copy.visit(value, 0);
-            if host_failed() { return Ok(Err(Internal)); }
+            if self.scripts.host_failed() { return Ok(Err(Internal)); }
             self.cx.poll()?;
             self.cx.run_jobs()?;
             Ok(result)
-        }).map_err(internal)?
+        })).map_err(internal)?
     }
 }
 

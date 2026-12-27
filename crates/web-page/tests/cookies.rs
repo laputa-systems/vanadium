@@ -249,3 +249,18 @@ fn xhr_callbacks_and_mouse_listeners_see_fresh_values_and_propagate_stops() {
     check(&page, "log === 'xhrmouseagain'");
     assert_eq!(page.cookie_error(), None);
 }
+
+#[test]
+fn a_failed_cookie_turn_cannot_run_jobs_under_the_next_command() {
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"", &mut Browser(Some(CookieHooks {
+        read: || Err(CookieError::Internal),
+        write: |_| Err(CookieError::Denied),
+    }))).unwrap();
+    stopped(&page, "let count = 0; queueMicrotask(() => count++); document.cookie", CookieError::Internal);
+    stopped(&page, "queueMicrotask(() => {queueMicrotask(() => count++); document.cookie}); \
+        queueMicrotask(() => count++)", CookieError::Internal);
+    check(&page, "try {document.cookie = 'x'} catch(e){queueMicrotask(() => count += 10)} true");
+    check(&page, "count === 10");
+    assert_eq!(cx.take_stop(), None);
+}

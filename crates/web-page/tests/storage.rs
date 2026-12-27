@@ -195,6 +195,9 @@ fn exact_quota_and_rejected_writes_leave_committed_data_intact() {
     assert_eq!(WRITES.load(Ordering::Relaxed), 2);
     check(&page, "let huge = full + '!!'; try {area.setItem(huge,{toString(){throw 23}}); false} catch(e){e===23}");
     stopped(&page, "area.removeItem(huge)", StorageError::Limit);
+    stopped(&page, "queueMicrotask(() => area.setItem('late','write')); area.getItem(huge)", StorageError::Limit);
+    check(&page, "1 + 1 === 2");
+    assert_eq!(WRITES.load(Ordering::Relaxed), 2);
     *SAVED.lock().unwrap() = None;
 }
 
@@ -238,6 +241,22 @@ fn host_and_transport_failures_abort_evaluation_jobs_and_result_getters() {
     assert_eq!(Page::load(&cx, "/", html, &mut host).unwrap_err(), Error::Interrupted);
 }
 
+#[test]
+fn resumed_jobs_predating_a_storage_failure_survive_collection() {
+    let cx = Context::new(32 << 20, true).unwrap();
+    let page = Page::load(&cx, "/", b"", &mut Browser(Some(StorageHooks {
+        get: |_| Err(StorageError::Internal), ..EMPTY
+    }))).unwrap();
+    let source = units("let log = ''; queueMicrotask(() => log += 'a'); document.cookie".encode_utf16());
+    assert!(page.evaluate(source.as_slice()).is_err());
+    assert_eq!(cx.take_stop(), Some(Stop::Unsupported("document.cookie")));
+    stopped(&page, "queueMicrotask(() => log += 'b'); localStorage.getItem('x')", StorageError::Internal);
+    cx.heap().collect();
+    check(&page, "queueMicrotask(() => log += 'c'); log === ''");
+    check(&page, "log === 'ac'");
+    assert_eq!(cx.take_stop(), None);
+}
+
 fn result(page: &Page<'_>, script: &str) -> Value {
     page.evaluate(units(script.encode_utf16()).as_slice()).unwrap_or_else(|error| panic!("{script}: {error}"))
 }
@@ -275,6 +294,8 @@ fn check_inspection_stop(script: &str) {
     assert_eq!(page.storage_error(), Some(StorageError::Internal));
     assert_eq!(page.cookie_error(), None);
     assert_eq!(cx.take_stop(), None);
+    check(&page, "queueMicrotask(() => { window.recovered = true }); true");
+    check(&page, "window.recovered === true");
 }
 
 #[test]
@@ -342,7 +363,7 @@ fn input_and_request_callbacks_propagate_storage_stops_and_allow_fresh_turns() {
     let html = br#"<body style="margin:0"><script>
         let effects = 0;
         let xhr = new XMLHttpRequest();
-        function update() { localStorage; effects++ }
+        function update() { queueMicrotask(() => effects++); localStorage; effects++ }
         xhr.onload = update;
         xhr.open('GET', '/x'); xhr.send();
         document.addEventListener('mousemove', update);
@@ -356,5 +377,5 @@ fn input_and_request_callbacks_propagate_storage_stops_and_allow_fresh_turns() {
     assert_eq!(page.mouse(view, &mut Face, input), Err(Error::Limit));
     page.mouse(view, &mut Face, input).unwrap();
     assert_eq!(page.storage_error(), None);
-    check(&page, "effects === 1");
+    check(&page, "effects === 2");
 }

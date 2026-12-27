@@ -135,6 +135,41 @@ impl Context {
         self.poll()
     }
 
+    /// Run an embedder turn and discard its unstarted jobs if `aborted`
+    /// reports a fatal host failure after the turn unwinds. Jobs pending on
+    /// entry keep their order unless already started by a checkpoint.
+    /// Neither script exceptions nor runtime stops imply a host failure.
+    ///
+    /// Inside a script call or job checkpoint only `run` executes. The outer
+    /// embedder turn remains responsible for reporting any host failure.
+    /// The scope does not run a checkpoint or acknowledge pending stops.
+    /// Use a read-only host status check for `aborted`. Jobs it enqueues
+    /// also belong to this scope. Keep managed results rooted across it.
+    pub fn with_job_scope<T>(&self, run: impl FnOnce() -> T, aborted: impl FnOnce() -> bool) -> T {
+        if self.draining.get() || self.depth.get() != 0 { return run(); }
+        let jobs = self.heap.jobs();
+        // A complete checkpoint reuses indices from zero. Each enqueue
+        // wraps even an identical callback in a fresh native function.
+        // Pin the old tail so its address cannot be reused during the turn.
+        let tail = jobs.len().checked_sub(1).and_then(|index| {
+            let job = jobs.get(index)?;
+            Some((index, job, job.downcast::<Function>()?.borrow()?))
+        });
+        let result = run();
+        if aborted() {
+            if let Some((index, job, _pin)) = tail
+                && jobs.get(index).is_some_and(|current| current.same_bits(job))
+            {
+                // FIFO leaves the unstarted part of the old prefix intact.
+                jobs.truncate(index + 1);
+            } else {
+                jobs.truncate(0);
+                self.job_head.set(0);
+            }
+        }
+        result
+    }
+
     pub fn run_jobs(&self) -> JsResult<()> {
         if self.draining.get() || self.depth.get() != 0 { return Ok(()); }
         self.draining.set(true);

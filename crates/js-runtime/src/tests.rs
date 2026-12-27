@@ -56,6 +56,67 @@ fn jobs_survive_uncatchable_stops() -> JsResult<()> {
 }
 
 #[test]
+fn aborted_scope_keeps_pending_prefix_and_cursor_after_a_partial_checkpoint() -> JsResult<()> {
+    let cx = stress()?;
+    cx.enqueue_job(|cx, _| Err(cx.throw(Value::number(42.))), &[])?;
+    cx.enqueue_job(|cx, args| {
+        cx.set_state(args.captured(0));
+        Ok(Value::undefined())
+    }, &[cx.string("before")?])?;
+    let result = cx.with_job_scope(|| {
+        cx.enqueue_job(|_, _| panic!("aborted job"), &[])?;
+        cx.run_jobs()
+    }, || true);
+    assert_eq!(result.unwrap_err().exception()?.as_number(), Some(42.));
+    assert_eq!(cx.job_head.get(), 1);
+    assert_eq!(cx.heap.jobs().len(), 2);
+    cx.heap().collect();
+    cx.run_jobs()?;
+    assert!(cx.with_str(cx.state(), |s| s.iter().copied().eq("before".encode_utf16()))?);
+    assert_eq!(cx.job_head.get(), 0);
+    Ok(())
+}
+
+#[test]
+fn aborted_scope_distinguishes_requeued_callback_after_a_full_checkpoint() -> JsResult<()> {
+    fn once(cx: &Context, args: Args<'_>) -> JsResult<Value> {
+        assert!(cx.state().same_bits(Value::undefined()));
+        cx.set_state(args.captured(0));
+        Ok(Value::undefined())
+    }
+    let cx = stress()?;
+    let args = [cx.object()?];
+    cx.enqueue_job(once, &args)?;
+    cx.with_job_scope(|| {
+        cx.run_jobs()?;
+        cx.heap().collect();
+        cx.enqueue_job(once, &args)
+    }, || true)?;
+    assert!(cx.state().same_bits(args[0]));
+    assert!(cx.heap.jobs().is_empty());
+    cx.run_jobs()
+}
+
+#[test]
+fn only_an_outer_job_scope_can_discard_work_and_stops_remain_pending() -> JsResult<()> {
+    let cx = stress()?;
+    cx.enqueue_job(|cx, _| {
+        cx.with_job_scope(|| cx.enqueue_job(|_, _| panic!("aborted job"), &[]),
+            || panic!("still running a job"))?;
+        cx.termination_flag().request();
+        Ok(Value::undefined())
+    }, &[])?;
+    assert!(cx.with_job_scope(|| cx.run_jobs(), || true).is_err());
+    assert_eq!(cx.take_stop(), Some(Stop::Terminated));
+    assert_eq!(cx.job_head.get(), 0);
+    assert!(cx.heap.jobs().is_empty());
+    cx.enqueue_job(|cx, _| { cx.set_state(Value::bool(true)); Ok(Value::undefined()) }, &[])?;
+    cx.run_jobs()?;
+    assert_eq!(cx.state().as_bool(), Some(true));
+    Ok(())
+}
+
+#[test]
 fn descriptor_invariants_and_reentrant_receiver() -> JsResult<()> {
     let cx = stress()?;
     let parent = cx.object()?;
