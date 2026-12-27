@@ -79,6 +79,7 @@ web-protocol
 web-queries
 web-raster-input
 web-realm
+web-reorder
 web-request-abort
 web-request-queue
 web-resources

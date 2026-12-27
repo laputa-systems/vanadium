@@ -1,5 +1,5 @@
 //! A document owns a traced index of nodes in current preorder.
-//! Node zero is the document. Closing an element freezes its subtree range.
+//! Node zero is the document. Each subtree occupies a contiguous range.
 //!
 //! ```
 //! let cx = js_engine::Context::new(8 << 20, false).map_err(|_| web_dom::Error::Limit)?;
@@ -14,6 +14,10 @@
 //! # Ok::<(), web_dom::Error>(())
 //! ```
 
+mod order;
+
+#[doc(inline)]
+pub use order::MoveError;
 #[doc(inline)]
 pub use js_engine::Buf;
 use js_engine::{Context, Gc, Lease, Limit, List, Shared, Value, cell};
@@ -242,6 +246,8 @@ cell! {
     pub struct Index {
         nodes: List<Gc<Node>>,
         created: u16,
+        complete: bool,
+        revision: u64,
     }
 }
 
@@ -295,17 +301,20 @@ impl Index {
     /// Iterate over direct children present at the time of the call, in tree order.
     /// The index traces the list even while the parser has the parent open.
     /// The iterator retains its original length. Obtain a new iterator to
-    /// include children inserted since the call.
+    /// include children inserted since the call. Moving a subtree invalidates
+    /// existing iterators.
     ///
     /// # Errors
     /// Missing nodes and inconsistent child links return [`Error::Limit`].
     pub fn children(&self, parent: usize)
         -> Result<impl DoubleEndedIterator<Item = Result<(usize, Lease<Node>)>> + ExactSizeIterator + '_> {
-        let children = self.node(parent)?.children.get();
-        let len = children.len();
+        let owner = self.node(parent)?;
+        let revision = self.revision.get();
+        let len = owner.children.get().len();
         if len > self.count() { return Err(Error::Limit); }
         Ok((0..len).map(move |i| {
-            let child = children.get(i).and_then(Gc::borrow).ok_or(Error::Limit)?;
+            if self.revision.get() != revision { return Err(Error::Limit); }
+            let child = owner.children.get().get(i).and_then(Gc::borrow).ok_or(Error::Limit)?;
             let number = self.position(&child)?;
             if number <= parent || child.parent() != Some(parent) {
                 return Err(Error::Limit);
@@ -357,7 +366,7 @@ impl<'a> Tree<'a> {
     /// Returns [`Error::Limit`] if the index or root cannot be allocated.
     pub fn new(cx: &'a Context) -> Result<Self> {
         let heap = cx.heap();
-        let handle = heap.try_alloc(Index::new(heap.list_of(), 0))?;
+        let handle = heap.try_alloc(Index::new(heap.list_of(), 0, false, 0))?;
         let index = handle.borrow().ok_or(Error::Limit)?;
         let root = Node::new(
             index.allocate_ordinal()?, 0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined(),
@@ -366,7 +375,7 @@ impl<'a> Tree<'a> {
         Ok(Self { cx, handle, index, current: 0 })
     }
 
-    /// Share the read-only node index with script bindings.
+    /// Share the live node index with script bindings.
     /// The caller must trace this handle if it outlives the tree.
     pub fn index(&self) -> Gc<Index> { self.handle }
 
@@ -412,6 +421,7 @@ impl<'a> Tree<'a> {
         ))?;
         nodes.push(heap, node)?;
         self.node(self.current)?.children.get().push(heap, node)?;
+        self.index.complete.set(false);
         if enter { self.current = number; }
         Ok(())
     }
@@ -438,9 +448,11 @@ impl<'a> Tree<'a> {
     /// # Errors
     /// Returns [`Error::Limit`] for an unavailable node or invalid parent.
     pub fn close(&mut self) -> Result<()> {
+        let document = self.current == 0;
         let node = self.node(self.current)?;
         self.current = node.checked_parent(self.current)?;
         node.end.set(self.count());
+        if document { self.index.complete.set(true); }
         Ok(())
     }
 }
