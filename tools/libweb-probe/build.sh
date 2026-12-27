@@ -114,4 +114,7 @@ case $mode in
 esac
 if [ -n "$raster" ]; then build_test pixels; fi
 case $mode in --requests|--local-page) build_test requests ;; esac
-if [ "$mode" = --local-page ]; then build_test navigation; fi
+if [ "$mode" = --local-page ]; then
+    build_test navigation "$web" "-Wl,-rpath,$variant"
+    build_test scroll
+fi

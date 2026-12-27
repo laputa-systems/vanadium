@@ -31,6 +31,26 @@ mod host_navigation {
         bindings::set_document_readiness(on_main_thread(Vm::of_this_thread()), document, DocumentReadyState::Loading);
     }
 
+    /// # Safety
+    /// On the page thread borrow a connected document or element, a valid UTF-16
+    /// span and a distinct output slot. The returned pointer supports identity
+    /// comparison only, before any reentry into the page.
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lb_query_selector(
+        scope: &NodeCell,
+        data: *const u16,
+        length: usize,
+        result: &mut *const NodeCell,
+    ) -> bool {
+        // SAFETY: the facade lends the aligned, readable selector for this call.
+        let selector = ak::Utf16String::from_utf16(unsafe { core::slice::from_raw_parts(data, length) });
+        let cx = on_main_thread(Vm::of_this_thread());
+        let Ok(node) = bindings::query_selector(cx, scope, &selector) else { return false };
+        *result = node.map_or(ptr::null(), |node| ptr::from_ref(node.cell()));
+        true
+    }
+
     #[repr(u32)]
     enum Kind {
         Undefined,
@@ -61,7 +81,8 @@ mod host_navigation {
         fn send(&self, name: Option<&[u16]>, kind: Kind, number: f64, text: &[u16]) -> bool {
             let (key, size) = name.map_or((ptr::null(), 0), |key| (key.as_ptr(), key.len()));
             let field = Field { kind, number, text: text.as_ptr(), length: text.len() };
-            // SAFETY: Both spans live for the synchronous callback. The caller owns context.
+            // SAFETY: The caller supplies a valid non-null function and owns the
+            // context. Both borrowed spans live for the synchronous callback.
             unsafe { (self.emit)(self.context, key, size, &field) }
         }
 
@@ -118,8 +139,9 @@ mod host_navigation {
     }
 
     /// # Safety
-    /// On the main thread pass a live ClassicScript. The callback borrows its inputs for
-    /// the duration of each call, owns no engine cells, and must not reenter the VM.
+    /// On the main thread pass a live ClassicScript and a valid non-null emit function.
+    /// The callback borrows its inputs for the duration of each call, owns no engine
+    /// cells and must not reenter the VM.
     // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn lb_read_script(script: NonNull<c_void>, context: *mut c_void, emit: Emit) -> i32 {

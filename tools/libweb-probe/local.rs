@@ -15,7 +15,8 @@ mod local {
     use libcompositing_rust::host::replay::FfiRasterPainter;
     use libgfx_rust::font::FontHandle;
 
-    /// Replays a viewport recording with its own fonts synchronously.
+    /// Replays a recording with its own fonts synchronously. A whole-document
+    /// capture starts at the origin. A viewport frame uses live scroll offsets.
     /// Returns false for missing or unsupported resources before painting.
     ///
     /// # Safety
@@ -27,14 +28,15 @@ mod local {
     /// Callbacks must not reenter the document.
     // SAFETY: The probe owns this symbol and declares the same ABI in local-raster.cpp.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn lb_local_raster_with_fonts(
+    pub unsafe extern "C" fn lb_local_raster_frame(
         host: &DocumentHost,
         read: &BegunRead,
         painter: &mut FfiRasterPainter,
+        whole_document: bool,
         fonts: *mut c_void,
         add_font: unsafe extern "C" fn(*mut c_void, u64, *const c_void) -> bool,
     ) -> bool {
-        replay(host, read, painter, |id, font| {
+        replay(host, read, painter, whole_document, |id, font| {
             // SAFETY: The recording keeps the font live across the callback,
             // and the caller supplies the registration context for this call.
             unsafe { add_font(fonts, id, font.as_raw()) }
@@ -45,6 +47,7 @@ mod local {
         host: &DocumentHost,
         read: &BegunRead,
         painter: &mut FfiRasterPainter,
+        whole_document: bool,
         mut register: impl FnMut(u64, &FontHandle) -> bool,
     ) -> bool {
         let recording = crate::painting::ffi::read_arena(host, read, (), |arena, ()| {
@@ -79,11 +82,16 @@ mod local {
             }
         }
 
+        let scroll = host.scroll_state();
+        let mut frame = ReplayFrame::unscrolled(0);
+        if !whole_document {
+            frame.scroll_offsets = scroll.device_offsets();
+        }
         replay_display_list(
             tree,
             &storage,
             recording.root_group_color,
-            &ReplayFrame::unscrolled(0),
+            &frame,
             ReplaySelection::default(),
             ReplayCanvas::new(painter.start, painter, &mut RasterCaches::default()),
         );

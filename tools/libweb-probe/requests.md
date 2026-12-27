@@ -35,7 +35,8 @@ storage and execution limits. The fixture itself provides no confinement.
    installs the event loop plugin and initializes the agent directly.
    Before `lb_open`, `lb_identity` installs the browser's user agent
    and language preferences. The platform must match the native one.
-   `lb_address` accepts `about:blank` or one canonical credential-free
+   `lb_address` accepts `about:blank`, a fresh opaque data document
+   beginning with `data:text/html,` or a canonical credential-free
    IPv4 loopback HTTP URL. It updates the document and environment
    settings together. The fixture checks both `document.URL` and
    `location.origin`. `lb_title` reads subsequent title edits.
@@ -46,8 +47,10 @@ storage and execution limits. The fixture itself provides no confinement.
    engine never reuses a FetchId in a process. Only the in-process loader
    sees these IDs. There is no redirect service. The loader retains
    the engine's response callbacks. It accepts one outstanding bodyless
-   same-origin GET to `/next` without a query or credentials. Other loads reaching
-   it receive a network error.
+   same-origin GET to `/next` without a query or to `/stock` with a query
+   starting with `item=` and at most 64 bytes long. The latter exercises
+   the crawler's request target, including its query. Credentials or any
+   other route produce a network error.
 3. `lb_take_request` copies the resolved path and supplies a nonzero
    serial. `lb_check_request` reports whether it remains active. The host
    supplies exactly one `lb_response` or `lb_network_error` for that serial.
@@ -67,6 +70,24 @@ after response. This checks the live DOM, ready state and the microtask
 scheduled by onload. It also verifies serialization, insufficient output
 space, malformed and duplicate replies, network error, abort, a denied
 path and an empty 404 response.
+
+## Styles and scripts in the combined fixture
+
+The optional `lb_install_resources` callback lets the browser answer
+a style or script request while the parser is waiting. The loader
+requires a same-origin loopback GET with no credentials, query or body.
+It rejects paths starting with `//` and calls the host with the
+serialized path and destination. A successful callback supplies one
+UTF-8 body of at most 16 MiB. The fixture sets the destination's MIME
+type and status 200. It has no redirect or streaming support.
+
+[Navigation](navigation.c) loads a stylesheet followed by an external
+classic script. The script observes the styled element's 31 pixel width
+and the next inline script reads that result. Under Manganese's page
+filter, the first stylesheet tried to create a thread. Its test patch
+runs the work on the page thread and delivers the result through the
+existing deferred callback. The ten-tab Shadowdriver test exercises
+both resources through the browser's network service.
 
 ## Resources observed
 

@@ -41,10 +41,70 @@ struct lb_field {
 typedef bool (*lb_emit)(void*, const uint16_t*, size_t, const struct lb_field*);
 int lb_inspect(struct lb_page*, const uint8_t* source, size_t length, void* context, lb_emit);
 
+// --local-page binding in the matching LibWeb variant. Install once before
+// lb_open. Borrow all UTF-16 spans only for this call. Use the sink exactly
+// once to return a cookie, key or value. Never reenter the VM. Return 0 on
+// success (the key count for length), -1 missing, -2 denied, -3 quota,
+// -4 limit or -5 internal. Both callbacks must be non-null.
+enum lb_service {
+    LB_READ_COOKIE, LB_WRITE_COOKIE, LB_LENGTH, LB_KEY, LB_GET, LB_SET, LB_REMOVE, LB_CLEAR,
+};
+struct lb_service_request {
+    uint32_t operation;
+    uint32_t index;
+    const uint16_t* key;
+    size_t key_length;
+    const uint16_t* value;
+    size_t value_length;
+};
+typedef bool (*lb_text)(void*, const uint16_t*, size_t);
+typedef int32_t (*lb_send)(const struct lb_service_request*, void*, lb_text);
+bool lb_install_services(lb_send);
+
+// Install before lb_open to resolve stylesheet and script paths on the
+// document origin. The host calls the sink once synchronously with the
+// UTF-8 body and returns its result, or returns false on failure.
+// Borrow all spans for one call. Never retain pointers or reenter the VM.
+enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT };
+typedef bool (*lb_resource_sink)(void*, const uint8_t*, size_t);
+typedef bool (*lb_fetch)(uint32_t, const uint8_t*, size_t, void*, lb_resource_sink);
+bool lb_install_resources(lb_fetch);
+
 // Same output contract as lb_eval. Serializes the live HTML document.
 int lb_serialize(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
-// Scale-one viewport coordinates in [0, LB_WIDTH) x [0, LB_HEIGHT), floored
+// --local-page only. Resize the open page and return scale-one CSS metrics.
+// The client excludes classic 15px gutters. The next lb_render writes the
+// full requested viewport. Return 0 success, 1 invalid, 2 unsupported.
+struct lb_metrics {
+    uint32_t client_width;
+    uint32_t client_height;
+    uint32_t content_width;
+    uint32_t content_height;
+    uint32_t x;
+    uint32_t y;
+};
+int lb_viewport(struct lb_page*, uint32_t width, uint32_t height, struct lb_metrics*);
+// Address light DOM nodes by zero-based pre-order index, like the node
+// records of lb_snapshot without attribute records. Return a single
+// viewport-relative border rectangle for a block. Zero is the document.
+struct lb_rect {
+    double x;
+    double y;
+    double width;
+    double height;
+};
+int lb_bounds(struct lb_page*, uint32_t node, struct lb_rect*);
+// Return the first selector match in scope. Index zero means no match.
+// Invalid selectors and scopes return 2. The selector is a UTF-16 span.
+int lb_query(struct lb_page*, uint32_t scope, const uint16_t* selector, size_t length, uint32_t* index);
+// Apply a clamped whole-pixel offset or dispatch a wheel event in the current client.
+int lb_scroll(struct lb_page*, uint32_t x, uint32_t y);
+int lb_wheel(struct lb_page*, double x, double y, double delta_x, double delta_y);
+// Like lb_render, for the current content size. Preserve viewport layout and offset.
+int lb_capture(struct lb_page*, uint32_t width, uint32_t height, uint8_t*, size_t capacity, size_t* written);
+
+// Scale-one coordinates in the current client (initially LB_WIDTH by LB_HEIGHT), floored
 // to device pixels. Move takes count 0. Alternate primary presses (1..255)
 // and releases (0..255). The press count determines release and click detail.
 // 0 dispatched (including preventDefault), 1 invalid input, 2 dropped.
@@ -66,8 +126,9 @@ int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* wr
 // In --requests and --local-page, configure the freshly initialized
 // document before lb_open. Spans are borrowed only for this call.
 // The host supplies a validated navigator identity. Platform must equal
-// the native platform. Accept one address, either about:blank or a
-// canonical IPv4 loopback HTTP URL without credentials. Return 0 for
+// the native platform. Accept one address, either about:blank, an opaque
+// data:text/html, document or a canonical credential-free IPv4 loopback
+// HTTP URL. Return 0 for
 // success and 1 for unsupported values or an invalid lifecycle.
 struct lb_span {
     const uint8_t* data;
@@ -99,7 +160,8 @@ int lb_counters(struct lb_page*, size_t* nodes, size_t* listeners);
 // Cell bytes allocated from blocks including local runs, and total block bytes.
 int lb_heap(struct lb_page*, size_t* used, size_t* allocated);
 
-// --requests or --local-page. Only a single same-origin GET /next is supported.
+// --requests or --local-page. One same-origin GET at a time to the fixture
+// routes /next (no query) or /stock (item= query of at most 64 bytes).
 // Each host call pumps a bounded number of nonblocking event loop turns.
 // 0 success, 1 invalid input or stale serial. Take returns serial and length
 // zero if idle, or 3 with required length if the path buffer is too short.

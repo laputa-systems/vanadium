@@ -3,7 +3,8 @@
 This standalone experiment tests a C caller against a prebuilt Ladybird
 [1f8ec02](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
 musl checkout. No product build uses it. Run only the trusted fixtures
-in `smoke.c`, `pixels.c`, `requests.c`, `navigation.c` or Manganese's page trial. The probe provides
+in `smoke.c`, `pixels.c`, `requests.c`, `navigation.c`, `scroll.c` or
+Manganese's page trial. The probe provides
 no sandbox, network service or file service for documents. The
 [optional request experiment](requests.md) uses a host-supplied loopback origin
 and a host callback to deliver an asynchronous response to Fetch.
@@ -140,7 +141,7 @@ that transport and draws an image rather than the document.
 LibWeb. Append [local.rs](local.rs) as a private module at the end of
 `Libraries/LibWeb/Rust/src/painting/rasterize.rs` in a disposable overlay.
 Rebuild the shared library with the same configuration as the system
-allocator build and export `lb_local_raster_with_fonts`. Stage that library
+allocator build and export `lb_local_raster_frame`. Stage that library
 under both `liblagom-web.so.0` and `liblagom-web.so` in `$TMPDIR/libweb-variant`.
 Keep the pinned checkout unchanged. The build script links directly to
 the staged library and searches that directory first at runtime.
@@ -192,7 +193,7 @@ Keep the resulting `libweb-variant` under the same `TMPDIR` as
 `libweb-probe`. With that scratch directory, run the same build as
 for local pixels with `--local-page`. The output is
 `libweb-probe-local-page.so`. Run `smoke`, `requests`, `navigation`,
-`pixels` and `pixels --text` under the same limits.
+`scroll`, `pixels` and `pixels --text` under the same limits.
 
 [navigation.rs](navigation.rs) runs inside the bindings crate. It sets
 the document state to loading before parsing HTTP input. LibWeb delivers
@@ -210,6 +211,32 @@ ordered edit journal. Heap counts include allocated cells in local runs.
 Block bytes exclude external allocations and virtual reservations.
 Publishing the SVG sheet during startup avoids a denied entropy call
 when a select control first uses its built-in arrow.
+
+[services.rs](services.rs) runs inside LibWeb's Storage binding in
+the combined experimental build. The host can install a synchronous
+callback before opening a document. Only localStorage and document
+cookie operations use it. Values travel as UTF-16 code units. See
+[probe.h](probe.h) for the callback lifetime and error table. The
+`navigation` check exercises missing keys, denial, quota errors, invalid
+output and isolated surrogates. Run it manually with the other optional
+donor checks above. The normal workspace checks need no Ladybird build.
+
+The viewport call uses LibWeb's layout overflow and scroll offsets.
+It reserves a 15 CSS pixel gutter on either axis with overflow and
+reflows to the resulting client size. The bitmap uses the outer size.
+A viewport with no room left for content is unsupported. The test
+checks geometry after resizing, the render buffer size, rejection of
+a click outside the resized client and the effect of tall content.
+
+[scroll.c](scroll.c) compares the selected element with the light DOM
+snapshot and checks its bounds before and after scrolling. On a page
+1,150 pixels tall, the same red box appears at document row 710 and
+viewport row 310 after scrolling 400 pixels. The full captures must be
+byte-identical. LibWeb delivers trusted click and wheel events. Without a
+compositor the host applies uncanceled wheel motion to the viewport.
+The test covers both directions, cancellation and clamping. This trial
+handles one box per element and integer viewport offsets. It leaves
+fragment quads, nested scrollers and fractional movement open.
 
 The confined Manganese test then used one live document for the click,
 [request lifecycle](requests.md) and five sealed frames. The first

@@ -7,6 +7,7 @@
  */
 
 #include "requests.h"
+#include <AK/ByteBuffer.h>
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/ThreadEventQueue.h>
@@ -39,6 +40,22 @@ struct Pending {
 
 Optional<Pending> pending;
 Optional<URL::Origin> allowed_origin;
+lb_fetch fetch_resource;
+
+extern "C" {
+static bool copy_resource(void* context, uint8_t const* bytes, size_t size)
+{
+    auto& body = *static_cast<Optional<ByteBuffer>*>(context);
+    if (body.has_value() || !bytes || size > (16u << 20)
+        || !Utf8View(StringView(bytes, size)).validate(AllowLonelySurrogates::No))
+        return false;
+    auto result = ByteBuffer::copy(bytes, size);
+    if (result.is_error())
+        return false;
+    body = result.release_value();
+    return true;
+}
+}
 // A Fetch retry can start a new load with the same fetch id.
 uint64_t last_serial;
 
@@ -58,12 +75,44 @@ public:
         if (pending.has_value() || last_serial == UINT64_MAX || request.is_navigation_request() || request.method() != "GET"sv
             || !request.body().is_empty() || !request.url().has_value()
             || !allowed_origin.has_value() || request.url()->includes_credentials()
-            || request.url()->scheme() != "http"sv || !request.url()->origin().is_same_origin(*allowed_origin)
-            || request.url()->serialize_path() != "/next"sv || request.url()->query().has_value()) {
+            || request.url()->scheme() != "http"sv || !request.url()->origin().is_same_origin(*allowed_origin)) {
             complete(false, {}, "unsupported request"sv, {});
             return nullptr;
         }
-        pending = Pending { m_id, ++last_serial, MUST(String::from_utf8(request.url()->serialize_path())),
+        auto path = request.url()->serialize_path();
+        auto query = request.url()->query();
+        using Destination = Web::Fetch::Infrastructure::Request::Destination;
+        auto destination = request.destination();
+        if (fetch_resource && !query.has_value() && !path.starts_with("//"sv)
+            && (destination == Destination::Style || destination == Destination::Script)) {
+            auto kind = destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
+            Optional<ByteBuffer> body;
+            if (!fetch_resource(kind, path.bytes().data(), path.length(), &body, copy_resource) || !body.has_value()) {
+                complete(false, {}, "resource unavailable"sv, {});
+                return nullptr;
+            }
+            auto fields = HTTP::HeaderList::create();
+            if (kind == LB_STYLE)
+                fields->append({ "Content-Type", "text/css;charset=utf-8" });
+            else
+                fields->append({ "Content-Type", "text/javascript;charset=utf-8" });
+            fields->append({ "Cache-Control", "no-store" });
+            headers(nullptr, *fields, 200, {}, Requests::CacheState::NotCached);
+            data(nullptr, Requests::ResponseData::from_bytes(body->bytes()));
+            complete(true, { .encoded_body_size = static_cast<i64>(body->size()) }, {}, {});
+            return nullptr;
+        }
+        if (destination.has_value() || !((path == "/next"sv && !query.has_value())
+                || (path == "/stock"sv && query.has_value() && query->starts_with("item="sv) && query->length() <= 64))) {
+            complete(false, {}, "unsupported fixture endpoint"sv, {});
+            return nullptr;
+        }
+        auto reference = query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
+        if (reference.is_error()) {
+            complete(false, {}, "invalid reference"sv, {});
+            return nullptr;
+        }
+        pending = Pending { m_id, ++last_serial, reference.release_value(),
             move(headers), move(data), move(complete) };
         return nullptr;
     }
@@ -137,17 +186,29 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
     if (input == "about:blank"sv)
         return document.url().serialize() == input;
     auto parsed = URL::Parser::basic_parse(input);
-    if (!parsed.has_value() || parsed->scheme() != "http"sv || parsed->serialized_host() != "127.0.0.1"sv
-        || parsed->includes_credentials() || parsed->serialize() != input)
+    if (!parsed.has_value() || parsed->includes_credentials() || parsed->serialize() != input)
         return false;
     auto& url = *parsed;
+    if (url.scheme() == "http"sv && url.serialized_host() == "127.0.0.1"sv) {
+        document.set_origin(url.origin());
+        allowed_origin = url.origin();
+    } else if (!input.starts_with("data:text/html,"sv) || !document.origin().is_opaque()) {
+        return false;
+    }
+    // Each data document keeps the fresh worker's unique opaque origin.
     document.set_url(url);
-    document.set_origin(url.origin());
     auto& settings = document.relevant_settings_object();
     settings.set_creation_url(url);
     settings.set_top_level_creation_url(url);
-    settings.set_top_level_origin(url.origin());
-    allowed_origin = url.origin();
+    settings.set_top_level_origin(document.origin());
+    return true;
+}
+
+bool lb_install_resources(lb_fetch fetch)
+{
+    if (!fetch || fetch_resource || allowed_origin.has_value())
+        return false;
+    fetch_resource = fetch;
     return true;
 }
 
@@ -164,6 +225,11 @@ void install_requests()
     };
     agent.fetch_executor = Engine::InlineFetchExecutor::create(move(services), make<HostEngine>());
     // Let the platform start the user agent style index during bootstrap.
+    pump();
+}
+
+void pump_requests()
+{
     pump();
 }
 

@@ -7,6 +7,7 @@ class Document;
 }
 
 void install_requests();
+void pump_requests();
 bool set_address(Web::DOM::Document&, const uint8_t*, size_t);
 bool is_open_page(lb_page*);
 Web::DOM::Document* open_document(lb_page*);

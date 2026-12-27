@@ -17,8 +17,8 @@
 #include <LibWeb/Layout/RenderDocument.h>
 #include "raster.h"
 
-extern "C" bool lb_local_raster_with_fonts(Web::Layout::RustFFI::DocumentHost const*, Web::Layout::BegunRead const*,
-    Compositing::RustFFI::FfiRasterPainter*, void*, bool (*)(void*, uint64_t, void const*));
+extern "C" bool lb_local_raster_frame(Web::Layout::RustFFI::DocumentHost const*, Web::Layout::BegunRead const*,
+    Compositing::RustFFI::FfiRasterPainter*, bool, void*, bool (*)(void*, uint64_t, void const*));
 
 extern "C" {
 static bool add_font(void* context, uint64_t id, void const* font)
@@ -30,13 +30,21 @@ static bool add_font(void* context, uint64_t id, void const* font)
 
 bool rasterize(Web::DOM::Document& document, uint8_t* output)
 {
+    return rasterize_at(document, output, LB_WIDTH, LB_HEIGHT, false);
+}
+
+bool rasterize_at(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole_document)
+{
     Web::Layout::ForcedReadScope read { document };
     document.update_layout(Web::DOM::UpdateLayoutReason::RasterizeElement);
+    Web::HTML::PaintConfig config { .records_whole_document = whole_document };
+    if (whole_document)
+        config.canvas_fill_rect = Gfx::IntRect { 0, 0, width, height };
     if (!document.has_committed_viewport_box()
-        || !document.record_display_list(read, {}, Web::Painting::PaintCommandCacheMode::ReadOnly))
+        || !document.record_display_list(read, config, Web::Painting::PaintCommandCacheMode::ReadOnly))
         return false;
     auto bitmap = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888,
-        Gfx::AlphaType::Premultiplied, { LB_WIDTH, LB_HEIGHT });
+        Gfx::AlphaType::Premultiplied, { width, height });
     if (bitmap.is_error())
         return false;
 
@@ -48,12 +56,12 @@ bool rasterize(Web::DOM::Document& document, uint8_t* output)
     {
         Compositor::SkiaPainter painter { *surface, start, resources, {} };
         auto callbacks = painter.raster_painter();
-        if (!lb_local_raster_with_fonts(document.layout_node_arena().host(), read, &callbacks, &fonts, add_font))
+        if (!lb_local_raster_frame(document.layout_node_arena().host(), read, &callbacks, whole_document, &fonts, add_font))
             return false;
     }
     surface->flush_and_submit();
-    for (int y = 0; y < LB_HEIGHT; ++y) {
-        for (int x = 0; x < LB_WIDTH; ++x) {
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
             auto color = bitmap.value()->get_pixel(x, y);
             *output++ = color.red();
             *output++ = color.green();
