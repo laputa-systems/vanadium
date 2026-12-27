@@ -53,8 +53,10 @@ static int overlap(void)
     }
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
     EVAL("replies.join()", "4:error");
-    EVAL("transfers[0].abort(); replies.join()", "4:error,0:abort");
+    EVAL("transfers[0].addEventListener('abort', () => start(13, '/replacement'));"
+        "transfers[0].abort(); replies.join()", "4:error,0:abort");
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
+    EVAL("replies.pop()", "13:error");
     CHECK(lb_check_request(page, ids[0], &active) == 0 && !active);
     CHECK(lb_check_request(page, ids[1], &active) == 0 && active);
     CHECK(lb_response(page, ids[2], 200, INPUT("tea")) == 0);
@@ -76,6 +78,19 @@ static int overlap(void)
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
     CHECK(lb_network_error(page, serial) == 0);
     EVAL("replies.pop()", "10:error");
+    EVAL("replies=[]; start(11, '/?' + 'x'.repeat(4095)); 'sent'", "sent");
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial);
+    EVAL("replies.join()", "11:error");
+    EVAL("start(12, '/?' + 'x'.repeat(4094)); 'sent'", "sent");
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
+    EVAL("transfers[12].abort(); replies.join()", "11:error,12:abort");
+    uint64_t empty;
+    CHECK(lb_take_request(page, &empty, result, sizeof(result), &n) == 0 && !empty && !n);
+    CHECK(lb_check_request(page, serial, &active) == 0 && !active);
+    CHECK(lb_network_error(page, serial) == 0);
+    CHECK(lb_check_request(page, serial, &active) == 1);
+    CHECK(lb_network_error(page, serial) == 1);
+    EVAL("replies.join()", "11:error,12:abort");
     lb_close(page);
     puts("PASS overlapping GETs");
     return 0;

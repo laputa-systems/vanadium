@@ -100,8 +100,36 @@ static int incomplete_document(bool frame)
     return 0;
 }
 
+static int document_scripts(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
+    const struct lb_span scripts[] = {
+        { INPUT("var seen = document.documentElement ? 'wrong' : 'empty'; queueMicrotask(()=>seen+='M')") },
+        { INPUT("seen += 'B'; throw 2") },
+        { INPUT("") },
+        { INPUT("seen += 'C'") },
+    };
+    CHECK(!lb_open_with_scripts(INPUT("empty"), NULL, 1));
+    struct lb_page* page = lb_open_with_scripts(INPUT("<!doctype html><script>seen += 'P'</script>"), scripts, 4);
+    CHECK(page);
+    CHECK(lb_execute(page, (struct lb_span) { INPUT("seen += 'A'; throw 3") }) == 2);
+    CHECK(lb_execute(page, (struct lb_span) { INPUT("seen += 'D'; document") }) == 0);
+    CHECK(lb_execute(page, (struct lb_span) { INPUT("\xff") }) == 1);
+    uint8_t result[32];
+    size_t n;
+    CHECK(lb_eval(page, INPUT("seen"), result, sizeof(result), &n) == 0);
+    CHECK(n == strlen("emptyMBCPAD") && !memcmp(result, "emptyMBCPAD", n));
+    lb_close(page);
+    CHECK(lb_execute(page, scripts[0]) == 1);
+    puts("PASS document-start scripts");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--scripts"))
+        return document_scripts();
     if (argc == 2 && !strcmp(argv[1], "--frame"))
         return incomplete_document(true);
     if (argc == 2 && !strcmp(argv[1], "--missing-image"))

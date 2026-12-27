@@ -82,14 +82,18 @@ path and an empty 404 response.
 ## Concurrent transfers
 
 The `--overlap` test takes four requests, rejects the fifth, aborts
-one and delivers responses out of order. It also verifies that an
-onload handler can start a new request immediately. The adapter
+one and delivers responses out of order. It checks a replacement
+during abort at capacity, a replacement during load, a path with
+a query on either side of the 4096-byte limit and a network error
+after abort. Only the first completion consumes the aborted serial.
+The load handler can start a new request immediately. The adapter
 removes the completed request before invoking callbacks. A taken
 request still occupies its slot after abort until the host consumes
 its serial. Late replies cannot change another transfer. The lifetime
 test collects with three taken requests and one still queued, then
-closes with one in each state. Both the shared fixture and the
-statically linked facade passed the overlap test.
+closes with one in each state. The shared fixture and the static
+facade both passed the first overlap test. Run the extended checks
+with Manganese's [static runner](https://github.com/laputa-systems/manganese/blob/e1c8ea78/oracle/harness/engine-page/check-static.sh).
 
 ## Styles and scripts in the combined fixture
 

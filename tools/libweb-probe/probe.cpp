@@ -138,9 +138,27 @@ int lb_initialize()
     return 0;
 }
 
+int lb_execute(lb_page* page, lb_span source)
+{
+    if (page != &active || !opened || !active.document || !source.data)
+        return 1;
+    auto input = Utf16String::from_well_formed_utf8(StringView(source.data, source.length));
+    if (!input.has_value())
+        return 1;
+    auto& document = *page->document;
+    auto script = Web::HTML::ClassicScript::create("injected.js"sv, input.release_value(),
+        document.relevant_settings_object(), document.url());
+    return script->run() ? 0 : 2;
+}
+
 lb_page* lb_open(uint8_t const* html, size_t length)
 {
-    if (!active.document || opened || !html || length > (1u << 20))
+    return lb_open_with_scripts(html, length, nullptr, 0);
+}
+
+lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const* scripts, size_t count)
+{
+    if (!active.document || opened || !html || length > (1u << 20) || (count && !scripts))
         return nullptr;
     auto input = Utf16String::from_well_formed_utf8(StringView(html, length));
     if (!input.has_value())
@@ -153,6 +171,10 @@ lb_page* lb_open(uint8_t const* html, size_t length)
         lb_begin_loading(*active.document);
     }
 #endif
+    for (size_t i = 0; i < count; ++i) {
+        if (lb_execute(&active, scripts[i]) == 1)
+            return nullptr;
+    }
     active.document->parse_html_from_a_string(input.value());
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     pump_requests();
