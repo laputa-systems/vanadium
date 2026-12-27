@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use crate::layout::{covers, files, read};
-use crate::suite::{Mode, Test};
+use crate::suite::{self, Batch, Mode, Test};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Deferred {
@@ -32,37 +32,18 @@ impl std::fmt::Display for Deferred {
     }
 }
 
-#[derive(Debug)]
-pub struct Batch {
-    pub tests: Vec<Test>,
-    pub deferred: Vec<(String, Deferred)>,
-}
-
-pub fn select(v8: &Path, selectors: &[String]) -> Result<Batch, String> {
+pub fn select(v8: &Path, selectors: &[String]) -> Result<Batch<Deferred>, String> {
     let root = v8.join("test");
     let status = read(&root.join("mjsunit/mjsunit.status"))?;
     let listed = status_names(&status)?;
     let mut batch = Batch { tests: Vec::new(), deferred: Vec::new() };
-    let mut matched = vec![false; selectors.len()];
-    for path in files(&root, "mjsunit")? {
+    let files = files(&root, "mjsunit")?.into_iter().filter(|path| {
+        !matches!(path.as_str(), "mjsunit/mjsunit.js" | "mjsunit/mjsunit_numfuzz.js")
+            && (path.ends_with(".js") || path.ends_with(".mjs"))
+    });
+    for path in suite::selected_paths("mjsunit", files, selectors)? {
         if shell_interrupt::interrupted() {
             return Err("interrupted during V8 inventory".into());
-        }
-        if matches!(path.as_str(), "mjsunit/mjsunit.js" | "mjsunit/mjsunit_numfuzz.js") {
-            continue;
-        }
-        if !path.ends_with(".js") && !path.ends_with(".mjs") {
-            continue;
-        }
-        let mut selected = selectors.is_empty();
-        for (selector, seen) in selectors.iter().zip(&mut matched) {
-            if covers(selector, &path) {
-                *seen = true;
-                selected = true;
-            }
-        }
-        if !selected {
-            continue;
         }
         let name = path.strip_prefix("mjsunit/").ok_or("unknown V8 script root")?;
         let reason = if name.contains('/') && !name.starts_with("es6/") {
@@ -89,9 +70,6 @@ pub fn select(v8: &Path, selectors: &[String]) -> Result<Batch, String> {
                 includes: Vec::new(),
             });
         }
-    }
-    if let Some(index) = matched.iter().position(|seen| !seen) {
-        return Err(format!("no mjsunit file matches {}", selectors[index]));
     }
     Ok(batch)
 }

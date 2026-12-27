@@ -25,6 +25,15 @@ The timeouts involve arrays or proxies with lengths of four billion
 or changing a limit. This is shell evidence only. C1, H5 and H6 stay open, including final heap and host
 review, Crabc on x86-64 and qualification of the shipping engine.
 
+**H6 diagnostic.** The [Intl grader](shell.md#internationalization)
+at `41c2a01` accounts for all 3,365 files held for Intl. On the
+page-linked static shell from Manganese `cbd50a47`, 3,309 scripts
+passed in both modes (6,618 cases). It still exits 1 with 14 files
+marked failing and 42 skipped by the V8 rules. Running this alongside
+the other graders reproduced all 93,004 language passes and the
+same V8 script report. These results do not cover the browser's
+locale data or close the en-US comparison.
+
 Grader `25c8b52` now requires both the failing and the successful
 V8 assertion controls. Before this change, a shell rejecting both
 could receive credit. The faulty shell now earns none. On [the typed

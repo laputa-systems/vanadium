@@ -38,7 +38,15 @@ impl Project {
         for (path, text) in TESTS {
             project.write(&format!(".work/src/test262/test/{path}"), text);
         }
-        for helper in ["assert.js", "sta.js", "doneprintHandle.js"] {
+        for (path, text) in [
+            ("NumberFormat/good.js", "/*---\nincludes: [testIntl.js]\n---*/\n// good case\n"),
+            ("NumberFormat/data_FIXTURE.js", "// not a test"),
+            ("Locale/error.js", "/*---\nflags: [onlyStrict]\n---*/\n// does: throw\n"),
+            ("DateTimeFormat/thread.js", "/*---\nflags: [noStrict]\n---*/\n// $262.agent\n"),
+        ] {
+            project.write(&format!(".work/src/test262/test/intl402/{path}"), text);
+        }
+        for helper in ["assert.js", "sta.js", "doneprintHandle.js", "testIntl.js"] {
             project.write(&format!(".work/src/test262/harness/{helper}"), "// helper\n");
         }
         project.write(".work/src/v8/src/map.cc", "map\n");
@@ -71,6 +79,7 @@ impl Project {
         for table in ["exclude-features", "exclude-paths", "not-needed", "waiting", "landed", "web"] {
             project.write(&format!("conformance/{table}.tsv"), "");
         }
+        project.write("conformance/exclude-paths.tsv", "test262/intl402\tintl-later\tseparate\n");
         project.write(
             "conformance/units.tsv",
             "map\tworker\t-\tcrates/map\ttest262/built-ins/Map/good.js\tsrc/map.cc\n\
@@ -242,6 +251,28 @@ fn an_honest_engine_gets_the_outcome_of_every_case() {
             "10 cases: 1 crash, 3 fail, 4 pass, 1 timeout, 1 unsupported",
         ],
     );
+}
+
+#[test]
+fn intl_keeps_the_language_denominator_and_reapplies_the_other_exclusions() {
+    let project = Project::new("honest");
+    let selected = ["intl", "test262/intl402/NumberFormat"];
+    holds(&project.climb(&selected).succeeds(), &["1 scripts ready, 0 files deferred", "2 cases: 2 pass"]);
+    let all = project.climb(&["intl"]);
+    holds(&all.text, &[
+        "2 scripts ready, 1 files deferred",
+        "test262/intl402/DateTimeFormat/thread.js: deferred: threads",
+        "Locale/error.js#strict: fail:",
+        "3 cases: 1 fail, 2 pass",
+    ]);
+    all.fails_with("1 fail");
+    project.climb(&["intl", "test262/intl402/DateTimeFormat"]).fails_with("no runnable");
+    project.climb(&["intl", selected[1], "test262/built-ins"]).fails_with("no intl file matches test262/built-ins");
+    project.climb(&["run", selected[1]]).fails_with("no admitted case matches");
+    project.engine("claims-success");
+    project.climb(&selected).fails_with("unproven");
+    project.write(".work/src/test262/test/intl402/NumberFormat/good.js", "// different");
+    project.climb(&selected).fails_with("edited");
 }
 
 #[test]
