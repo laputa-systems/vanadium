@@ -2,8 +2,8 @@
 
 This standalone experiment tests a C caller against a prebuilt Ladybird
 [1f8ec02](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
-musl checkout. No product build uses it. Run only the trusted in-memory
-fixtures in `smoke.c`, `pixels.c` and `requests.c`. The probe provides
+musl checkout. No product build uses it. Run only the trusted fixtures
+in `smoke.c`, `pixels.c`, `requests.c` or Manganese's page trial. The probe provides
 no sandbox, network service or file service for documents. The
 [optional request experiment](requests.md) uses a fixed loopback origin
 and a host callback to deliver an asynchronous response to Fetch.
@@ -181,3 +181,22 @@ maps. The local variant now rasterizes an empty document at startup
 so that initialization finishes before page input. This still requires
 synchronization with the recording thread. These traces cover the
 standalone fixtures only.
+
+## Combined host fixture
+
+Manganese's `oracle/harness/engine-page/replay.sh` builds the two local
+changes to the pinned library with the entry point above. It uses
+the existing synchronous recording path from LibWeb's tests and
+defers creating opaque cookie origins until a caller needs one.
+Keep the resulting `libweb-variant` under the same `TMPDIR` as
+`libweb-probe`. With that scratch directory, run the same build as
+for local pixels with `--local-page`. The output is
+`libweb-probe-local-page.so`. Run all four checks (`smoke`, `requests`,
+`pixels` and `pixels --text`) under the same limits.
+
+The confined Manganese test then used one live document for the click,
+[request lifecycle](requests.md) and five sealed frames. The first
+local recording attempt started a thread before the filter. Its repeated
+futex failures ceased with synchronous recording. Normal startup still
+starts threads. Neither path qualifies general rendering or synchronization
+under the production address limit.

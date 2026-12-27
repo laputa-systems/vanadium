@@ -47,14 +47,17 @@ compile() {
     "$cxx" "$@" -fPIC -c "$src/$probe.cpp" -o "$probe.o"
 }
 
-test "$#" -le 2 || fail "expected checkout and optional --pixels or --local-pixels"
+test "$#" -le 2 || fail "expected checkout and at most one variant"
 rpath=$build/lib:$deps/lib
-raster=raster
 web=-llagom-web
-case ${2:-} in
+raster=
+name="web-probe"
+mode=${2:-}
+case $mode in
     '') set -- ;;
-    --pixels) set -- -DLB_PIXELS ;;
-    --local-pixels)
+    --requests) set -- ;;
+    --pixels) raster=raster; set -- -DLB_PIXELS ;;
+    --local-pixels|--local-page)
         variant=$TMPDIR/libweb-variant
         case "$variant" in
             *[!a-zA-Z0-9_./+-]*) fail "use a variant path without spaces or special characters" ;;
@@ -66,12 +69,17 @@ case ${2:-} in
         rpath=$variant:$rpath
         raster=local-raster
         set -- -DLB_PIXELS -DLB_LOCAL_PIXELS ;;
-    *) fail "expected optional --pixels or --local-pixels" ;;
+    *) fail "expected --pixels, --requests, --local-pixels or --local-page" ;;
 esac
-compile Tests/LibWeb/TestInlineStyle.cpp Tests/LibWeb/CMakeFiles/TestLibWeb.dir/TestInlineStyle.cpp.o probe \
-    -DLB_FONT_URI="\"file://$build/share/Lagom/fonts\"" "$@"
-name="web-probe"
-if test "$#" -gt 0; then
+case $mode in
+    --requests|--local-page) set -- "$@" -DLB_REQUESTS ;;
+esac
+compile_web() {
+    compile Tests/LibWeb/TestInlineStyle.cpp Tests/LibWeb/CMakeFiles/TestLibWeb.dir/TestInlineStyle.cpp.o "$@"
+}
+compile_web probe -DLB_FONT_URI="\"file://$build/share/Lagom/fonts\"" "$@"
+set --
+if [ -n "$raster" ]; then
     name="web-probe-pixels"
     service=$build/lib/libcompositorservice.a
     core=$build/cargo/build/x86_64-unknown-linux-musl/release/libcompositor_core.a
@@ -85,6 +93,12 @@ if test "$#" -gt 0; then
         -llagom-threading -lharfbuzz -lfreetype -licuuc -llibEGL_angle -llibGLESv2_angle \
         -lskia -lfontconfig -lexpat -ldl -lpthread -lvulkan
 fi
+case $mode in
+    --requests|--local-page)
+        name="web-probe-${mode#--}"
+        compile_web requests
+        set -- "$@" requests.o -llagom-fetch -llagom-http -llagom-requests ;;
+esac
 "$cxx" -shared -fuse-ld=lld -Wl,-z,defs,-rpath,"$rpath" -L"$build/lib" -L"$deps/lib" \
     -o "lib$name.so" probe.o "$@" "$web" -llagom-gc -llagom-gfx -llagom-ipc -llagom-core -llagom-url -llagom-ak
 build_test() {
@@ -92,6 +106,5 @@ build_test() {
         -Wl,-rpath,\$ORIGIN -Wl,-rpath-link,"$rpath"
 }
 build_test smoke
-if test "$name" = web-probe-pixels; then
-    build_test pixels
-fi
+if [ -n "$raster" ]; then build_test pixels; fi
+case $mode in --requests|--local-page) build_test requests ;; esac

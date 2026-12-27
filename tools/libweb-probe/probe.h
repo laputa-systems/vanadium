@@ -38,12 +38,12 @@ int lb_mouse(struct lb_page* page, double x, double y, unsigned action, unsigned
 #define LB_WIDTH 800
 #define LB_HEIGHT 600
 
-// Available in the --pixels build. Writes a tightly packed, top-down,
+// --pixels, --local-pixels and --local-page write a tightly packed, top-down,
 // premultiplied RGBA8 viewport. 0 success, 1 invalid input, 2 raster
 // failure, 3 insufficient capacity (*written gives the required size).
 int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
-// requests.sh build only. lb_initialize sets a fixed http://127.0.0.1:8000/
+// --requests or --local-page. lb_initialize sets a fixed http://127.0.0.1:8000/
 // document URL before lb_open. Only a single async GET /next is supported.
 // Each host call pumps a bounded number of nonblocking event loop turns.
 // 0 success, 1 invalid input or stale serial. Take returns serial and length
