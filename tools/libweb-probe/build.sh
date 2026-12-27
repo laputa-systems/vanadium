@@ -21,7 +21,9 @@ if [ "$mode" = --static-page ]; then
     machine=$(uname -n)
     test "$machine" = threadripper || fail "static page requires Threadripper"
     case "$TMPDIR" in /*/.work/tmp|*/.work/tmp/*) ;; *) fail "expected absolute checkout scratch" ;; esac
-    command -v llvm-ar >/dev/null || fail "missing llvm-ar"
+    for tool in llvm-ar llvm-nm patch; do
+        command -v "$tool" >/dev/null || fail "missing $tool"
+    done
     out=$TMPDIR/libweb-static
     fonts=resource://manganese/fonts
 fi
@@ -99,7 +101,7 @@ case $mode in
     '') set -- ;;
     --requests) set -- ;;
     --pixels) raster=raster; set -- -DLB_PIXELS ;;
-    --static-page) raster=local-raster; set -- -DLB_PIXELS -DLB_LOCAL_PIXELS -DLB_REQUESTS -DLB_MANUAL_TICK -I"$stage" ;;
+    --static-page) raster=local-raster; set -- -DLB_PIXELS -DLB_LOCAL_PIXELS -DLB_REQUESTS -DLB_MANUAL_TICK -I"$stage" -I"$build/Libraries/LibGC" ;;
     --local-pixels|--local-page)
         variant=$TMPDIR/libweb-variant
         case "$variant" in
@@ -128,7 +130,11 @@ if [ -n "$raster" ]; then
     if [ "$mode" = --static-page ]; then
         compile_web requests -DLB_MANUAL_TICK
         compile_web inspect-page
+        compile_web lifetime -I"$build/Libraries/LibGC"
         llvm-ar rcs libweb-probe.a probe.o "$raster.o" requests.o inspect-page.o
+        llvm-nm --defined-only libweb-probe.a >symbols
+        awk '$NF ~ /^manganese_page_/ { exit 1 }' symbols || fail "page imports belong to the host"
+        mv lifetime.o "$out/"
         mv libweb-probe.a "$out/"
         exit 0
     fi

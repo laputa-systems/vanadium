@@ -9,3 +9,8 @@ uint64_t manganese_page_random_word(void)
         _exit(1);
     return word;
 }
+
+_Noreturn void manganese_page_out_of_stack(void)
+{
+    _exit(73);
+}
