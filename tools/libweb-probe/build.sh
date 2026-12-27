@@ -6,7 +6,7 @@ fail() {
     exit 1
 }
 
-for tool in clang clang++ ld.lld git jaq realpath; do
+for tool in clang clang++ ld.lld git jaq realpath cmp; do
     command -v "$tool" >/dev/null || fail "missing $tool"
 done
 root=$(realpath "${1:?pass the Ladybird checkout}")
@@ -47,35 +47,49 @@ compile() {
     "$cxx" "$@" -fPIC -c "$src/$probe.cpp" -o "$probe.o"
 }
 
-test "$#" -le 2 || fail "expected checkout and optional --pixels"
+test "$#" -le 2 || fail "expected checkout and optional --pixels or --local-pixels"
+rpath=$build/lib:$deps/lib
+raster=raster
+web=-llagom-web
 case ${2:-} in
     '') set -- ;;
     --pixels) set -- -DLB_PIXELS ;;
-    *) fail "expected optional --pixels" ;;
+    --local-pixels)
+        variant=$TMPDIR/libweb-variant
+        case "$variant" in
+            *[!a-zA-Z0-9_./+-]*) fail "use a variant path without spaces or special characters" ;;
+            /*) ;;
+            *) fail "expected absolute TMPDIR" ;;
+        esac
+        web=$variant/liblagom-web.so
+        cmp -s "$web" "$web.0" || fail "missing local replay variant or SONAME"
+        rpath=$variant:$rpath
+        raster=local-raster
+        set -- -DLB_PIXELS ;;
+    *) fail "expected optional --pixels or --local-pixels" ;;
 esac
 compile Tests/LibWeb/TestInlineStyle.cpp Tests/LibWeb/CMakeFiles/TestLibWeb.dir/TestInlineStyle.cpp.o probe \
     -DLB_FONT_URI="\"file://$build/share/Lagom/fonts\"" "$@"
-name=web-probe
+name="web-probe"
 if test "$#" -gt 0; then
-    name=web-probe-pixels
+    name="web-probe-pixels"
     service=$build/lib/libcompositorservice.a
     core=$build/cargo/build/x86_64-unknown-linux-musl/release/libcompositor_core.a
     for archive in "$service" "$core"; do
         test -r "$archive" || fail "missing compositor archive $archive"
     done
     compile Services/Compositor/ConnectionFromWebContent.cpp \
-        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o raster
-    set -- raster.o -Wl,--exclude-libs,ALL "$service" "$core" \
+        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster"
+    set -- "$raster.o" -Wl,--exclude-libs,ALL "$service" "$core" \
         -llagom-compositing -llagom-webcommon -llagom-mediacodecs -llagom-platformfeatures \
         -llagom-threading -lharfbuzz -lfreetype -licuuc -llibEGL_angle -llibGLESv2_angle \
         -lskia -lfontconfig -lexpat -ldl -lpthread -lvulkan
 fi
-rpath=$build/lib:$deps/lib
 "$cxx" -shared -fuse-ld=lld -Wl,-z,defs,-rpath,"$rpath" -L"$build/lib" -L"$deps/lib" \
-    -o "lib$name.so" probe.o "$@" -llagom-web -llagom-gc -llagom-gfx -llagom-ipc -llagom-core -llagom-url -llagom-ak
+    -o "lib$name.so" probe.o "$@" "$web" -llagom-gc -llagom-gfx -llagom-ipc -llagom-core -llagom-url -llagom-ak
 build_test() {
     clang -std=c11 -Wall -Wextra -Werror "$src/$1.c" -o "$1" -L. "-l$name" \
-        -Wl,-rpath,\$ORIGIN -Wl,-rpath-link,"$build/lib" -Wl,-rpath-link,"$deps/lib"
+        -Wl,-rpath,\$ORIGIN -Wl,-rpath-link,"$rpath"
 }
 build_test smoke
 if test "$name" = web-probe-pixels; then

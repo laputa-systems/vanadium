@@ -117,16 +117,49 @@ requires a live compositor transport, shares the display list and posts
 `RasterizeDisplayListWithoutReply`. The synchronous image call also uses
 that transport and draws an image rather than the document.
 
-The smallest change to test in a donor fork is a sibling entry point
-in `rasterize.rs` taking the document host, read scope and a borrowed
-`FfiRasterPainter`. Reuse the existing arena read to clone the recording
-and its tree. Keep both inside Rust. Pass `recording.display_list()` and
-the tree to `DisplayListStorage::recorded`, then use `replay_display_list`
-with the recording's root group color and a `ReplayCanvas` over the
-painter. LibCompositing already implements `ReplayPainter` for that ABI.
-The caller can supply `SkiaPainter::raster_painter()` over a local CPU
-surface. The first experiment should reject any frame needing external
-resources until the painter can resolve them. It must finish playback
-before returning and propagate failures to the caller. This interface
-has not been tested. The existing `--pixels` path still requires IPC and
-compositor threads.
+## Local replay experiment
+
+`--local-pixels` requires a separate, experimental build of the pinned
+LibWeb. Append [local.rs](local.rs) as a private module at the end of
+`Libraries/LibWeb/Rust/src/painting/rasterize.rs` in a disposable overlay.
+Rebuild the shared library with the same configuration as the system
+allocator build and export `lb_local_raster_with_fonts`. Stage that library
+under both `liblagom-web.so.0` and `liblagom-web.so` in `$TMPDIR/libweb-variant`.
+Keep the pinned checkout unchanged. The build script links directly to
+the staged library and searches that directory first at runtime.
+
+Use a separate scratch directory for this variant. Both pixel modes
+produce `libweb-probe-pixels.so` and the same test executables.
+
+```sh
+export TMPDIR="$PWD/.work/tmp/local-raster"
+agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
+    tools/libweb-probe/build.sh "$LADYBIRD" --local-pixels
+agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
+    timeout 15s "$TMPDIR/libweb-probe/smoke"
+agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
+    timeout 20s "$TMPDIR/libweb-probe/pixels" --text
+```
+
+The local entry point takes the recording under the document's read
+scope. It uses LibCompositing's `DisplayListStorage::recorded` and
+`replay_display_list` with the recording's visual context tree and root
+group color. [local-raster.cpp](local-raster.cpp) supplies Skia's painter
+over an ordinary CPU bitmap. Each font comes from the recording and is
+retained by the painter's font table for that frame. Missing fonts, image
+frames (including filter inputs), vector images, video, canvases and
+composited child contexts cause replay to fail before copying pixels.
+This is a synchronous, unscrolled viewport test with no animation clock.
+
+`pixels --text` adds white SerenitySans text to the box, counts the solid
+white pixels inside it, checks a control outside it, then removes the
+text and verifies the ink disappears. Both pixel modes support this check.
+
+On Threadripper with the system allocator, both paths produced 163 solid
+white pixels for “Hello” and zero after removal. The local two-frame
+and four-frame runs each opened no socket pair, made no connect call
+and created two memfds during initialization. The first render still
+started LibWeb's display-list recording thread before local playback.
+That worker requested 16 bytes of randomness to initialize Rust hash
+maps. The other thread creation and 24 other getrandom calls happened
+during initialization. These traces cover the standalone fixtures only.
