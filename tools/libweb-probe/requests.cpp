@@ -7,6 +7,10 @@
  */
 
 #include "requests.h"
+#ifdef LB_MANUAL_TICK
+#    include <LibWebCommon/HighResolutionTime/Clocks.h>
+extern "C" void lb_fire_expired_timers();
+#endif
 #include <AK/ByteBuffer.h>
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
@@ -245,6 +249,13 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
         return 1;
     *serial = 0;
     *written = 0;
+#ifdef LB_MANUAL_TICK
+    lb_fire_expired_timers();
+    auto& loop = Web::HTML::main_thread_event_loop();
+    auto now = Web::HighResolutionTime::unsafe_shared_current_time();
+    if (now - loop.last_render_opportunity_time() >= 1000.0 / 60)
+        loop.rendering_opportunity(now, Web::HTML::EventLoop::RenderingOpportunitySource::Manual);
+#endif
     pump();
     if (!pending.has_value() || pending->taken)
         return 0;

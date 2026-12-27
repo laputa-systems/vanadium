@@ -77,9 +77,15 @@ int lb_initialize()
 #else
     (void)Web::Bindings::create_a_window_for_testing();
 #endif
+#ifdef LB_MANUAL_TICK
+    Web::CSS::StyleScope::prepare_user_agent_rules_before_any_document();
+#endif
     auto client = GC::Heap::the().allocate<TestPageClient>();
     auto page = Web::Page::create(client);
     client->m_page = page.ptr();
+#ifdef LB_MANUAL_TICK
+    page->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+#endif
     auto traversable = Web::HTML::LocalTraversableNavigable::create_a_new_top_level_traversable(page, nullptr, {});
     page->set_top_level_traversable(traversable);
     traversable->set_viewport_size({ LB_WIDTH, LB_HEIGHT });

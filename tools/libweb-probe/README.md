@@ -259,6 +259,19 @@ The former selects the static LibGC metadata reservations before
 a VM. Otherwise the network worker would start above its address limit.
 These flags do not confer access to files, sockets or executable memory.
 
+Only the static archive uses the local frame clock. The page starts
+visible and the [test client](client.patch) owns the input queue.
+Before each request check the page fires expired LibCore timers and
+offers a rendering opportunity if at least 1/60 second has elapsed.
+The donor loop dispatches callbacks and microtasks on the page thread.
+This requires Manganese's synchronous rendering and timer patches.
+A silent client can still leave work queued between commands. There
+is no autonomous frame or timer delivery yet.
+
+The browser supplies random words from a per-page generator seeded
+before confinement. Link [standalone-random.c](standalone-random.c)
+only in standalone tests. Those fixtures have no browser to seed them.
+
 The static navigation test must reject missing tables. With the page
 environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
 and both pixel cases passed in an empty root with only the test ELF,
@@ -288,6 +301,7 @@ fragment quads, nested scrollers and fractional movement open.
 The confined Manganese test then used one live document for the click,
 [request lifecycle](requests.md) and five sealed frames. The first
 local recording attempt started a thread before the filter. Its repeated
-futex failures ceased with synchronous recording. Normal startup still
-starts threads. Neither path qualifies general rendering or synchronization
+futex failures ceased with synchronous recording. The shared build still starts
+threads. The static experiment checks for a single page thread before
+confinement. Neither path qualifies general rendering or synchronization
 under the production address limit.
