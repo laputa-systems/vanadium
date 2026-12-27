@@ -1,0 +1,124 @@
+#include "probe.h"
+#include <AK/JsonObject.h>
+#include <LibGC/BlockDescriptor.h>
+#include <LibGC/Heap.h>
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(test) do { if (!(test)) { fprintf(stderr, "failed line %d: %s\n", __LINE__, #test); return 1; } } while (0)
+#define INPUT(s) reinterpret_cast<uint8_t const*>(s), sizeof(s) - 1
+#define EVAL(source, expected) do { \
+    CHECK(lb_eval(page, INPUT(source), result, sizeof(result), &n) == 0); \
+    if (n != sizeof(expected) - 1 || memcmp(result, expected, n)) { \
+        fprintf(stderr, "line %d expected %s, got %.*s\n", __LINE__, expected, static_cast<int>(n), result); \
+        return 1; \
+    } \
+} while (0)
+
+static bool inspect(void* state, uint16_t const* name, size_t length, lb_field const* field)
+{
+    auto& index = *static_cast<unsigned*>(state);
+    switch (index++) {
+    case 0: return !name && field->kind == LB_OBJECT;
+    case 1: return name && length == 1 && *name == 'x' && field->kind == LB_NUMBER && field->number == 42;
+    case 2: return name && length == 1 && *name == 'y' && field->kind == LB_STRING && field->length == 1 && *field->text == 'a';
+    default: return false;
+    }
+}
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--nonpage")) {
+        CHECK(!gc_card_table && !GC::g_block_descriptors);
+        CHECK(lb_initialize() == 1);
+        return 0;
+    }
+    CHECK(gc_card_table && GC::g_block_descriptors);
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_initialize() == 1);
+    if (argc == 2 && !strcmp(argv[1], "--stop-before-open")) {
+        lb_close(nullptr);
+        CHECK(!lb_open(INPUT("<p>late</p>")));
+        return 0;
+    }
+    CHECK(argc == 1);
+    auto& heap = GC::Heap::the();
+    heap.collect_garbage_and_return_memory_to_system();
+    heap.enable_stats();
+    CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
+    auto* page = lb_open(INPUT("<!doctype html><title>Live</title><div id=a>pending</div>"));
+    CHECK(page);
+    uint8_t result[512];
+    size_t n;
+    EVAL("const key={}, outer=new WeakMap(), inner=new WeakMap();"
+        "const item=document.getElementById('a'); const root={};"
+        "const request=new XMLHttpRequest();"
+        "request.onload=()=>{item.textContent=request.responseText; queueMicrotask(()=>item.dataset.done='yes')};"
+        "request.open('GET','/next'); request.send(); item.textContent", "pending");
+    uint64_t id;
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
+    heap.collect_garbage_and_return_memory_to_system();
+    EVAL("let seen, tokenSeen; const delivered=[];"
+        "const registry=new FinalizationRegistry(name=>delivered.push(name));"
+        "const tokens=Array.from({length:64},(_,i)=>i%2?{}:Symbol());"
+        "for (const live of tokens) registry.register(key,'live',live);"
+        "registry.unregister({});"
+        "function register(){"
+        "const t={}; tokenSeen=new WeakRef(t); registry.register(key,'live',t); registry.register(t,'token',t);"
+        "seen=new WeakRef({v:44}); registry.register(seen.deref(),'plain');"
+        "root.extra={v:1}; return String(seen.deref().v + root.extra.v)} 'ready'", "ready");
+    EVAL("const indexed=new FinalizationRegistry(()=>delivered.push('unexpected'));"
+        "let expired, doomed;"
+        "for (const token of tokens) indexed.register(key,'held',token);"
+        "(()=>{const token={}; expired=new WeakRef(token);"
+        "indexed.register(key,1,token); indexed.register(key,2,token)})();"
+        "String(indexed.unregister({}))", "false");
+    heap.collect_garbage_and_return_memory_to_system();
+    EVAL("for (const token of tokens) indexed.register(key,'again',token);"
+        "String(!expired.deref()&&indexed.unregister(tokens[0])&&!indexed.unregister(tokens[0]))", "true");
+    EVAL("(()=>{const target={}; doomed=new WeakRef(target); indexed.register(target,'cancel',tokens[0])})();"
+        "'queued'", "queued");
+    heap.collect_garbage_and_return_memory_to_system();
+    EVAL("String(!doomed.deref()&&indexed.unregister(tokens[0])&&!indexed.unregister(tokens[0]))", "true");
+    AK::JsonObject start;
+    heap.add_stats(start);
+    auto before = start.get_u64("gc.collections"sv);
+    heap.set_should_collect_on_every_allocation(true);
+    EVAL("register()", "45");
+    heap.set_should_collect_on_every_allocation(false);
+    AK::JsonObject finish;
+    heap.add_stats(finish);
+    auto after = finish.get_u64("gc.collections"sv);
+    CHECK(before.has_value() && after.has_value() && after.value() > before.value());
+    EVAL("(()=>{const weakKey={}; outer.set(key,weakKey);"
+        "inner.set(weakKey,{x:42,y:item.id}); root.child={value:43};"
+        "for (let i=0;i<50000;i++) root.slot={index:i};"
+        "return String(root.child.value)})()", "43");
+    for (unsigned round = 0; round < 4; ++round) {
+        EVAL("root.bucket=Array.from({length:8192},(_,i)=>({i}));String(root.bucket[8191].i)", "8191");
+        heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
+        EVAL("[document.title,item.textContent,root.child.value,root.bucket[8191].i].join('|')", "Live|pending|43|8191");
+        EVAL("root.bucket=null; String(root.slot.index)", "49999");
+        heap.collect_garbage_and_return_memory_to_system();
+        unsigned fields = 0;
+        CHECK(lb_inspect(page, INPUT("inner.get(outer.get(key))"), &fields, inspect) == 0 && fields == 3);
+    }
+    int active = 0;
+    CHECK(lb_check_request(page, id, &active) == 0 && active);
+    CHECK(lb_response(page, id, 200, INPUT("done")) == 0);
+    heap.collect_garbage_and_return_memory_to_system();
+    EVAL("item.textContent+'|'+item.dataset.done", "done|yes");
+    AK::JsonObject stats;
+    heap.add_stats(stats);
+    auto collections = stats.get_u64("gc.collections"sv);
+    auto minor = stats.get_u64("gc.minor_collections"sv);
+    CHECK(collections.has_value() && minor.has_value() && minor.value() >= 4 && collections.value() >= minor.value() + 8);
+    printf("collections %llu, minor %llu\n", static_cast<unsigned long long>(collections.value()), static_cast<unsigned long long>(minor.value()));
+    EVAL("[!!seen.deref(),!!tokenSeen.deref(),delivered.sort().join(',')].join('|')", "false|false|plain,token");
+    EVAL("for (const live of tokens) registry.register(key,'second',live);"
+        "String(tokens.reverse().every(t=>registry.unregister(t)&&!registry.unregister(t)))", "true");
+    lb_close(page);
+    CHECK(lb_title(page, result, sizeof(result), &n) == 1);
+    CHECK(lb_initialize() == 1);
+    return 0;
+}

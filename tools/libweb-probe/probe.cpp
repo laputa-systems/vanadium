@@ -6,6 +6,9 @@
  */
 
 #include "probe.h"
+#ifdef LB_MANUAL_TICK
+#    include <LibGC/BlockDescriptor.h>
+#endif
 #ifdef LB_REQUESTS
 #    include "requests.h"
 #    include <LibFetch/Loader/LoaderConfig.h>
@@ -62,6 +65,10 @@ static bool opened;
 
 int lb_initialize()
 {
+#ifdef LB_MANUAL_TICK
+    if (!GC::g_block_descriptors)
+        return 1;
+#endif
     if (initialized || !gc_card_table || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1)
         || setenv("LIBGC_MARKER_THREADS", "1", 1))
         return 1;

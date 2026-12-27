@@ -241,7 +241,8 @@ workspace checks need no Ladybird build.
 ### Static page experiment
 
 On Threadripper use the same system-allocator checkout and wrappers as
-for local replay. `sh tools/libweb-probe/build.sh "$LADYBIRD" --static-page`
+for local replay. This Linux build uses GNU patch (verified with 2.8.1)
+to apply the test client change with no fuzz. `sh tools/libweb-probe/build.sh "$LADYBIRD" --static-page`
 produces `$TMPDIR/libweb-static/libweb-probe.a` for the Manganese link.
 This archive contains the facade, inspection, request and CPU raster
 objects. Manganese supplies the modified donor libraries and runs the C
@@ -249,7 +250,9 @@ tests against the same linker inputs as the browser. Keep this archive
 out of both production builds. On Ctrl-C the foreground group stops.
 The script discards the private build directory, reports the interruption
 on stderr and exits by SIGINT (130). The most recent complete archive
-survives. Let cleanup finish and rerun.
+survives. Let cleanup finish and rerun. The separate `lifetime.o` is a
+test executable's entry point. It never enters the archive. Rebuild
+before using either output if the command fails.
 
 The font provider must recognize `resource://manganese/fonts` and use
 the two typefaces in the executable. Only the page role starts with
@@ -265,12 +268,15 @@ Before each request check the page fires expired LibCore timers and
 offers a rendering opportunity if at least 1/60 second has elapsed.
 The donor loop dispatches callbacks and microtasks on the page thread.
 This requires Manganese's synchronous rendering and timer patches.
-A silent client can still leave work queued between commands. There
-is no autonomous frame or timer delivery yet.
+The client supplies the queue required by the frame callback. It never
+enqueues platform input. Mouse and wheel events go through synchronous
+page calls. The browser [tests delivery and cancellation](https://github.com/laputa-systems/manganese/blob/003c42c6/oracle/harness/engine-page/journey.py)
+on active calls. A silent client can still leave work queued.
 
 The browser supplies random words from a per-page generator seeded
 before confinement. Link [standalone-random.c](standalone-random.c)
 only in standalone tests. Those fixtures have no browser to seed them.
+The archive check rejects any definition of a host import.
 
 The static navigation test must reject missing tables. With the page
 environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
@@ -278,6 +284,27 @@ and both pixel cases passed in an empty root with only the test ELF,
 proc and devices. The text case had 163 white glyph pixels, as in the
 shared-library run. The JS compiler was absent from the link map. The
 Wasm compiler was linked and disabled. These are interpreter fixtures.
+See the browser's [isolated test runner](https://github.com/laputa-systems/manganese/blob/main/oracle/harness/engine-page/check-static.sh)
+for the environment, negative invocation and link order.
+
+[The lifetime test](lifetime.cpp) checks the two table addresses before
+the VM starts. It also exercises Stop before opening a document, normal
+teardown and refusal to reuse the worker. It requests young collections
+and full collections with stack scanning throughout a pending XHR.
+The heap's own counters must show both. The same page must retain a
+DOM node and its title, trace old-to-young stores, enumerate a weak-map
+value reached through a second map and deliver the response and its
+microtask. The test forces collection on allocation within one script
+to check same-job WeakRef retention.
+
+With the original LibJS a finalization target used as its own unregister
+token survived after the plain target cleared. A dead token alone could
+also stay alive through a registration whose target remained live.
+Use Manganese's [weak-token patch](https://github.com/laputa-systems/manganese/blob/main/oracle/harness/engine-page/weak-tokens.patch)
+with this test. It checks the indexed path with repeated symbol and
+object tokens and cancellation between collection and cleanup. Only
+the separate shell tests collection with moving cells. A host frame
+can hold borrowed cells, so keep stackless collection off for pages.
 
 ### Viewport and interaction
 
@@ -302,6 +329,6 @@ The confined Manganese test then used one live document for the click,
 [request lifecycle](requests.md) and five sealed frames. The first
 local recording attempt started a thread before the filter. Its repeated
 futex failures ceased with synchronous recording. The shared build still starts
-threads. The static experiment checks for a single page thread before
-confinement. Neither path qualifies general rendering or synchronization
+threads. The static [browser guard](https://github.com/laputa-systems/manganese/blob/003c42c6/oracle/harness/engine-page/charged.rs)
+checks for a single page thread before confinement. Neither path qualifies general rendering or synchronization
 under the production address limit.
