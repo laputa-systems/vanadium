@@ -174,9 +174,11 @@ int lb_check_request(struct lb_page*, uint64_t serial, int* active);
 int lb_response(struct lb_page*, uint64_t serial, unsigned status, const uint8_t* body, size_t length);
 int lb_network_error(struct lb_page*, uint64_t serial);
 
-// Static pages only. After an empty take, report milliseconds until the
+#ifdef LB_MANUAL_TICK
+// After an empty take, report milliseconds until the
 // next turn, or zero if idle. Returns 1 for a closed page or null output.
 int lb_next_wake(struct lb_page*, uint32_t* milliseconds);
+#endif
 
 // Pass NULL after a failed open. The window agent lives until process exit.
 void lb_close(struct lb_page* page);

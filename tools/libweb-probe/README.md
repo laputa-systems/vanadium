@@ -282,8 +282,13 @@ matching request check. It cannot carry an attachment or authorize
 a transfer. The [browser tests](https://github.com/laputa-systems/manganese/blob/main/oracle/harness/engine-page/journey.py)
 cover a timer-driven abort and two successive requests without
 intervening DevTools commands. The [facade test](requests.c) checks
-invalid handles, abort notification, a single animation callback,
-return to a longer delay and replacement by an earlier timer.
+invalid handles, abort notification, a single animation callback
+and two competing timers. The 30 ms alarm must take precedence
+over the 400 ms alarm. Clearing the short alarm must release its
+deadline. Manganese's [static test runner](https://github.com/laputa-systems/manganese/blob/main/oracle/harness/engine-page/check-static.sh)
+compiles `requests.c` with `-DLB_MANUAL_TICK` and runs it against
+the same archives it sends to the browser linker. The shared
+library and its C test omit this interface.
 
 The browser supplies random words from a per-page generator seeded
 before confinement. Link [standalone-random.c](standalone-random.c)
