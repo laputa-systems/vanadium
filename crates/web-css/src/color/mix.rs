@@ -1,7 +1,7 @@
 //! Two-color sRGB interpolation from CSS Color 5.
 //! https://drafts.csswg.org/css-color-5/#color-mix
 
-use crate::Color;
+use super::ComputedColor;
 use crate::values::{self, Distance, LengthKind, SpecifiedLength};
 use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Error, Result};
@@ -19,10 +19,6 @@ pub(crate) struct Mix {
     literal: [f64; 4],
     current: f64,
     zero_sum: bool,
-}
-
-fn normalized(color: Color) -> [f64; 4] {
-    color.0.map(|v| f64::from(v) / 255.)
 }
 
 fn premultiply([r, g, b, a]: [f64; 4]) -> [f64; 4] {
@@ -46,7 +42,9 @@ impl Mix {
     fn expression(text: &str, depth: usize, remaining: &mut usize) -> Result<Self> {
         if text == "currentcolor" { return Ok(Self { current: 1., ..Self::default() }); }
         let Some(args) = text.strip_prefix("color-mix(") else {
-            let channels = channels(text)?;
+            // Missing channels must come from the other stop before interpolation.
+            if text.contains("none") { return Err(Unsupported("missing CSS interpolation components")); }
+            let channels = super::parse(text)?.0;
             return Ok(Self { literal: premultiply(channels), ..Self::default() });
         };
         if depth >= MAX_DEPTH { return Err(Limit); }
@@ -74,30 +72,12 @@ impl Mix {
         Ok(Self { literal, current: a.current * p + b.current * q, zero_sum: sum == 0. })
     }
 
-    pub(crate) fn resolve(self, current: Color) -> Color {
-        let input = premultiply(normalized(current));
+    pub(crate) fn resolve(self, current: ComputedColor) -> ComputedColor {
+        let input = premultiply(current.0);
         let [r, g, b, a] = std::array::from_fn(|i| self.literal[i] + self.current * input[i]);
-        if a == 0. { return Color::default(); }
-        Color([r / a, g / a, b / a, if self.zero_sum { 0. } else { a }].map(super::byte))
+        if a == 0. { return ComputedColor::default(); }
+        ComputedColor([r / a, g / a, b / a, if self.zero_sum { 0. } else { a }])
     }
-}
-
-fn channels(text: &str) -> Result<[f64; 4]> {
-    let Some((name, tail)) = text.split_once('(') else { return super::parse(text).map(normalized); };
-    let args = tail.strip_suffix(')').ok_or(INVALID)?;
-    if args.contains("none") {
-        // Missing channels must be carried from the other color before
-        // interpolation. Treating them as numeric zero gives wrong results.
-        return Err(Unsupported("missing CSS interpolation components"));
-    }
-    let mut channels = super::function(name, args).ok_or(INVALID)?;
-    if !channels.iter().all(|v| v.is_finite()) { return Err(Limit); }
-    if matches!(name, "rgb" | "rgba" | "hsl" | "hsla" | "hwb") {
-        // Legacy sRGB colors have bounded channels and byte alpha in Hydrogen.
-        channels = channels.map(|v| v.clamp(0., 1.));
-        channels[3] = f64::from(super::byte(channels[3])) / 255.;
-    }
-    Ok(channels)
 }
 
 struct Stop<'a> {
@@ -165,11 +145,12 @@ fn stop(text: &str) -> Result<Stop<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Color;
 
     fn check(args: &str, expected: [u8; 4]) {
         let input = format!("color-mix(in srgb,{args})");
         let current = Color([0,128,0,255]);
-        assert_eq!(Mix::parse(&input).map(|mix| mix.resolve(current)), Ok(Color(expected)), "{input}");
+        assert_eq!(Mix::parse(&input).map(|mix| mix.resolve(current.into()).to_color()), Ok(Color(expected)), "{input}");
     }
 
     #[test]

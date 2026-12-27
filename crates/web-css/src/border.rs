@@ -2,7 +2,7 @@ use web_dom::Error::{Limit, Unsupported};
 use web_dom::{Buf, Error, Result};
 
 use crate::values::{Distance, LengthKind, SpecifiedLength, length};
-use crate::{Color, Declaration, Property, Viewport, color, edge_values};
+use crate::{Color, ComputedColor, Declaration, Property, Viewport, color, edge_values};
 
 /// An edge with its used color and its width before device snapping.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -22,7 +22,7 @@ impl Border {
 pub(super) enum Ink {
     #[default]
     Current,
-    Literal(Color),
+    Literal(ComputedColor),
     Mix(color::Mix),
 }
 
@@ -35,7 +35,7 @@ impl Ink {
         }
     }
 
-    pub(super) fn resolve(self, current: Color) -> Color {
+    pub(super) fn resolve(self, current: ComputedColor) -> ComputedColor {
         match self {
             Self::Current => current,
             Self::Literal(c) => c,
@@ -63,9 +63,9 @@ impl Default for Specified {
 }
 
 impl Specified {
-    pub(super) fn compute(self, current: Color, viewport: Viewport) -> Border {
+    pub(super) fn compute(self, current: ComputedColor, viewport: Viewport) -> Border {
         let width = if self.solid { self.width.compute(viewport).max(0.) } else { 0.0 };
-        Border { width, color: self.color.resolve(current) }
+        Border { width, color: self.color.resolve(current).to_color() }
     }
 }
 
@@ -167,7 +167,7 @@ mod tests {
         let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
         cascade.apply(declarations(sheet)?.as_slice(), Source::Sheet([1, 0, 0]));
         cascade.apply(declarations(inline)?.as_slice(), Source::Inline);
-        Ok(cascade.compute(parent))
+        Ok(cascade.compute(parent.map(ComputedColor::from)))
     }
 
     #[test]
@@ -234,6 +234,25 @@ mod tests {
         assert_eq!(style.background, Color([255,0,0,96]));
         assert_eq!(style.border[1].color, Color([255,0,0,64]));
         assert_eq!(style.border[3].color, style.border[1].color);
+        Ok(())
+    }
+
+    #[test]
+    fn foreground_preserves_extended_channels_and_alpha_until_each_final_paint() -> Result<()> {
+        for (source, expected) in [
+            ("color(srgb 1 0 0 / .5)", [85, 0, 170, 191]),
+            ("color-mix(in srgb,red,transparent)", [85, 0, 170, 191]),
+            ("rgba(255,0,0,.5)", [85, 0, 170, 192]),
+            ("color(srgb 1.5 0 -1)", [191, 0, 0, 255]),
+            ("color(srgb 1 0 0 / 0)", [0, 0, 255, 128]),
+        ] {
+            let style = resolve(
+                "background:color-mix(in srgb,currentColor,blue);border:solid color-mix(in srgb,blue,currentColor)",
+                &format!("color:{source}"), None,
+            )?;
+            assert_eq!(style.background, Color(expected), "{source}");
+            assert_eq!(style.border.map(|b| b.color), [Color(expected); 4], "{source}");
+        }
         Ok(())
     }
 
