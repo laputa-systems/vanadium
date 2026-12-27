@@ -100,3 +100,33 @@ or executable mprotect was observed. The pixel library was 17.4 MiB versus
 102 KiB for the default probe. This path would require the host to account
 for IPC, threads, shared memory and the extra linked libraries even with
 CPU-only rasterization.
+
+### Synchronous playback boundary at 1f8ec02
+
+The public APIs at this pin cannot replay the page directly into a local
+bitmap. The first gap is access to the recorded frame. LibWeb's
+`Painting/DisplayListRecording.h` gives the host a structural epoch,
+cache mode and flight status. Rust keeps the commands, visual context tree
+and resources in the private painting module. The publish callback in
+`Layout/LayoutRustFFI.h` lets the host render SVG images only.
+
+LibCompositing's `display_list/replay.rs` exposes `replay_display_list`,
+but the host lacks the frame inputs to call it. In LibWeb's
+`Rust/src/painting/rasterize.rs`, `render_state_rasterize_last_recording`
+requires a live compositor transport, shares the display list and posts
+`RasterizeDisplayListWithoutReply`. The synchronous image call also uses
+that transport and draws an image rather than the document.
+
+The smallest change to test in a donor fork is a sibling entry point
+in `rasterize.rs` taking the document host, read scope and a borrowed
+`FfiRasterPainter`. Reuse the existing arena read to clone the recording
+and its tree. Keep both inside Rust. Pass `recording.display_list()` and
+the tree to `DisplayListStorage::recorded`, then use `replay_display_list`
+with the recording's root group color and a `ReplayCanvas` over the
+painter. LibCompositing already implements `ReplayPainter` for that ABI.
+The caller can supply `SkiaPainter::raster_painter()` over a local CPU
+surface. The first experiment should reject any frame needing external
+resources until the painter can resolve them. It must finish playback
+before returning and propagate failures to the caller. This interface
+has not been tested. The existing `--pixels` path still requires IPC and
+compositor threads.
