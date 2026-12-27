@@ -1,6 +1,7 @@
 #ifndef LIBWEB_PROBE_H
 #define LIBWEB_PROBE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -20,6 +21,25 @@ struct lb_page* lb_open(const uint8_t* html, size_t length);
 // gives the required size). A short output buffer does not undo script effects.
 int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
     uint8_t* output, size_t capacity, size_t* written);
+
+// --local-page only. Run once and synchronously borrow the result as
+// a primitive or a plain object of enumerable data properties. The first
+// callback has a null key. An object is followed by its fields in order.
+// Empty names are distinct from the null key. All strings are UTF-16 code
+// units. Do not reenter or retain pointers. Return false to stop reading.
+// 0 success, 1 invalid argument, 2 unsupported result or stopped, 4 threw.
+// Discard partial output on any error. Evaluation effects persist.
+enum lb_kind {
+    LB_UNDEFINED, LB_NULL, LB_FALSE, LB_TRUE, LB_NUMBER, LB_STRING, LB_OBJECT,
+};
+struct lb_field {
+    uint32_t kind;
+    double number;
+    const uint16_t* text;
+    size_t length;
+};
+typedef bool (*lb_emit)(void*, const uint16_t*, size_t, const struct lb_field*);
+int lb_inspect(struct lb_page*, const uint8_t* source, size_t length, void* context, lb_emit);
 
 // Same output contract as lb_eval. Serializes the live HTML document.
 int lb_serialize(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
@@ -57,6 +77,27 @@ int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_s
 int lb_address(const uint8_t* address, size_t length);
 // Same output contract as lb_serialize, using the live document title.
 int lb_title(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
+
+// --requests or --local-page. Read only the open document, its light DOM
+// and its window. Live node IDs are meaningful only in this worker. The
+// document points to itself. Attribute records (type 2) immediately follow
+// their element. Each borrowed string contains UTF-8 bytes for this call.
+// Return false to stop. Never reenter the page. Drop partial results on
+// failure. All four functions return 0 on success, 1 on invalid arguments.
+// Snapshot returns 2 if a callback stopped the traversal.
+struct lb_node {
+    int64_t id;
+    int64_t parent;
+    uint16_t type;
+    struct lb_span name;
+    struct lb_span value;
+};
+typedef bool (*lb_visit)(void*, const struct lb_node*);
+int lb_snapshot(struct lb_page*, void* context, lb_visit);
+int lb_versions(struct lb_page*, uint64_t* tree, uint64_t* text);
+int lb_counters(struct lb_page*, size_t* nodes, size_t* listeners);
+// Cell bytes allocated from blocks including local runs, and total block bytes.
+int lb_heap(struct lb_page*, size_t* used, size_t* allocated);
 
 // --requests or --local-page. Only a single same-origin GET /next is supported.
 // Each host call pumps a bounded number of nonblocking event loop turns.

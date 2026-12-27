@@ -1,0 +1,130 @@
+
+// Adapted from Ladybird's dom/document.rs, html/running_scripts.rs and html/devtools_object_table.rs.
+// Copyright (c) 2018-2025, Andreas Kling <andreas@ladybird.org>
+// Copyright (c) 2021-2023, Linus Groh <linusg@serenityos.org>
+// Copyright (c) 2021-2025, Luke Wilde <luke@ladybird.org>
+// Copyright (c) 2021-2026, Sam Atkins <sam@ladybird.org>
+// Copyright (c) 2024, Matthew Olsson <mattco@serenityos.org>
+// Copyright (c) 2025, Jelle Raaijmakers <jelle@ladybird.org>
+// Copyright (c) 2025, Simon Farre <simon.farre.cx@gmail.com>
+// Copyright (c) 2026-present, the Ladybird developers.
+// SPDX-License-Identifier: BSD-2-Clause
+// See LICENSE.ladybird.
+
+/// cbindgen:ignore
+mod host_navigation {
+    use super::run_a_classic_script;
+    use crate::bindings::world::on_main_thread;
+    use core::ffi::c_void;
+    use core::ptr::{self, NonNull};
+    use libjs_rust::api::{Object, PropertyKey, Value, Vm};
+    use libjs_rust::gc::class::GcCell;
+    use libweb_rust::dom::bindings;
+    use libweb_rust::dom::node::NodeCell;
+    use libweb_rust::dom::node_core::DocumentReadyState;
+
+    /// # Safety
+    /// The caller passes the active, initial blank document on its main thread before parsing.
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lb_begin_loading(document: &NodeCell) {
+        bindings::set_document_readiness(on_main_thread(Vm::of_this_thread()), document, DocumentReadyState::Loading);
+    }
+
+    #[repr(u32)]
+    enum Kind {
+        Undefined,
+        Null,
+        False,
+        True,
+        Number,
+        String,
+        Object,
+    }
+
+    #[repr(C)]
+    struct Field {
+        kind: Kind,
+        number: f64,
+        text: *const u16,
+        length: usize,
+    }
+
+    type Emit = unsafe extern "C" fn(*mut c_void, *const u16, usize, &Field) -> bool;
+
+    struct ResultSink {
+        context: *mut c_void,
+        emit: Emit,
+    }
+
+    impl ResultSink {
+        fn send(&self, name: Option<&[u16]>, kind: Kind, number: f64, text: &[u16]) -> bool {
+            let (key, size) = name.map_or((ptr::null(), 0), |key| (key.as_ptr(), key.len()));
+            let field = Field { kind, number, text: text.as_ptr(), length: text.len() };
+            // SAFETY: Both spans live for the synchronous callback. The caller owns context.
+            unsafe { (self.emit)(self.context, key, size, &field) }
+        }
+
+        fn primitive(&self, name: Option<&[u16]>, value: Value) -> bool {
+            if value.is_undefined() && name.is_none() {
+                self.send(name, Kind::Undefined, 0., &[])
+            } else if value.is_null() {
+                self.send(name, Kind::Null, 0., &[])
+            } else if value.is_boolean() {
+                self.send(name, if value.as_bool() { Kind::True } else { Kind::False }, 0., &[])
+            } else if value.is_number() {
+                self.send(name, Kind::Number, value.as_f64(), &[])
+            } else if value.is_string() {
+                let string = value.as_string().utf16_string();
+                string.length_in_code_units() <= 4 << 20 && self.send(name, Kind::String, 0., &string.to_utf16())
+            } else {
+                false
+            }
+        }
+
+        fn inspect(&self, vm: &Vm, value: Value) -> bool {
+            if !value.is_object() {
+                return self.primitive(None, value);
+            }
+            let object = value.as_object();
+            if !ptr::eq(object.class(), Object::CLASS) || !self.send(None, Kind::Object, 0., &[]) {
+                return false;
+            }
+            let Ok(keys) = object.internal_own_property_keys(vm) else { return false };
+            if keys.values().len() >= 16_384 {
+                return false;
+            }
+            for key in keys.values().iter().copied() {
+                if !key.is_string() {
+                    continue;
+                }
+                let name = key.as_string().utf16_string();
+                if name.length_in_code_units() > 1 << 19 {
+                    return false;
+                }
+                let Ok(Some(property)) = object.internal_get_own_property(vm, &PropertyKey::from(&name)) else {
+                    return false;
+                };
+                if property.enumerable != Some(true) {
+                    continue;
+                }
+                let Some(member) = property.value else { return false };
+                if !self.primitive(Some(&name.to_utf16()), member) {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
+    /// # Safety
+    /// On the main thread pass a live ClassicScript. The callback borrows its inputs for
+    /// the duration of each call, owns no engine cells, and must not reenter the VM.
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_read_script(script: NonNull<c_void>, context: *mut c_void, emit: Emit) -> i32 {
+        let vm = Vm::of_this_thread();
+        let Ok(value) = run_a_classic_script(vm, script, false, None) else { return 4 };
+        if (ResultSink { context, emit }).inspect(vm, value) { 0 } else { 2 }
+    }
+}

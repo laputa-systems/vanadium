@@ -97,14 +97,21 @@ case $mode in
     --requests|--local-page)
         name="web-probe-${mode#--}"
         compile_web requests
-        set -- "$@" requests.o -llagom-fetch -llagom-http -llagom-requests ;;
+        compile_web inspect-page
+        set -- "$@" requests.o inspect-page.o -llagom-fetch -llagom-http -llagom-requests ;;
 esac
 "$cxx" -shared -fuse-ld=lld -Wl,-z,defs,-rpath,"$rpath" -L"$build/lib" -L"$deps/lib" \
     -o "lib$name.so" probe.o "$@" "$web" -llagom-gc -llagom-gfx -llagom-ipc -llagom-core -llagom-url -llagom-ak
 build_test() {
-    clang -std=c11 -Wall -Wextra -Werror "$src/$1.c" -o "$1" -L. "-l$name" \
+    test_name=$1
+    shift
+    clang -std=c11 -Wall -Wextra -Werror "$src/$test_name.c" -o "$test_name" "$@" -L. "-l$name" \
         -Wl,-rpath,\$ORIGIN -Wl,-rpath-link,"$rpath"
 }
-build_test smoke
+case $mode in
+    --requests|--local-page) build_test smoke -DLB_REQUESTS ;;
+    *) build_test smoke ;;
+esac
 if [ -n "$raster" ]; then build_test pixels; fi
 case $mode in --requests|--local-page) build_test requests ;; esac
+if [ "$mode" = --local-page ]; then build_test navigation; fi
