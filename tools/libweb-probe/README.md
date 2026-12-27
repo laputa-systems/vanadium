@@ -227,10 +227,14 @@ cookie operations use it. Values travel as UTF-16 code units. See
 `navigation` check exercises missing keys, denial, quota errors, invalid
 output, null and duplicate installation, isolated surrogates, named
 reads and key enumeration, including denied operations. Run it manually with the other optional
-donor checks above. It also checks the configured marker count and
-MathML's font family. Start it with `LIBGC_MARKER_THREADS=3` to check
-that the facade overrides the setting with one marker and disables both
-JITs before the VM starts. The standalone test has no syscall filter.
+donor checks above. It also checks the marker count, style thread
+count and MathML's font family. Start it with `LIBGC_MARKER_THREADS=3`
+and `LIBWEB_STYLE_THREADS=4`. The facade selects one thread for each
+pass and disables both JITs before the VM starts. LibWeb normally
+counts three quarters of the available CPUs, including the caller.
+At three CPUs that starts the first helper. The confined renderer
+requires style and layout to stay on the calling thread regardless
+of CPU affinity. The standalone test has no syscall filter.
 The [paired browser tests](https://github.com/laputa-systems/manganese/tree/8005ba20/oracle/harness/engine-page#renderer-limits)
 exercise the first large collection under the actual page filter and
 supply the bindings hook in `services.patch` that uses `for_wrapper`.

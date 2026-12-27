@@ -86,7 +86,7 @@ int lb_initialize()
         return 1;
 #endif
     if (initialized || !gc_card_table || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1)
-        || setenv("LIBGC_MARKER_THREADS", "1", 1))
+        || setenv("LIBGC_MARKER_THREADS", "1", 1) || setenv("LIBWEB_STYLE_THREADS", "1", 1))
         return 1;
     initialized = true;
     static Core::EventLoop loop;

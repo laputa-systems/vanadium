@@ -164,6 +164,14 @@ request. Only the replaced text acquired a new ID on completion.
 The static link shed 2,285 bytes of C++ facade text and grew by
 75,936 bytes overall. Heap and version queries still use C++.
 
+The [static page facade](../tools/libweb-probe/README.md) now
+selects a single thread for style and layout as well as collection.
+Without that setting, LibWeb started a helper with three available
+CPUs and the page failed its startup check. Manganese's confined
+Unicode journey passed with one, two, three, four and eight CPUs.
+Both Shadowdriver modes and both pressure controls passed at four.
+Keep the single-thread requirement independent of builder affinity.
+
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.

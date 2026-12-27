@@ -368,6 +368,8 @@ int main(int argc, char** argv)
     CHECK(lb_initialize() == 0);
     char const* markers = getenv("LIBGC_MARKER_THREADS");
     CHECK(markers && !strcmp(markers, "1"));
+    char const* style_threads = getenv("LIBWEB_STYLE_THREADS");
+    CHECK(style_threads && !strcmp(style_threads, "1"));
     char const* js_jit = getenv("LIBJS_JIT");
     char const* wasm_jit = getenv("LIBWASM_JIT");
     CHECK(js_jit && !strcmp(js_jit, "off"));
