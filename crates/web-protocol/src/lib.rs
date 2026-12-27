@@ -438,7 +438,9 @@ pub enum ToPage {
     CookieFailed { id: NonZeroU64, serial: NonZeroU32, reason: CookieFailure },
     /// Complete the page's synchronous localStorage operation.
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
-    /// Take one queued GET. Expect [FromPage::Request], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// Advance page tasks and take one queued GET. Timer and frame callbacks
+    /// may use cookies and storage under this command's ID before the final
+    /// [FromPage::Request], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Check a taken GET without completing it or authorizing any transfer.
     CheckRequest { id: NonZeroU64, serial: NonZeroU64 },
@@ -577,7 +579,8 @@ impl ToPage {
     fn can_run_script(&self) -> bool {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
-            | Self::Mouse { .. } | Self::Wheel { .. } | Self::Response { .. } | Self::NetworkError { .. })
+            | Self::Mouse { .. } | Self::Wheel { .. } | Self::TakeRequest { .. }
+            | Self::Response { .. } | Self::NetworkError { .. })
     }
 
     /// Return the request identifier.

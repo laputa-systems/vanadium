@@ -304,6 +304,17 @@ standalone tests entropy failure exits with 1. The render stack guard
 exits with 73, the same status as the browser's page role. Both exit
 without running destructors on a borrowed VM stack.
 
+The static [navigation test](navigation.c) runs ordered preloads
+with `--scripts`. The host validates the sealed source and owns its
+UTF-8 copy through `lb_open_with_scripts`. The facade borrows all
+spans for that call. It runs the scripts on the empty document before
+parsing, preserving a microtask and the next script after an exception.
+`lb_execute` on an open page distinguishes an exception from invalid
+input and discards the completion value. Execution never requires a
+second VM. In the static page, a take can invoke a timer or animation
+callback. Cookie and storage exchanges during that turn use the same
+parent ID and serial checks as direct execution.
+
 The static navigation test must reject missing tables. Run
 `navigation --frame` and `navigation --missing-image` in separate
 processes with the page environment. The test client ends a child

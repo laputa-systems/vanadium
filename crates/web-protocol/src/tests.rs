@@ -475,7 +475,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
             | ToPage::EvaluateByValue { .. }
             | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. }
-            | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Response { .. } | ToPage::NetworkError { .. });
+            | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::TakeRequest { .. }
+            | ToPage::Response { .. } | ToPage::NetworkError { .. });
         let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
         let storage = FromPage::LocalStorage { id, serial, request: StorageRequest::Length };
         assert_eq!(storage.validate_storage(parent, serial), expected, "{parent:?}");

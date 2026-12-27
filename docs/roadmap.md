@@ -53,9 +53,16 @@ and before polling the network. A timer can abort a transfer on a
 take. The independent follow-up found no remaining callback lifetime
 or cancellation ordering problem in these paths. The browser
 completed a local tea order and restored its receipt after restarting.
-Review raised separate gaps in timer access to browser services,
-document-start scripts, viewport recovery and inline fragments.
-Resolve these before closing the host interface review.
+At `2e22a29` the [static page](../tools/libweb-probe/README.md#static-page-experiment)
+runs document-start scripts in order. A microtask and the next script
+survive a throw. A timer or frame can use browser cookies and storage
+during `TakeRequest` under the same command and serial checks as other
+script calls. The focused browser test previously saw `InvalidStateError`
+in both callbacks. A sibling page now observes the writes. The
+[overlap test](../tools/libweb-probe/requests.md#concurrent-transfers)
+checks abort at capacity and consumption of the canceled serial.
+Resolve viewport recovery and inline fragments before closing the
+host interface review.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
