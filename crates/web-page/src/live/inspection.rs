@@ -76,6 +76,28 @@ impl Page<'_> {
         Ok((nodes as u32, listeners))
     }
 
+    /// Start or reset observation and return the snapshot preceding the next edits.
+    ///
+    /// Use [`Self::drain_changes`] after each script turn. Calling [`Self::snapshot`]
+    /// alone leaves the observation stream unchanged.
+    ///
+    /// # Errors
+    /// On a [snapshot error](Self::snapshot) any previous stream is preserved.
+    pub fn observe_changes(&self) -> Result<Buf<web_protocol::Node>, Error> {
+        let snapshot = self.snapshot()?;
+        self.loaded.tree.nodes().observe_changes()?;
+        Ok(snapshot)
+    }
+
+    /// Stop recording DOM changes and discard all pending edits.
+    pub fn disable_changes(&self) { self.loaded.tree.nodes().disable_changes(); }
+
+    /// Drain this page's changes in order without running script.
+    ///
+    /// On [`web_dom::Changes::Overflow`] discard the old snapshot and call
+    /// [`Self::observe_changes`] to obtain a fresh one and resume recording.
+    pub fn drain_changes(&self) -> web_dom::Changes { self.loaded.tree.nodes().drain_changes() }
+
     /// Copy the current DOM without running script. The document is node zero
     /// and its own parent. Node numbers and parents are preorder indices in this
     /// snapshot. Keys identify the same node across snapshots of this document.

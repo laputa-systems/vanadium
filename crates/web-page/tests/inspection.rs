@@ -186,3 +186,194 @@ fn expanding_attributes_can_exceed_the_serialization_budget_independently_of_sna
     let snapshot = page.snapshot().unwrap();
     assert!(web_protocol::encode_snapshot(snapshot.as_slice()).unwrap().len() < web_protocol::MAX_DOM);
 }
+
+fn batch(page: &Page<'_>) -> Buf<web_dom::Change> {
+    let web_dom::Changes::Batch(changes) = page.drain_changes() else { panic!("expected an observed page") };
+    changes
+}
+
+#[test]
+fn live_writes_capture_intermediate_values_coercion_and_jobs_in_order() {
+    use web_dom::Change::{Attribute, CharacterData};
+
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"<body id=a>word<!--note-->", &mut Inline).unwrap();
+    check(&page, "let b = document.body, t = b.firstChild, c = b.lastChild; b.className = 'before'; true");
+    assert!(matches!(page.drain_changes(), web_dom::Changes::Disabled));
+    let initial = page.observe_changes().unwrap();
+    let body = initial.as_slice()[3].key;
+    let text = initial.as_slice()[4].key;
+    let comment = initial.as_slice()[5].key;
+    check(&page, "b.id = 'a'; b.setAttribute('ID','a'); b.removeAttribute('missing'); \
+        b.setAttribute('X','1'); b.setAttribute('x','1'); b.setAttribute('x','2'); b.removeAttribute('X'); \
+        t.data = 'word'; t.nodeValue = ' '; t.textContent = ''; t.data = 'new'; \
+        b.id = {toString(){ c.data = 'nested'; return 'outer' }}; \
+        queueMicrotask(function(){ b.className = 'after'; t.data = 'new' }); true");
+    cx.heap().collect();
+    let first = batch(&page);
+    assert!(batch(&page).as_slice().is_empty());
+    check(&page, "b.removeAttribute('id'); t.data = 'again'; c.nodeValue = ''; true");
+    drop(page);
+    cx.heap().collect();
+    assert_eq!(first.as_slice(), &[
+        Attribute { node: body, name: "x".into(), value: Some("1".into()) },
+        Attribute { node: body, name: "x".into(), value: Some("2".into()) },
+        Attribute { node: body, name: "x".into(), value: None },
+        CharacterData { node: text, data: "word".into() },
+        CharacterData { node: text, data: " ".into() },
+        CharacterData { node: text, data: "".into() },
+        CharacterData { node: text, data: "new".into() },
+        CharacterData { node: comment, data: "nested".into() },
+        Attribute { node: body, name: "id".into(), value: Some("outer".into()) },
+        Attribute { node: body, name: "class".into(), value: Some("after".into()) },
+        CharacterData { node: text, data: "new".into() },
+    ]);
+}
+
+#[test]
+fn moves_replay_against_each_preceding_state_including_unchanged_order() {
+    use web_dom::Change::{Attribute, CharacterData, Move};
+
+    let cx = Context::new(32 << 20, false).unwrap();
+    let html = b"<body><section><i>word</i><u>other</u></section><div></div>";
+    let page = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    let initial = page.observe_changes().unwrap();
+    let keys = initial.as_slice();
+    let (body, section, i, text, u, div) = (keys[3].key, keys[4].key, keys[5].key, keys[6].key, keys[7].key, keys[9].key);
+    check(&page, "let body = document.body, s = body.firstChild, i = s.firstChild, u = s.lastChild, d = body.lastChild; \
+        s.insertBefore(u,i); s.insertBefore(u,i); s.insertBefore(u,u); d.appendChild(u); u.id = 'moved'; \
+        d.appendChild(i); d.appendChild(i); d.insertBefore(i,i); body.appendChild(s); \
+        i.firstChild.data = 'changed'; s.appendChild(u); true");
+    let current = page.snapshot().unwrap();
+    assert!(current.as_slice().iter().map(|n| n.key.get()).eq([1, 2, 3, 4, 10, 6, 7, 5, 8, 9]));
+    assert_eq!(batch(&page).as_slice(), &[
+        Move { node: u, parent: section, before: Some(i) },
+        Move { node: u, parent: section, before: Some(i) },
+        Move { node: u, parent: section, before: Some(i) },
+        Move { node: u, parent: div, before: None },
+        Attribute { node: u, name: "id".into(), value: Some("moved".into()) },
+        Move { node: i, parent: div, before: None },
+        Move { node: i, parent: div, before: None },
+        Move { node: i, parent: div, before: None },
+        Move { node: section, parent: body, before: None },
+        CharacterData { node: text, data: "changed".into() },
+        Move { node: u, parent: section, before: None },
+    ]);
+}
+
+#[test]
+fn recording_is_document_local_and_failed_resets_preserve_history() {
+    use web_dom::Change::Attribute;
+
+    let cx = Context::new(32 << 20, false).unwrap();
+    let a = Page::load(&cx, "/", b"<body>text", &mut Inline).unwrap();
+    let b = Page::load(&cx, "/", b"<body>text", &mut Inline).unwrap();
+    let key = a.observe_changes().unwrap().as_slice()[3].key;
+    assert_eq!(key, b.observe_changes().unwrap().as_slice()[3].key);
+    check(&a, "document.body.id = 'a'; true");
+    check(&b, "document.body.id = 'b'; true");
+    cx.termination_flag().request();
+    assert_eq!(a.observe_changes().unwrap_err(), Error::Interrupted);
+    assert_eq!(batch(&a).as_slice(), &[Attribute { node: key, name: "id".into(), value: Some("a".into()) }]);
+    for expression in [
+        "document.body.setAttribute('/', 'invalid')",
+        "document.body.firstChild.appendChild(document.body)",
+        "document.body.id = {toString(){ throw 1 }}",
+    ] {
+        check(&a, &format!("try {{ {expression}; false }} catch(e) {{ true }}"));
+    }
+    for expression in ["document.body.setAttribute('onclick','1')", "document.body.firstChild.data = '\\uD800'"] {
+        assert!(a.evaluate(source(expression).as_slice()).is_err());
+        assert!(matches!(cx.take_stop(), Some(js_engine::Stop::Unsupported(_))));
+    }
+    assert!(batch(&a).as_slice().is_empty());
+    check(&a, "document.body.id = 'discard'; true");
+    a.disable_changes();
+    check(&a, "document.body.id = 'unobserved'; true");
+    assert!(matches!(a.drain_changes(), web_dom::Changes::Disabled));
+    assert_eq!(batch(&b).as_slice(), &[Attribute { node: key, name: "id".into(), value: Some("b".into()) }]);
+    a.observe_changes().unwrap();
+    assert!(batch(&a).as_slice().is_empty());
+    check(&a, "document.body.id = 'discard again'; true");
+    a.observe_changes().unwrap();
+    assert!(batch(&a).as_slice().is_empty());
+}
+
+#[test]
+fn exact_queue_limit_and_overflow_do_not_stop_script_or_expose_a_partial_batch() {
+    use web_dom::{Changes, MAX_CHANGES};
+
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"<body>x", &mut Inline).unwrap();
+    page.observe_changes().unwrap();
+    check(&page, &format!("let t = document.body.firstChild; function fill() {{ \
+        for (let i = 0; i < {MAX_CHANGES}; ++i) t.data = 'x'; }} fill(); true"));
+    assert_eq!(batch(&page).as_slice().len(), MAX_CHANGES);
+    check(&page, "fill(); document.body.id = 'overflow'; t.data = 'after'; t.data === 'after'");
+    assert!(matches!(page.drain_changes(), Changes::Overflow));
+    page.snapshot().unwrap();
+    check(&page, "t.data = 'later'; true");
+    cx.termination_flag().request();
+    assert_eq!(page.observe_changes().unwrap_err(), Error::Interrupted);
+    assert!(matches!(page.drain_changes(), Changes::Overflow));
+    let fresh = page.observe_changes().unwrap();
+    assert_eq!(fresh.as_slice()[4].kind, web_protocol::NodeKind::Text("later".into()));
+    check(&page, "document.body.id === 'overflow' && (t.data = 'ok') === 'ok'");
+    assert_eq!(batch(&page).as_slice().len(), 1);
+}
+
+#[test]
+fn aggregate_payload_counts_utf8_names_and_values_and_resets_on_drain() {
+    use web_dom::{Changes, MAX_CHANGE_BYTES};
+
+    let cx = Context::new(32 << 20, false).unwrap();
+    let page = Page::load(&cx, "/", b"<body>x", &mut Inline).unwrap();
+    let body = page.evaluate(source("document.body").as_slice()).unwrap();
+    let text = "é".repeat((MAX_CHANGE_BYTES - 4) / 4);
+    cx.define(body, cx.key("large").unwrap(), cx.string(&text).unwrap()).unwrap();
+    page.observe_changes().unwrap();
+    check(&page, "let b = document.body, t = b.firstChild; b.setAttribute('id',b.large); \
+        t.data = b.large; b.removeAttribute('id'); true");
+    assert_eq!(batch(&page).as_slice().len(), 3);
+    check(&page, "b.setAttribute('id',b.large); t.data = b.large; b.removeAttribute('id'); \
+        t.data = 'x'; !b.hasAttribute('id') && t.data === 'x'");
+    assert!(matches!(page.drain_changes(), Changes::Overflow));
+    assert!(matches!(page.drain_changes(), Changes::Overflow));
+}
+
+#[test]
+fn click_listener_changes_and_jobs_share_one_stream_across_delivery() {
+    use web_dom::Change::{Attribute, CharacterData, Move};
+    use web_protocol::{MouseAction, MouseInput};
+
+    struct Empty;
+    impl web_layout::Font for Empty {
+        fn metrics(&self) -> web_dom::Result<web_layout::Metrics> {
+            Ok(web_layout::Metrics { baseline: 3., line_height: 4., space_advance: 1. })
+        }
+
+        fn shape(&mut self, _: &str) -> web_dom::Result<&[web_layout::Glyph]> {
+            panic!("unexpected text in box-only document")
+        }
+    }
+
+    let cx = Context::new(16 << 20, false).unwrap();
+    let html = b"<body style='margin:0'><div style='height:20px'><!--note--></div><section></section>";
+    let mut page = Page::load(&cx, "/", html, &mut Inline).unwrap();
+    check(&page, "let a = document.body.firstChild, b = a.nextSibling; \
+        a.addEventListener('click',function(){ \
+            a.id = 'clicked'; b.appendChild(a); queueMicrotask(function(){ a.firstChild.data = 'job' }) \
+        }); document.addEventListener('click',function(){ a.id = 'bubbled' }); true");
+    let initial = page.observe_changes().unwrap();
+    let (node, note, parent) = (initial.as_slice()[4].key, initial.as_slice()[5].key, initial.as_slice()[6].key);
+    let view = web_page::Viewport { width: 80, height: 60, scale: 1 };
+    for action in [MouseAction::Press { click_count: 1 }, MouseAction::Release { click_count: 1 }] {
+        page.mouse(view, &mut Empty, MouseInput::new(4., 4., action).unwrap()).unwrap();
+    }
+    assert_eq!(batch(&page).as_slice(), &[
+        Attribute { node, name: "id".into(), value: Some("clicked".into()) },
+        Move { node, parent, before: None },
+        CharacterData { node: note, data: "job".into() },
+        Attribute { node, name: "id".into(), value: Some("bubbled".into()) },
+    ]);
+}

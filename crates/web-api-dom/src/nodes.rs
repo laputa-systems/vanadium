@@ -296,7 +296,8 @@ fn write_character_data(cx: &Context, item: &ChildNode, value: Value) -> JsResul
     cx.poll()?;
     let document = item.document.get().borrow().expect("the node traces its document");
     let target = item.node();
-    let replace = |units: &[u16]| target.replace_character_data(units, document.character_budget.get());
+    let index = index(item.document.get());
+    let replace = |units: &[u16]| index.replace_character_data(&target, units, document.character_budget.get());
     let remaining = match value {
         Some(string) => cx.with_str(string, replace)?,
         None => replace(&[]),

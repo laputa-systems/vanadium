@@ -398,7 +398,8 @@ fn update(cx: &Context, element: &ChildNode, name: &str, value: Option<Value>) -
     cx.poll()?;
     let document = element.document.get().borrow().expect("the element traces its document");
     let target = element.node();
-    let remaining = target.update_attribute(name, value.as_deref(), document.attribute_budget.get())
+    let index = index(element.document.get());
+    let remaining = index.update_attribute(&target, name, value.as_deref(), document.attribute_budget.get())
         .map_err(|error| match error {
             web_dom::Error::Limit => cx.range_error("Attribute storage limit"),
             web_dom::Error::Unsupported(feature) => cx.unsupported(feature),
