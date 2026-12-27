@@ -61,8 +61,19 @@ script calls. The focused browser test previously saw `InvalidStateError`
 in both callbacks. A sibling page now observes the writes. The
 [overlap test](../tools/libweb-probe/requests.md#concurrent-transfers)
 checks abort at capacity and consumption of the canceled serial.
-Resolve viewport recovery and inline fragments before closing the
-host interface review.
+The [static browser](https://github.com/laputa-systems/manganese/tree/f5a1765626e3fbd7474f3eab7f4b5e175767ab6e/oracle/harness/engine-page#scripts-at-document-start-and-on-a-timer)
+completed both passive and instrumented ten-tab crawls.
+
+At `9d17fa3` the facade validates an entire preload batch before
+changing the page. A failed resize restores the old viewport and
+scroll offset. The browser matched the original PNG after a refused
+capture and matched the live page's four inline fragments for both
+an element and its text child. All 16 journeys passed. Both crawler
+modes and pressure checks passed with unchanged web sample rows.
+The independent source review of the host interface for one page
+per process closed here. Reopen it for changes to the reviewed
+boundaries. Compiler, sandbox and final runtime qualification remain
+open. Continue removing native transports and the Wasm compiler.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 

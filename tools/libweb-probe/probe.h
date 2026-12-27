@@ -97,6 +97,13 @@ struct lb_rect {
     double height;
 };
 int lb_bounds(struct lb_page*, uint32_t node, struct lb_rect*);
+// Emit getClientRects() fragments in order, including none for hidden
+// elements. For a text node use a range covering its contents. Lend
+// the context only for this call.
+// Return false from the sink to stop. Never reenter the page. Return 0 for
+// success, 1 for bad input, 2 for a missing or unsupported node, 3 on refusal.
+typedef bool (*lb_rect_sink)(void*, double x, double y, double width, double height);
+int lb_fragments(struct lb_page*, uint32_t node, void* context, lb_rect_sink);
 // Return the first selector match in scope. Index zero means no match.
 // Invalid selectors and scopes return 2. The selector is a UTF-16 span.
 int lb_query(struct lb_page*, uint32_t scope, const uint16_t* selector, size_t length, uint32_t* index);
@@ -139,13 +146,13 @@ struct lb_span {
     size_t length;
 };
 // As lb_open, but run the ordered UTF-8 scripts on the empty document
-// before parsing. The host enforces the preload count and total script
-// budget. Borrow all source spans only until return. A script exception
-// does not prevent the remaining scripts or the document from running.
+// before parsing. Validate up to 128 scripts and a combined 524288
+// UTF-16 code units before changing the document. Borrow the spans
+// only until return. A throw does not prevent later scripts or parsing.
 struct lb_page* lb_open_with_scripts(const uint8_t* html, size_t length, const struct lb_span* scripts, size_t count);
-// Run UTF-8 source on the live document, discarding its value. The span
-// is borrowed for the call. Return 0 on success, 1 on invalid input and
-// 2 on a script exception.
+// Run UTF-8 source (at most 524288 UTF-16 code units) on the live
+// document, discarding its value. Borrow the span only during this call.
+// Return 0 on success, 1 on invalid input and 2 on a script exception.
 int lb_execute(struct lb_page*, struct lb_span source);
 int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_span* languages, size_t count);
 int lb_address(const uint8_t* address, size_t length);

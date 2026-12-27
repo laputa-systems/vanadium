@@ -25,6 +25,15 @@ static bool locate(void* context, const struct lb_node* node)
     return true;
 }
 
+static bool one_box(void* context, double x, double y, double width, double height)
+{
+    struct lb_rect* box = context;
+    if (box->width)
+        return false;
+    *box = (struct lb_rect) { x, y, width, height };
+    return true;
+}
+
 static bool red(uint8_t* image, size_t width, size_t y)
 {
     uint8_t* p = image + (y * width + 20) * 4;
@@ -64,7 +73,19 @@ int main(void)
     CHECK(lb_capture(page, 785, 1150, whole, sizeof(whole), &n) == 0 && n == sizeof(whole) && red(whole, 785, 710));
     CHECK(lb_scroll(page, 500, 400) == 0);
     CHECK(lb_viewport(page, 800, 600, &m) == 0 && !m.x && m.y == 400);
+    CHECK(lb_viewport(page, 1, 1, &m) == 2);
+    CHECK(lb_viewport(page, 800, 600, &m) == 0 && !m.x && m.y == 400);
+    CHECK(m.client_width == 785 && m.client_height == 600 && m.content_width == 785 && m.content_height == 1150);
+    CHECK(lb_viewport(page, 800, 8, &m) == 0);
+    CHECK(lb_viewport(page, 8, 600, &m) == 2);
+    CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.client_width == 785 && m.client_height == 600 && m.y == 400);
     CHECK(lb_bounds(page, target.index, &rect) == 0 && rect.y == 300);
+    CHECK(lb_fragments(page, target.index, &rect, NULL) == 1);
+    CHECK(lb_fragments(page, target.count, &rect, one_box) == 2);
+    CHECK(lb_fragments(page, target.index, &rect, one_box) == 3);
+    rect.width = 0;
+    CHECK(lb_fragments(page, target.index, &rect, one_box) == 0);
+    CHECK(rect.x == 0 && rect.y == 300 && rect.width == 100 && rect.height == 50);
     CHECK(lb_render(page, viewport, sizeof(viewport), &n) == 0 && red(viewport, 800, 310));
     CHECK(lb_capture(page, 785, 1150, again, sizeof(again), &n) == 0 && !memcmp(whole, again, sizeof(whole)));
     CHECK(lb_mouse(page, 20, 310, LB_MOUSE_PRESS, 1) == 0);

@@ -307,13 +307,19 @@ without running destructors on a borrowed VM stack.
 The static [navigation test](navigation.c) runs ordered preloads
 with `--scripts`. The host validates the sealed source and owns its
 UTF-8 copy through `lb_open_with_scripts`. The facade borrows all
-spans for that call. It runs the scripts on the empty document before
-parsing, preserving a microtask and the next script after an exception.
+spans for that call and validates them together before changing the
+document. The limits are 128 preloads and 524288 UTF-16 code units
+across them. A malformed second span used to leave the first script's
+effects and prevent a valid open. The test rejects that batch, an
+extra script and an extra code unit. It then opens at both limits.
+LibWeb runs the scripts before parsing and preserves a microtask
+and the next script after an exception.
 `lb_execute` on an open page distinguishes an exception from invalid
-input and discards the completion value. Execution never requires a
-second VM. In the static page, a take can invoke a timer or animation
-callback. Cookie and storage exchanges during that turn use the same
-parent ID and serial checks as direct execution.
+input and discards the completion value. An object with an observable
+string conversion checks that the call never reads it as text.
+A take can invoke a timer or animation callback. Cookie and storage
+exchanges during that turn use the same parent ID and serial checks
+as direct execution.
 
 The static navigation test must reject missing tables. Run
 `navigation --frame` and `navigation --missing-image` in separate
@@ -379,9 +385,11 @@ can hold borrowed cells, so keep stackless collection off for pages.
 The viewport call uses LibWeb's layout overflow and scroll offsets.
 It reserves a 15 CSS pixel gutter on either axis with overflow and
 reflows to the resulting client size. The bitmap uses the outer size.
-A viewport with no room left for content is unsupported. The test
-checks geometry after resizing, the render buffer size, rejection of
-a click outside the resized client and the effect of tall content.
+When there is no room for content, restore the last client size and
+scroll offset before returning unsupported. The test rejects a 1×1
+viewport at row 400, accepts a short wide one, rejects a narrow tall
+one and checks that the original viewport can still be used. It also
+checks the render buffer size and rejects a click outside the client.
 
 [scroll.c](scroll.c) compares the selected element with the light DOM
 snapshot and checks its bounds before and after scrolling. On a page
@@ -389,9 +397,25 @@ snapshot and checks its bounds before and after scrolling. On a page
 viewport row 310 after scrolling 400 pixels. The full captures must be
 byte-identical. LibWeb delivers trusted click and wheel events. Without a
 compositor the host applies uncanceled wheel motion to the viewport.
-The test covers both directions, cancellation and clamping. This trial
-handles one box per element and integer viewport offsets. It leaves
-fragment quads, nested scrollers and fractional movement open.
+The test covers both directions, cancellation and clamping.
+
+`lb_fragments` reads element client rectangles or the rectangles of
+a DOM range over a text node. [The Rust glue](navigation.rs) takes a
+copy before calling the host, in source order and relative to the
+viewport. An element without boxes emits no rectangles. A missing
+node, a refused callback and an empty result are distinct outcomes.
+The host must discard partial results on refusal. These rectangles
+cannot represent rotated quads. Nested scrolling and fractional
+viewport motion remain open.
+
+Manganese's static `geometry` journey uses the same backend node
+IDs before and after scrolling 40 pixels and hiding the element.
+The element and its text child each returned four fragments matching
+the page's own element and range queries, then none. An overflowing
+1 by 1 capture failed as expected and restoring 800 by 600 returned
+the original PNG. The companion `services` and `startup` journeys
+cover storage and cookies on deferred turns, script order, immediate
+execution and removal. See [the browser checks](https://github.com/laputa-systems/manganese/tree/main/oracle/harness/engine-page#static-browser).
 
 The confined Manganese test then used one live document for the click,
 [request lifecycle](requests.md) and five sealed frames. The first
