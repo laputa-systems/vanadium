@@ -3,6 +3,8 @@
 //! byte count and UTF-8 path. Loaded carries a u32 byte count. Render and
 //! Frame carry two u32 dimensions. Failed carries a single reason byte.
 //! Capture carries u32 viewport width and height, then u32 content width and height.
+//! ObserveChanges, DrainChanges, DisableChanges and ChangesDisabled are empty.
+//! ObserveChanges receives a Snapshot. Changes carries a u32 attachment byte count.
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
@@ -102,6 +104,9 @@ const GET_INSPECTOR_BOUNDS: u8 = 38;
 const CREATE_WORLD: u8 = 39;
 const EVALUATE_WORLD: u8 = 40;
 const EVALUATE_WORLD_BY_VALUE: u8 = 41;
+const OBSERVE_CHANGES: u8 = 42;
+const DRAIN_CHANGES: u8 = 43;
+const DISABLE_CHANGES: u8 = 44;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -139,6 +144,8 @@ const VALUE_ERROR: u8 = 33;
 const CONTENT_QUADS: u8 = 34;
 const INSPECTOR_BOUNDS: u8 = 35;
 const WORLD_CREATED: u8 = 36;
+const CHANGES: u8 = 37;
+const CHANGES_DISABLED: u8 = 38;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -535,6 +542,9 @@ impl ToPage {
             Self::EvaluateWorldByValue { id, slot, bytes } =>
                 world_evaluation(EVALUATE_WORLD_BY_VALUE, *id, *slot, *bytes),
             Self::Evaluate { id, bytes } => word(Direction::To, EVALUATE, *id, *bytes),
+            Self::ObserveChanges { id } => header(Direction::To, OBSERVE_CHANGES, *id, 0),
+            Self::DrainChanges { id } => header(Direction::To, DRAIN_CHANGES, *id, 0),
+            Self::DisableChanges { id } => header(Direction::To, DISABLE_CHANGES, *id, 0),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
             Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
             Self::OuterHtml { id, node } => word(Direction::To, OUTER_HTML, *id, *node),
@@ -662,6 +672,9 @@ impl ToPage {
                 id, slot: WorldSlot::new(reader.byte()?)?, bytes: reader.number()?,
             },
             EVALUATE => Self::Evaluate { id, bytes: reader.number()? },
+            OBSERVE_CHANGES => Self::ObserveChanges { id },
+            DRAIN_CHANGES => Self::DrainChanges { id },
+            DISABLE_CHANGES => Self::DisableChanges { id },
             GET_SNAPSHOT => Self::Snapshot { id },
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
             OUTER_HTML => Self::OuterHtml { id, node: reader.number()? },
@@ -733,6 +746,8 @@ impl FromPage {
                 out
             }
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
+            Self::Changes { id, bytes } => word(Direction::From, CHANGES, id, bytes),
+            Self::ChangesDisabled { id } => header(Direction::From, CHANGES_DISABLED, id, 0),
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
             Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
             Self::WheelProcessed { id } => header(Direction::From, WHEEL_PROCESSED, id, 0),
@@ -821,6 +836,8 @@ impl FromPage {
                 Self::Failed { id, reason }
             }
             STOPPED => Self::Stopped { id },
+            CHANGES => Self::Changes { id, bytes: reader.number()? },
+            CHANGES_DISABLED => Self::ChangesDisabled { id },
             SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
             BOXES => Self::Boxes { id, bytes: reader.number()? },
             WHEEL_PROCESSED => Self::WheelProcessed { id },

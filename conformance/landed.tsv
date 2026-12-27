@@ -32,6 +32,7 @@ web-document-address
 web-document-cookie
 web-document-counts
 web-document-view
+web-dom-change-messages
 web-dom-changes
 web-dom-errors
 web-dom-events
