@@ -8,6 +8,8 @@
 #include "probe.h"
 #ifdef LB_MANUAL_TICK
 #    include <LibGC/BlockDescriptor.h>
+#    include <LibWeb/Loader/ResourceLoader.h>
+#    include <LibWebCommon/HTML/NavigationPopulationRequest.h>
 #endif
 #ifdef LB_REQUESTS
 #    include "requests.h"
@@ -63,6 +65,14 @@ static lb_page active;
 static bool initialized;
 static bool opened;
 
+#ifdef LB_MANUAL_TICK
+void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target, URL::URL const&, Utf16String id, Optional<Web::HTML::NavigationStartRequest>)
+{
+    navigation_rejected = true;
+    target.navigation_ended(id);
+}
+#endif
+
 int lb_initialize()
 {
 #ifdef LB_MANUAL_TICK
@@ -85,6 +95,7 @@ int lb_initialize()
     (void)Web::Bindings::create_a_window_for_testing();
 #endif
 #ifdef LB_MANUAL_TICK
+    Web::ResourceLoader::initialize(GC::Heap::the());
     Web::CSS::StyleScope::prepare_user_agent_rules_before_any_document();
 #endif
     auto client = GC::Heap::the().allocate<TestPageClient>();
@@ -347,6 +358,18 @@ int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y)
     return result == Web::EventResult::Dropped ? 2 : 0;
 }
 
+static bool draw_complete_frame(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole)
+{
+#ifdef LB_MANUAL_TICK
+    auto complete = [&] {
+        return !static_cast<TestPageClient&>(document.page().client()).navigation_rejected && !missing_image();
+    };
+    return complete() && rasterize_at(document, output, width, height, whole) && complete();
+#else
+    return rasterize_at(document, output, width, height, whole);
+#endif
+}
+
 int lb_capture(lb_page* page, uint32_t width, uint32_t height, uint8_t* output, size_t capacity, size_t* written)
 {
     if (!is_open_page(page) || !output || !written || static_cast<uint64_t>(width) * height > 2097152)
@@ -360,7 +383,7 @@ int lb_capture(lb_page* page, uint32_t width, uint32_t height, uint8_t* output, 
         *written = bytes;
         return 3;
     }
-    if (!rasterize_at(*page->document, output, width, height, true))
+    if (!draw_complete_frame(*page->document, output, width, height, true))
         return 2;
     *written = bytes;
     return 0;
@@ -414,6 +437,10 @@ int lb_serialize(lb_page* page, uint8_t* output, size_t capacity, size_t* writte
     *written = 0;
     if (page != &active || !opened || !active.document || !output)
         return 1;
+#ifdef LB_MANUAL_TICK
+    if (static_cast<TestPageClient&>(page->document->page().client()).navigation_rejected)
+        return 2;
+#endif
     auto html = page->document->serialize_fragment(Web::HTML::RequireWellFormed::No);
     return copy_result(html, output, capacity, written);
 }
@@ -432,7 +459,7 @@ int lb_render(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
         return 3;
     }
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    if (!rasterize_at(*page->document, output, page->width, page->height, false))
+    if (!draw_complete_frame(*page->document, output, page->width, page->height, false))
 #else
     if (!rasterize(*page->document, output))
 #endif
@@ -516,4 +543,7 @@ void lb_close(lb_page* page)
     active.traversable->destroy_top_level_traversable();
     active.document = nullptr;
     active.traversable = nullptr;
+#ifdef LB_MANUAL_TICK
+    Web::ResourceLoader::shut_down();
+#endif
 }

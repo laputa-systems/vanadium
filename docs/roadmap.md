@@ -36,6 +36,14 @@ the scheduler and host callbacks. Recheck collector-facing changes.
 Review the full browser interface and qualify the final linked runtime
 separately. This review covers neither VM reuse nor the control heap.
 
+At `cdf3c44` the [page facade](../tools/libweb-probe/navigation.c)
+reports unsupported child navigation and unavailable CSS images
+without publishing incomplete frames. Both capture paths leave zero
+bytes and scripts still run. The two browser profiles preserved the
+web sample's other results and decoded pixel hashes. Three documents
+previously lost the renderer. They now report unsupported and still
+earn no credit. Child frames and network images remain open.
+
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.

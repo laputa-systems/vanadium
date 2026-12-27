@@ -71,6 +71,7 @@ typedef bool (*lb_fetch)(uint32_t, const uint8_t*, size_t, void*, lb_resource_si
 bool lb_install_resources(lb_fetch);
 
 // Same output contract as lb_eval. Serializes the live HTML document.
+// The static client returns 2 after a rejected navigation.
 int lb_serialize(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
 // --local-page only. Resize the open page and return scale-one CSS metrics.
@@ -121,6 +122,8 @@ int lb_mouse(struct lb_page* page, double x, double y, unsigned action, unsigned
 // --pixels, --local-pixels and --local-page write a tightly packed, top-down,
 // premultiplied RGBA8 viewport. 0 success, 1 invalid input, 2 raster
 // failure, 3 insufficient capacity (*written gives the required size).
+// The static client also returns 2 after a rejected navigation or missing
+// network image. Both capture paths publish zero bytes on that error.
 int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
 // In --requests and --local-page, configure the freshly initialized
