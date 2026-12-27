@@ -14,6 +14,7 @@
 #include <LibGC/Root.h>
 #include <LibGfx/Font/FontDatabase.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
+#include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/HTML/HTMLDocument.h>
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
@@ -47,8 +48,19 @@ int lb_initialize()
     page->set_top_level_traversable(traversable);
     traversable->set_viewport_size({ LB_WIDTH, LB_HEIGHT });
     active.traversable = traversable;
-    active.document = traversable->active_document();
-    return active.document ? 0 : 1;
+    auto document = traversable->active_document();
+    if (!document)
+        return 1;
+
+    Web::CSS::prepare_non_author_stylesheets(*document);
+    document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+    // Resolve the lazy HTMLDocument bindings without declaring globals or touching the DOM.
+    auto script = Web::HTML::ClassicScript::create("startup.js"sv, "void document;"_utf16,
+        document->relevant_settings_object(), document->url());
+    if (!script->run())
+        return 1;
+    active.document = document;
+    return 0;
 }
 
 lb_page* lb_open(uint8_t const* html, size_t length)

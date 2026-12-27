@@ -17,6 +17,10 @@ int main(void)
     struct lb_page* page = lb_open(INPUT(html));
     CHECK(page);
     CHECK(!lb_open(INPUT(html)));
+    static const char expected[] = "<!DOCTYPE html><html><head></head><body>"
+        "<div id=\"x\" style=\"width:27px\">start</div></body></html>";
+    CHECK(lb_serialize(page, result, sizeof(result), &n) == 0);
+    CHECK(n == sizeof(expected) - 1 && !memcmp(result, expected, n));
     CHECK(lb_eval(page, INPUT("let saved=document.getElementById('x'); saved.textContent='live'; "
         "String(saved.offsetWidth)"), result, sizeof(result), &n) == 0);
     printf("width=%.*s\n", (int)n, result);
