@@ -5,20 +5,22 @@ use crate::{charge, declaration_parts, declarations, syntax};
 
 const INVALID: Error = Unsupported("CSS supports condition");
 
+fn separator(c: char) -> bool { c.is_ascii_whitespace() || c == syntax::BOUNDARY }
+
 fn keyword<'a>(input: &'a str, word: &str) -> Option<&'a str> {
     let (name, tail) = input.split_at_checked(word.len())?;
-    if !name.eq_ignore_ascii_case(word) || !tail.starts_with(|c: char| c.is_ascii_whitespace()) {
+    if !name.eq_ignore_ascii_case(word) || !tail.starts_with(separator) {
         return None;
     }
-    Some(tail.trim_ascii_start())
+    Some(tail.trim_start_matches(separator))
 }
 
 pub(super) fn rule<'a>(input: &'a str, budget: &mut usize) -> Result<(bool, &'a str, &'a str)> {
     let (at, tail) = input.split_at_checked("@supports".len()).ok_or(Unsupported("CSS at-rule"))?;
-    if !at.eq_ignore_ascii_case("@supports") || !tail.starts_with(|c: char| c == '(' || c.is_ascii_whitespace()) {
+    if !at.eq_ignore_ascii_case("@supports") || !tail.starts_with(|c| c == '(' || separator(c)) {
         return Err(Unsupported("CSS at-rule"));
     }
-    let (enabled, tail) = condition(tail.trim_ascii_start(), 0, budget)?;
+    let (enabled, tail) = condition(tail.trim_start_matches(separator), 0, budget)?;
     if !tail.starts_with('{') { return Err(INVALID); }
     let (body, tail) = syntax::block(tail, '{')?;
     Ok((enabled, body, tail))
@@ -60,7 +62,7 @@ fn declaration(body: &str) -> Result<bool> {
     if body.is_empty() { return Err(INVALID); }
     if body.contains(';') && syntax::has_top_level_semicolon(body)? { return Ok(false); }
     match declarations(body) {
-        Ok(_) => Ok(true),
+        Ok(parsed) => Ok(!parsed.as_slice().is_empty()),
         Err(Limit) => Err(Limit),
         Err(error) => {
             let lower = body.to_ascii_lowercase();
@@ -73,8 +75,16 @@ fn declaration(body: &str) -> Result<bool> {
 // A parser gap must not enable the negated branch of a feature query.
 // Only classify failures whose syntax we know to be invalid.
 fn invalid_value(name: &str, value: &str) -> bool {
+    if name.contains(syntax::BOUNDARY) { return true; }
     if name.starts_with("--") { return false; }
     if value.is_empty() { return true; }
+    // A split literal or function name cannot be a single component.
+    // Separators inside functions still require the function's grammar.
+    let head = value.split_once('(').map_or(value, |(head, _)| head);
+    if head.contains(syntax::BOUNDARY) && matches!(name,
+        "color" | "background-color" | "width" | "height" | "inline-size" | "block-size") {
+        return true;
+    }
     match name {
         "color" | "background-color" => {
             if value.starts_with('-')
@@ -163,6 +173,22 @@ mod tests {
         let style = cascade.compute(None);
         assert_eq!(style.color, Color([128, 0, 128, 255]));
         assert_eq!(style.background, Color([128, 0, 128, 0]));
+        Ok(())
+    }
+
+    #[test]
+    fn comments_can_separate_keywords_but_cannot_build_properties_or_literals() -> Result<()> {
+        for text in ["wid/**/th:0", "color:r/**/ed", "width:+/**/3px", "width:1e/**/+2px",
+                     "height:2/**/px", "color:rgb/**/(255 0 0)"] {
+            assert!(!enabled(&format!("({text})"))?, "{text}");
+            assert!(enabled(&format!("not/**/({text})"))?, "{text}");
+        }
+        assert!(enabled("(color/**/:/**/red)/**/and/**//**/(width:1px)")?);
+        let source = syntax::uncomment("@supports/**/not/**/(color:r/**/ed){p{color:blue}}")?;
+        assert!(rule(&source, &mut 8)?.0);
+        for input in ["@/**/supports (width:0){}", "@sup/**/ports (width:0){}"] {
+            assert!(matches!(Styles::default().add(input.as_bytes()), Err(Unsupported(_))));
+        }
         Ok(())
     }
 

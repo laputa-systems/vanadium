@@ -44,28 +44,44 @@ pub(super) fn uncomment(input: &str) -> Result<String> {
     selector_source(input).map_err(stylesheet_error)
 }
 
+// A comment terminates a token without emitting whitespace. NUL cannot
+// occur in preprocessed CSS. Reject raw NUL outside comments so input
+// cannot manufacture this internal separator.
+pub(super) const BOUNDARY: char = '\0';
+
+pub(super) fn is_name_code_point(c: char) -> bool {
+    !c.is_ascii() || c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
+}
+
+fn needs_boundary(left: &str, right: &str) -> bool {
+    let (Some(a), Some(b)) = (left.chars().next_back(), right.chars().next()) else { return false; };
+    // Names, dimensions, hashes, at-keywords, functions and percentages.
+    if is_name_code_point(b) && (is_name_code_point(a) || matches!(a, '#' | '@'))
+        || is_name_code_point(a) && b == '('
+        || a.is_ascii_digit() && b == '%' {
+        return true;
+    }
+    // Signs and decimal points can start a number. A sign can also
+    // complete an exponent, as in 1e/**/+2.
+    let number = |s: &str| s.strip_prefix('.').unwrap_or(s).starts_with(|c: char| c.is_ascii_digit());
+    if matches!(a, '+' | '-') && number(right) || a == '.' && b.is_ascii_digit()
+        || a.is_ascii_digit() && b == '.' && number(right)
+        || matches!(a, 'e' | 'E') && b == '+' && number(&right[1..]) {
+        return true;
+    }
+    matches!(a, '~' | '|' | '^' | '$' | '*') && b == '='
+}
+
 pub(super) fn selector_source(mut input: &str) -> Parsed<String> {
-    let mut out = String::new();
-    while let Some(start) = scan(input, |c, rest| c == '/' && rest.starts_with('*'))? {
+    let mut out = String::with_capacity(input.len());
+    while let Some(start) = scan(input, |c, rest| c == BOUNDARY || c == '/' && rest.starts_with('*'))? {
         out.push_str(&input[..start]);
-        let (_, right) = input[start + 2..].split_once("*/").ok_or(Unsupported("CSS comment"))?;
-        // A comment can separate a condition keyword from the next
-        // parenthesis without turning the keyword into a function.
-        let at_supports = out.get(out.len().saturating_sub("@supports".len())..)
-            .is_some_and(|s| s.eq_ignore_ascii_case("@supports"));
-        if at_supports || (right.starts_with('(') && out.ends_with(|c: char| c.is_ascii_alphabetic())) {
-            out.push(' ');
+        input = &input[start..];
+        if input.starts_with(BOUNDARY) { return Err(Unsupported("CSS NUL").into()); }
+        while let Some(comment) = input.strip_prefix("/*") {
+            input = comment.split_once("*/").ok_or(Unsupported("CSS comment"))?.1;
         }
-        // Removing a comment must not create a signed number, exponent or ~= operator.
-        let after_plus = right.strip_prefix('+').or_else(|| out.ends_with('+').then_some(right));
-        let sibling = out.ends_with('~') && !right.starts_with('=')
-            || after_plus.is_some_and(|s| !s.strip_prefix('.').unwrap_or(s).starts_with(|c: char| c.is_ascii_digit()));
-        if !sibling && !out.ends_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '(', ')'])
-            && !out.is_empty() && !right.starts_with([' ', '\t', '\n', '\r', '\x0c', '{', '}', ';', ':', ',', '>', '~', ')'])
-            && !right.is_empty() {
-            return Err(Unsupported("comment within CSS token sequence").into());
-        }
-        input = right;
+        if needs_boundary(&out, input) { out.push(BOUNDARY); }
     }
     out.push_str(input);
     Ok(out)
@@ -228,8 +244,7 @@ mod tests {
     fn malformed_strings_comments_and_lists_do_not_consume_other_rules() {
         for input in [
             "a[title='x]{}", "[a=\"x\n\"]{}", "'x\\", "[a='x\\2c y']{}", "a\\,b{}", "a{ /*",
-            "[x~/**/=a]{}", "a{width:+/**/3px}", "a{color:rgb(1e/**/+2 0 0)}",
-            "ab/**/cd{}", "a{wid/**/th:0}",
+            "p\0q", "[x='\0']", "a{width:1\0px}",
         ] {
             assert!(matches!(uncomment(input), Err(Unsupported(_))), "{input}");
         }
@@ -239,5 +254,37 @@ mod tests {
         for input in ["a}", "a{", "a{title:'}"] {
             assert!(matches!(rule(input), Err(Unsupported(_))), "{input}");
         }
+    }
+
+    #[test]
+    fn removed_comments_still_spend_the_aggregate_byte_budget() -> Result<()> {
+        let mut styles = crate::Styles::default();
+        styles.add("/**/".repeat(crate::STYLE_BYTES / 4).as_bytes())?;
+        assert_eq!(styles.add(b"x"), Err(Limit));
+        Ok(())
+    }
+
+    #[test]
+    fn comments_neither_merge_tokens_nor_create_descendants() -> Result<()> {
+        for (input, expected) in [
+            ("p/**/.box", "p.box"), ("p/**//**/ .box", "p .box"),
+            ("p /**//**/.box", "p .box"), ("[x/**/~=a]", "[x~=a]"),
+            ("p/**/+/**/.other", "p+.other"), ("./**/box", ".box"),
+            ("p/*\0*/.box", "p.box"), ("a/**/b", "a\0b"), ("#/**/probe", "#\0probe"),
+            ("[x~/**/=a]", "[x~\0=a]"), ("1/**/.2", "1\0.2"), ("1e/**/+2", "1e\0+2"),
+            ("1e+/**/2", "1e+\x002"), ("1/**/%", "1\0%"), ("+/**/3px", "+\x003px"),
+            ("1/**//**/px", "1\0px"), ("rgb/**/(0 0 0)", "rgb\0(0 0 0)"),
+            ("é/**/x", "é\0x"), ("@/**/supports", "@\0supports"),
+        ] {
+            assert_eq!(uncomment(input)?, expected, "{input}");
+        }
+        for body in [
+            "color:r/**/ed", "wid/**/th:0", "width:+/**/3px", "color:rgb(1e/**/+2 0 0)",
+            "width:1/**/px", "width:1e/**/-2px", "height:./**/8px", "height:2/**/%",
+            "color:#/**/f00", "color:rgb/**/(255 0 0)", "color:red!im/**/portant",
+        ] {
+            assert!(matches!(crate::declarations(&uncomment(body)?), Err(Unsupported(_))), "{body}");
+        }
+        Ok(())
     }
 }

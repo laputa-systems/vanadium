@@ -4,6 +4,9 @@ use web_dom::{Buf, Data, Element, Error, Index, Result};
 use crate::syntax;
 use SelectorError::Invalid;
 
+mod formula;
+use formula::Formula;
+
 /// A syntax error or a failure to process a selector within the supported bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SelectorError {
@@ -101,6 +104,7 @@ impl Comparison {
         if input.starts_with(['|', '*']) { return Err(Unsupported("CSS attribute namespace").into()); }
         let name = ident(input)?.to_ascii_lowercase();
         if input.starts_with('|') && !input.starts_with("|=") {
+            if input[1..].starts_with(syntax::BOUNDARY) { return Err(Invalid); }
             return Err(Unsupported("CSS attribute namespace").into());
         }
         *input = input.trim_ascii_start();
@@ -115,7 +119,7 @@ impl Comparison {
             .ok_or(Invalid)?;
         *input = rest.trim_ascii_start();
         let value = attribute_value(input)?;
-        *input = input.trim_ascii_start();
+        *input = input.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == syntax::BOUNDARY);
         let insensitive = match input.as_bytes().first() {
             Some(b']') => html_insensitive(&name),
             Some(flag @ (b'i' | b'I' | b's' | b'S')) => {
@@ -153,56 +157,6 @@ impl Comparison {
                 false
             }
         })
-    }
-}
-
-/// An+B uses a non-negative n. Widen before subtracting so negative offsets
-/// and the most negative supported coefficient remain ordinary arithmetic.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Formula { a: i32, b: i32 }
-
-impl Formula {
-    const FIRST: Self = Self { a: 0, b: 1 };
-
-    fn parse(source: &str) -> Parsed<Self> {
-        if source.len() > 128 { return Err(Limit.into()); }
-        if source.split_ascii_whitespace().skip(1).any(|word| word.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("of"))) {
-            return Err(Unsupported("CSS filtered sibling position").into());
-        }
-        let integer_error = |error: std::num::ParseIntError| match error.kind() {
-            std::num::IntErrorKind::PosOverflow | std::num::IntErrorKind::NegOverflow => {
-                Unsupported("CSS An+B coefficient").into()
-            }
-            _ => Invalid,
-        };
-        let text = source.trim_ascii();
-        if text.eq_ignore_ascii_case("even") { return Ok(Self { a: 2, b: 0 }); }
-        if text.eq_ignore_ascii_case("odd") { return Ok(Self { a: 2, b: 1 }); }
-        let Some((prefix, tail)) = text.split_once(['n', 'N']) else {
-            return Ok(Self { a: 0, b: text.parse().map_err(integer_error)? });
-        };
-        let a = match prefix {
-            "" | "+" => 1,
-            "-" => -1,
-            _ => prefix.parse().map_err(integer_error)?,
-        };
-        let tail = tail.trim_ascii_start();
-        if tail.is_empty() { return Ok(Self { a, b: 0 }); }
-        let sign = match tail.as_bytes()[0] {
-            b'+' => 1,
-            b'-' => -1,
-            _ => return Err(Invalid),
-        };
-        let digits = tail[1..].trim_ascii_start();
-        if !digits.bytes().all(|b| b.is_ascii_digit()) { return Err(Invalid); }
-        let magnitude = digits.parse::<i64>().map_err(integer_error)?;
-        Ok(Self { a, b: i32::try_from(sign * magnitude).map_err(|_| Unsupported("CSS An+B coefficient"))? })
-    }
-
-    fn matches(self, position: usize) -> bool {
-        let offset = position as i64 - i64::from(self.b);
-        let step = i64::from(self.a);
-        offset == 0 || (step != 0 && offset % step == 0 && offset / step > 0)
     }
 }
 
@@ -332,8 +286,7 @@ pub(super) fn charge(budget: &mut usize, amount: usize) -> Result<()> {
 }
 
 fn ident(input: &mut &str) -> Parsed<String> {
-    let len = input.find(|c: char| c.is_ascii() && !c.is_ascii_alphanumeric() && c != '_' && c != '-')
-        .unwrap_or(input.len());
+    let len = input.find(|c| !syntax::is_name_code_point(c)).unwrap_or(input.len());
     if len > 128 { return Err(Limit.into()); }
     let start = input.strip_prefix('-').unwrap_or(input);
     if len == 0 || &input[..len] == "-" || start.starts_with(|c: char| c.is_ascii_digit()) {
@@ -650,20 +603,6 @@ mod tests {
             format!("{} {} {}", ids.repeat(10), ids.repeat(10), ids.repeat(10)),
         ] {
             assert!(matches!(Selector::parse(&input), Err(SelectorError::Failed(Limit))), "{input}");
-        }
-    }
-
-    #[test]
-    fn nth_progressions_start_at_zero_and_can_run_backwards() {
-        for (expression, expected) in [
-            ("odd", &[1, 3, 5][..]), ("EVEN", &[2, 4, 6]), ("+3", &[3]), ("0", &[]),
-            (" -n + 3 ", &[1, 2, 3]), ("-2N+5", &[1, 3, 5]), ("3n - 2", &[1, 4]),
-            ("0n+4", &[4]), ("+n", &[1, 2, 3, 4, 5, 6]), ("-2147483648n+1", &[1]),
-        ] {
-            let formula = Formula::parse(expression).unwrap();
-            for i in 1..=6 {
-                assert_eq!(formula.matches(i), expected.contains(&i), "{expression} at {i}");
-            }
         }
     }
 
