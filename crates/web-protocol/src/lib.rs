@@ -109,7 +109,8 @@ pub use input::{MouseAction, MouseInput, WheelInput};
 pub use request::RequestState;
 #[doc(inline)]
 pub use result::{
-    InspectorValue, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, ValueFailure, decode_value, encode_value,
+    InspectorValue, MAX_BIGINT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, ValueFailure,
+    decode_value, encode_value,
 };
 #[doc(inline)]
 pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
@@ -180,6 +181,7 @@ pub enum Error {
     InvalidAddress,
     InvalidNode,
     InvalidSnapshot,
+    InvalidBigInt,
     InvalidValue,
     InvalidBoxes,
     InvalidMouseInput,
@@ -218,6 +220,7 @@ impl fmt::Display for Error {
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
             Self::InvalidNode => "invalid document node number",
             Self::InvalidSnapshot => "invalid document snapshot",
+            Self::InvalidBigInt => "invalid decimal BigInt attachment",
             Self::InvalidValue => "invalid inspector value",
             Self::InvalidBoxes => "invalid box geometry",
             Self::InvalidMouseInput => "invalid mouse input",
@@ -271,7 +274,9 @@ impl fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
-/// A returned or thrown script value. Strings travel separately, even when empty.
+/// A returned or thrown script primitive.
+///
+/// Strings and BigInts travel separately. An empty string still requires a sealed attachment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Primitive {
     Undefined,
@@ -281,6 +286,8 @@ pub enum Primitive {
     Number(u64),
     /// Byte count of one sealed UTF-16LE attachment.
     String { bytes: u32 },
+    /// Byte count of one sealed decimal ASCII attachment validated by [`Self::bigint_text`].
+    BigInt { bytes: u32 },
 }
 
 /// Parser resource consumers. The browser determines policy for each destination.
@@ -426,7 +433,7 @@ pub enum FromPage {
     Executed { id: NonZeroU64 },
     /// One sealed [Utf16::String] attachment containing the document title.
     Title { id: NonZeroU64, bytes: u32 },
-    /// The script threw a primitive. A string uses one [Utf16::String] attachment.
+    /// The script threw a [`Primitive`] with the same encoding as a return value.
     Thrown { id: NonZeroU64, value: Primitive },
     /// One sealed UTF-8 serialization of the live DOM, at most [MAX_DOM] bytes.
     Serialized { id: NonZeroU64, bytes: u32 },
@@ -673,6 +680,7 @@ impl FromPage {
             Self::Title { bytes, .. } => Utf16::String.attachment(*bytes),
             Self::Evaluated { value, .. } | Self::Thrown { value, .. } => match value {
                 Primitive::String { bytes } => Utf16::String.attachment(*bytes),
+                Primitive::BigInt { bytes } => result::bigint_len(*bytes).map(Some),
                 Primitive::Undefined | Primitive::Null | Primitive::Boolean(_) | Primitive::Number(_) => Ok(None),
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
@@ -716,6 +724,12 @@ impl FromPage {
     }
 
     /// Check a terminal reply against the browser's retained request.
+    ///
+    /// Both evaluation modes accept primitive success and exception replies.
+    /// Only [`ToPage::EvaluateByValue`] accepts [`Self::ByValue`] or [`Self::ValueError`].
+    /// This checks attachment metadata only. Validate sealed content separately
+    /// with [`Primitive::bigint_text`], [`Utf16::decode`] or [`decode_value`] as applicable.
+    ///
     /// Nested exchanges never qualify as terminal replies. A selected
     /// node must follow the scope in preorder. The embedder checks membership
     /// and ancestry against the live tree, which these packets do not carry.

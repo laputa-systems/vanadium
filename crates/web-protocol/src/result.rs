@@ -6,7 +6,49 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::wire::Reader;
-use crate::{Error, Utf16};
+use crate::{Error, Primitive, Utf16};
+
+/// Maximum byte length of a primitive BigInt, including its optional minus sign.
+pub const MAX_BIGINT_BYTES: usize = 1 << 20;
+
+pub(super) fn bigint_len(bytes: u32) -> Result<usize, Error> {
+    if bytes == 0 { return Err(Error::InvalidBigInt); }
+    let len = usize::try_from(bytes).map_err(|_| Error::AttachmentTooLarge)?;
+    if len > MAX_BIGINT_BYTES { return Err(Error::AttachmentTooLarge); }
+    Ok(len)
+}
+
+impl Primitive {
+    /// Borrow the canonical decimal spelling of a returned or thrown BigInt.
+    ///
+    /// The transport verifies the seal. The attachment contains ASCII digits
+    /// with a leading minus only for negative values, no leading zeros and no
+    /// JavaScript `n` suffix. Zero is always `0`.
+    ///
+    /// ```
+    /// use web_protocol::Primitive;
+    /// let value = Primitive::BigInt { bytes: 17 };
+    /// assert_eq!(value.bigint_text(b"-9007199254740993")?, "-9007199254740993");
+    /// # Ok::<(), web_protocol::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    /// Rejects other primitive kinds, mismatched lengths, values larger than
+    /// [`MAX_BIGINT_BYTES`] and noncanonical or empty attachments.
+    pub fn bigint_text(self, body: &[u8]) -> Result<&str, Error> {
+        let Self::BigInt { bytes } = self else { return Err(Error::UnexpectedReply) };
+        let len = bigint_len(bytes)?;
+        if body.len() < len { return Err(Error::Truncated); }
+        if body.len() > len { return Err(Error::TrailingData); }
+        let text = std::str::from_utf8(body).map_err(|_| Error::InvalidBigInt)?;
+        if text == "0" { return Ok(text); }
+        let digits = text.strip_prefix('-').unwrap_or(text);
+        if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(Error::InvalidBigInt);
+        }
+        Ok(text)
+    }
+}
 
 /// Maximum encoded size including the attachment header.
 pub const MAX_VALUE_BYTES: usize = 1 << 20;
@@ -48,8 +90,10 @@ impl fmt::Display for ValueFailure {
 
 impl std::error::Error for ValueFailure {}
 
-/// An inert tree detached from the page heap. The root must be an array or
-/// object. Object names are unique and retain insertion order. Strings and
+/// An inert tree detached from the page heap.
+///
+/// The root must be an array or object. BigInts are only supported as top-level
+/// [`Primitive`] results. Object names are unique and retain insertion order. Strings and
 /// names preserve all UTF-16 code units, including lone surrogates.
 ///
 /// Start the [`MAX_VALUE_BYTES`] budget with 3 bytes for the header. Count
