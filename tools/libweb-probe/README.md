@@ -5,7 +5,7 @@ This standalone experiment tests a C caller against a prebuilt Ladybird
 musl checkout. No product build uses it. Run only the trusted fixtures
 in `smoke.c`, `pixels.c`, `requests.c` or Manganese's page trial. The probe provides
 no sandbox, network service or file service for documents. The
-[optional request experiment](requests.md) uses a fixed loopback origin
+[optional request experiment](requests.md) uses a host-supplied loopback origin
 and a host callback to deliver an asynchronous response to Fetch.
 Its event loop, origin setup and resource requirements differ from
 the default probe below.
@@ -175,8 +175,8 @@ text and verifies the ink disappears. Both pixel modes support this check.
 On Threadripper with the system allocator, both paths produced 163 solid
 white pixels for “Hello” and zero after removal. The local two-frame
 and four-frame runs each opened no socket pair, made no connect call
-and created two memfds during initialization. The first recording
-started a LibWeb thread that requested 16 random bytes for Rust hash
+and created two memfds during initialization. The first recording with the unmodified
+upstream scheduling path started a LibWeb thread that requested 16 random bytes for Rust hash
 maps. The local variant now rasterizes an empty document at startup
 so that initialization finishes before page input. This still requires
 synchronization with the recording thread. These traces cover the

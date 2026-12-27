@@ -4,7 +4,7 @@
 
 **2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) is in progress. Defer H4 and broader JavaScript dispatch until the engine comparison and independent heap review are resolved. Continue W1 and the shared page protocol.
 
-The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `406df7b` handles mouse input in one live document. Next try local display list replay. Check browser-mediated requests, storage, navigation, cancellation and the ten-tab capture before selecting a runtime.
+The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `2f8aec8` handled browser navigation, a trusted click, asynchronous XHR and two screenshots through Manganese's CDP endpoint. The unchanged crawler first failed on parser readiness. Check storage, cancellation on navigation and the full ten-tab capture before selecting a runtime.
 
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
@@ -87,8 +87,19 @@ filter with an experimental 384 MiB no-swap memory charge limit for
 the whole group. The normal virtual address limit cannot accommodate
 LibGC's reservations. Two frames matched exact color samples with the
 upstream compositor in a standalone run. The confined frame request
-timed out after a denied thread creation. Try replay on the page thread.
-The document still has an opaque origin and uses a test client.
+timed out after a denied thread creation.
+
+Synchronous recording and local replay on the page thread returned
+five sealed frames under the filter, including text and transparency.
+At `2f8aec8` the experimental page takes a browser-supplied identity
+and canonical loopback URL. It accepts one same-origin GET to `/next`
+at a time. Checks reject a different port or query. Manganese's browser
+served the page through its network service, delivered trusted input
+and captured the changed page after the response and its microtask.
+The ASCII version passed on both browsers. Only the embedded build
+could also capture the Greek text. In the ten-tab test the first
+inline script read `complete` instead of `loading`. Fix the transition
+out of the initial blank document before comparing later steps.
 
 1. Build the pinned LibJS runner. Replay the admitted test262 files in
    the same modes, with the same helpers, negative phases and async
