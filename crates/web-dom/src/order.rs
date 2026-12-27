@@ -135,6 +135,7 @@ impl Index {
         if let Some(plan) = plan { self.apply_move(cx, parent, child, plan)?; }
         // DOM insertion removes the child even when its position does not change.
         if removes_target { self.pressed.set(None); }
+        self.record_move(parent, child);
         Ok(())
     }
 

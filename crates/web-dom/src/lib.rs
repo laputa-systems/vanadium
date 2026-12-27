@@ -14,9 +14,12 @@
 //! # Ok::<(), web_dom::Error>(())
 //! ```
 
+mod changes;
 mod insertion;
 mod order;
 
+#[doc(inline)]
+pub use changes::{Change, Changes, MAX_CHANGES, MAX_CHANGE_BYTES};
 #[doc(inline)]
 pub use insertion::InsertionPoint;
 #[doc(inline)]
@@ -153,6 +156,8 @@ impl Node {
     /// Replace text or comment data and return the remaining document budget.
     ///
     /// Start with [`CHARACTER_DATA_BUDGET`]. Existing snapshots retain the old data.
+    /// This parser operation bypasses inspection. For a live document use
+    /// [`Index::replace_character_data`].
     ///
     /// # Errors
     /// Rejects non-character nodes, unpaired surrogates, excess growth and changes
@@ -179,14 +184,21 @@ impl Node {
         Ok(remaining)
     }
 
-    /// Replace or remove a normalized HTML attribute, returning the document's
-    /// remaining growth budget. The caller starts with [`ATTRIBUTE_BUDGET`].
+    /// Replace or remove a normalized HTML attribute and return the remaining budget.
+    /// The caller starts with [`ATTRIBUTE_BUDGET`].
     /// The old snapshot stays valid until the last reader releases it.
+    /// This parser operation bypasses inspection. For a live document use
+    /// [`Index::update_attribute`].
     ///
     /// # Errors
     /// A rejected update leaves the node and budget unchanged. Resource and
     /// active-content changes need host support. HTML limits also apply here.
     pub fn update_attribute(&self, name: &str, value: Option<&str>, remaining: usize) -> Result<usize> {
+        self.edit_attribute(name, value, remaining, || {})
+    }
+
+    fn edit_attribute(&self, name: &str, value: Option<&str>, remaining: usize, changed: impl FnOnce())
+        -> Result<usize> {
         let data = self.data();
         let Data::Element(element) = &*data else { return Err(Error::Unsupported("non-element attribute")); };
         if name.len() > MAX_ATTRIBUTE_NAME { return Err(Error::Limit); }
@@ -219,6 +231,7 @@ impl Node {
             attributes.push((name.to_owned(), value.to_owned()));
         }
         self.data.set(Shared::new(Data::Element(Element { tag: element.tag.clone(), attributes })));
+        changed();
         Ok(remaining)
     }
 
@@ -252,6 +265,7 @@ cell! {
         complete: bool,
         revision: u64,
         pressed: Option<Gc<Node>>,
+        stream: Option<changes::Stream>,
     }
 }
 
@@ -395,7 +409,7 @@ impl<'a> Tree<'a> {
     /// Returns [`Error::Limit`] if the index or root cannot be allocated.
     pub fn new(cx: &'a Context) -> Result<Self> {
         let heap = cx.heap();
-        let handle = heap.try_alloc(Index::new(heap.list_of(), 0, false, 0, None))?;
+        let handle = heap.try_alloc(Index::new(heap.list_of(), 0, false, 0, None, None))?;
         let index = handle.borrow().ok_or(Error::Limit)?;
         let root = Node::new(
             index.allocate_ordinal()?, 0, None, heap.list_of(), Shared::new(Data::Document), 1, Value::undefined(),
@@ -473,6 +487,9 @@ impl<'a> Tree<'a> {
         ))?;
         nodes.push(heap, node)?;
         self.node(self.current)?.children.get().push(heap, node)?;
+        if self.index.complete.get() && let Some(stream) = self.index.stream.get() {
+            stream.get().set(None);
+        }
         self.index.complete.set(false);
         if enter { self.current = number; }
         Ok(())
