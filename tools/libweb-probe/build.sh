@@ -12,7 +12,18 @@ done
 root=$(realpath "${1:?pass the Ladybird checkout}")
 build=$root/Build/release
 deps=$root/Build/release-deps/x64-linux-dynamic
+test "$#" -le 2 || fail "expected checkout and at most one variant"
+mode=${2:-}
 out=${TMPDIR:?set TMPDIR to checkout scratch}/libweb-probe
+fonts="file://$build/share/Lagom/fonts"
+if [ "$mode" = --static-page ]; then
+    : "${CPU_SLOT_COUNT:?run under agent-admit and cpu-slot}"
+    test "$(hostname)" = threadripper || fail "static page requires Threadripper"
+    case "$TMPDIR" in /*/.work/tmp|*/.work/tmp/*) ;; *) fail "expected absolute checkout scratch" ;; esac
+    command -v llvm-ar >/dev/null || fail "missing llvm-ar"
+    out=$TMPDIR/libweb-static
+    fonts=resource://manganese/fonts
+fi
 script=$(realpath "$0")
 src=$(dirname "$script")
 revision=$(git -C "$root" rev-parse HEAD)
@@ -25,13 +36,21 @@ for file in "$root/Tests/LibWeb/TestInlineStyle.cpp" "$root/Tests/LibWeb/TestPag
     "$build/share/Lagom/fonts/SerenitySans-Regular.ttf" "$deps/include" "$deps/lib"; do
     test -r "$file" || fail "missing prerequisite $file"
 done
-for library in web gc gfx ipc core url ak; do
-    test -r "$build/lib/liblagom-$library.so" || fail "missing liblagom-$library"
-done
+if [ "$mode" != --static-page ]; then
+    for library in web gc gfx ipc core url ak; do
+        test -r "$build/lib/liblagom-$library.so" || fail "missing liblagom-$library"
+    done
+fi
 
 # Reject command strings requiring shell interpretation before splitting.
 mkdir -p "$out"
-cd "$out"
+if [ "$mode" = --static-page ]; then
+    stage=$(mktemp -d "$out/build.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    cd "$stage"
+else
+    cd "$out"
+fi
 cxx=$(command -v clang++)
 compile() {
     unit=$1
@@ -42,21 +61,23 @@ compile() {
         --arg unit "$unit" --arg object "$object" -f "$src/flags.jq" \
         "$build/compile_commands.json" > flags || fail "unexpected $unit compile command"
     while IFS= read -r argument; do
+        if [ "$mode" = --static-page ]; then
+            case "$argument" in -DUSE_VULKAN=1|-DSK_VULKAN|-DUSE_FONTCONFIG=1|-DSK_FONTMGR_FCI_AVAILABLE|-DSK_FONTMGR_FONTCONFIG_AVAILABLE) continue ;; esac
+        fi
         set -- "$@" "$argument"
     done < flags
     "$cxx" "$@" -fPIC -c "$src/$probe.cpp" -o "$probe.o"
 }
 
-test "$#" -le 2 || fail "expected checkout and at most one variant"
 rpath=$build/lib:$deps/lib
 web=-llagom-web
 raster=
 name="web-probe"
-mode=${2:-}
 case $mode in
     '') set -- ;;
     --requests) set -- ;;
     --pixels) raster=raster; set -- -DLB_PIXELS ;;
+    --static-page) raster=local-raster; set -- -DLB_PIXELS -DLB_LOCAL_PIXELS -DLB_REQUESTS ;;
     --local-pixels|--local-page)
         variant=$TMPDIR/libweb-variant
         case "$variant" in
@@ -69,7 +90,7 @@ case $mode in
         rpath=$variant:$rpath
         raster=local-raster
         set -- -DLB_PIXELS -DLB_LOCAL_PIXELS ;;
-    *) fail "expected --pixels, --requests, --local-pixels or --local-page" ;;
+    *) fail "expected --pixels, --requests, --local-pixels, --local-page or --static-page" ;;
 esac
 case $mode in
     --requests|--local-page) set -- "$@" -DLB_REQUESTS ;;
@@ -77,17 +98,24 @@ esac
 compile_web() {
     compile Tests/LibWeb/TestInlineStyle.cpp Tests/LibWeb/CMakeFiles/TestLibWeb.dir/TestInlineStyle.cpp.o "$@"
 }
-compile_web probe -DLB_FONT_URI="\"file://$build/share/Lagom/fonts\"" "$@"
+compile_web probe -DLB_FONT_URI="\"$fonts\"" "$@"
 set --
 if [ -n "$raster" ]; then
+    compile Services/Compositor/ConnectionFromWebContent.cpp \
+        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster"
+    if [ "$mode" = --static-page ]; then
+        compile_web requests
+        compile_web inspect-page
+        llvm-ar rcs libweb-probe.a probe.o "$raster.o" requests.o inspect-page.o
+        mv libweb-probe.a "$out/"
+        exit 0
+    fi
     name="web-probe-pixels"
     service=$build/lib/libcompositorservice.a
     core=$build/cargo/build/x86_64-unknown-linux-musl/release/libcompositor_core.a
     for archive in "$service" "$core"; do
         test -r "$archive" || fail "missing compositor archive $archive"
     done
-    compile Services/Compositor/ConnectionFromWebContent.cpp \
-        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster"
     set -- "$raster.o" -Wl,--exclude-libs,ALL "$service" "$core" \
         -llagom-compositing -llagom-webcommon -llagom-mediacodecs -llagom-platformfeatures \
         -llagom-threading -lharfbuzz -lfreetype -licuuc -llibEGL_angle -llibGLESv2_angle \

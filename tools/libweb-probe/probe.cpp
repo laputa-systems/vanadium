@@ -20,6 +20,7 @@
 #include <AK/ByteBuffer.h>
 #include <Tests/LibWeb/TestPageClient.h>
 #include <LibCore/EventLoop.h>
+#include <LibGC/HeapRegion.h>
 #include <LibGC/Root.h>
 #include <LibGfx/Font/FontDatabase.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
@@ -61,7 +62,7 @@ static bool opened;
 
 int lb_initialize()
 {
-    if (initialized || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1)
+    if (initialized || !gc_card_table || setenv("LIBJS_JIT", "off", 1) || setenv("LIBWASM_JIT", "off", 1)
         || setenv("LIBGC_MARKER_THREADS", "1", 1))
         return 1;
     initialized = true;

@@ -75,6 +75,10 @@ int main(void)
     CHECK(lb_initialize() == 0);
     char const* markers = getenv("LIBGC_MARKER_THREADS");
     CHECK(markers && !strcmp(markers, "1"));
+    char const* js_jit = getenv("LIBJS_JIT");
+    char const* wasm_jit = getenv("LIBWASM_JIT");
+    CHECK(js_jit && !strcmp(js_jit, "off"));
+    CHECK(wasm_jit && !strcmp(wasm_jit, "off"));
     CHECK(!lb_install_services(NULL));
     CHECK(lb_install_services(service));
     CHECK(!lb_install_services(service));
