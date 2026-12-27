@@ -646,3 +646,79 @@ fn one_shot_and_live_text_share_the_same_geometry_and_pixels() {
     assert_eq!(sink.pixels.as_slice(), page.render_with_text(VIEW, &mut Face).unwrap().as_slice());
     assert_eq!(sink.pixels.as_slice().chunks_exact(4).filter(|pixel| **pixel == [0, 0, 0, 255]).count(), 2);
 }
+
+fn parser_element(tag: &str) -> web_dom::Data {
+    web_dom::Data::Element(web_dom::Element { tag: tag.into(), attributes: Buf::new() })
+}
+
+fn parser_link(href: &str) -> web_dom::Data {
+    let mut attributes = Buf::new();
+    attributes.push(("rel".into(), "stylesheet".into()));
+    attributes.push(("href".into(), href.into()));
+    web_dom::Data::Element(web_dom::Element { tag: "link".into(), attributes })
+}
+
+#[test]
+fn blocking_sheets_survive_insertions_before_an_observed_table() {
+    use web_dom::{Data, InsertionPoint::{AppendTo, BeforeTable}, Tree};
+    let cx = Context::new(8 << 20, true).unwrap();
+    let mut tree = Tree::new(&cx).unwrap();
+    tree.append(parser_element("body")).unwrap();
+    tree.append(parser_element("table")).unwrap();
+    let table = tree.node(tree.current()).unwrap();
+    tree.append(parser_element("td")).unwrap();
+    tree.append(parser_link("a.css")).unwrap();
+    tree.close().unwrap();
+    tree.append(parser_element("script")).unwrap();
+    tree.append(Data::Text("1".into())).unwrap();
+    tree.close().unwrap();
+    tree.checkpoint().unwrap();
+    let mut host = Ordered::new(&cx, [
+        ("a.css", Destination::Style, Ok(Source::Bytes(b"a{}"))),
+        ("b.css", Destination::Style, Ok(Source::Bytes(b"b{}"))),
+        ("c.css", Destination::Style, Ok(Source::Bytes(b"c{}"))),
+        ("d.css", Destination::Style, Ok(Source::Bytes(b"d{}"))),
+    ]);
+    let mut loader = Loader::new(&cx, &mut host, "/doc/index.html", 0).unwrap();
+    loader.requests_left = 4;
+    loader.bytes_left = 12;
+    let mut sheets = Sheets::default();
+    sheets.before_script(&tree, &mut loader).unwrap();
+    tree.close().unwrap();
+    let div = tree.insert_before_table(&table, BeforeTable, parser_element("div")).unwrap();
+    let span = tree.insert_before_table(&table, AppendTo(&div), parser_element("span")).unwrap();
+    tree.insert_before_table(&table, AppendTo(&span), Data::Text("x".into())).unwrap();
+    tree.append(parser_element("td")).unwrap();
+    tree.append(parser_link("b.css")).unwrap();
+    tree.close().unwrap();
+    tree.checkpoint().unwrap();
+    sheets.before_script(&tree, &mut loader).unwrap();
+    assert_eq!((loader.requests_left, loader.bytes_left), (2, 6));
+    tree.append(parser_link("c.css")).unwrap();
+    tree.close().unwrap();
+    tree.insert_before_table(&table, BeforeTable, parser_link("d.css")).unwrap();
+    while tree.current() != 0 { tree.close().unwrap(); }
+    tree.close().unwrap();
+    sheets.finish(&tree, &mut loader).unwrap();
+    assert_eq!((loader.requests_left, loader.bytes_left), (0, 0));
+    assert_eq!(host.replies.len(), 0);
+}
+
+#[test]
+fn interrupted_table_insertion_takes_priority_over_parser_failure_and_clears_the_stop() {
+    use web_dom::{InsertionPoint, MoveError, Tree};
+    let cx = Context::new(16 << 20, false).unwrap();
+    let mut tree = Tree::new(&cx).unwrap();
+    tree.append(parser_element("body")).unwrap();
+    tree.append(parser_element("table")).unwrap();
+    let table = tree.node(tree.current()).unwrap();
+    tree.checkpoint().unwrap();
+    cx.termination_flag().request();
+    let insertion = tree.insert_before_table(&table, InsertionPoint::BeforeTable, parser_element("div"));
+    assert!(matches!(insertion, Err(MoveError::Stopped)));
+    let result = insertion.map(|_| tree).map_err(|_| Error::from(web_dom::Error::Limit));
+    assert_eq!(live::parsed(&cx, result).unwrap_err(), Error::Interrupted);
+    assert_eq!(cx.take_stop(), None);
+    let mut host = Ordered::new(&cx, []);
+    Page::load(&cx, "/doc/index.html", b"<body>clean", &mut host).unwrap();
+}

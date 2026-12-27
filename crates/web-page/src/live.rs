@@ -1,5 +1,5 @@
 use super::{Destination, Error, Host, Loader, NavigatorIdentity, NetworkError, Source, TextRequest, TextResponse,
-    Viewport, scripts, sheets};
+    Sheets, Viewport, scripts};
 use super::report::Report;
 use super::scripts::Scripts;
 use super::text::{Font, Masks};
@@ -14,6 +14,13 @@ mod scroll;
 pub(super) struct Loaded<'a> {
     pub(super) tree: web_dom::Tree<'a>,
     styles: web_css::Styles,
+}
+
+// A failed checked insertion can report a parser limit while leaving the
+// underlying interruption pending. Acknowledge it before returning either tree or error.
+pub(super) fn parsed<'a>(cx: &Context, result: Result<web_dom::Tree<'a>, Error>) -> Result<web_dom::Tree<'a>, Error> {
+    scripts::poll(cx)?;
+    result
 }
 
 enum Delivery<'a> { OneShot(Option<&'a Report>), Live(NavigatorIdentity<'a>) }
@@ -55,8 +62,7 @@ impl<'a> Loaded<'a> {
             Scripts::with_identity(cx, tree, identity, hooks, storage, address.as_deref())
         };
         let mut loader = Loader::new(cx, host, path, bytes.len())?;
-        let mut styles = web_css::Styles::default();
-        let mut next = 1;
+        let mut sheets = Sheets::default();
         let tree = web_html::parse_with_events(cx, bytes, |tree, event| -> Result<(), Error> {
             let source = match event {
                 web_html::ParseEvent::DocumentStart => {
@@ -71,8 +77,7 @@ impl<'a> Loaded<'a> {
                 web_html::ParseEvent::Script(source) => source,
             };
             // Finish blocking sheets in source order before entering the window.
-            sheets(tree, next, &mut loader, &mut styles)?;
-            next = tree.count();
+            sheets.before_script(tree, &mut loader)?;
             let external;
             let (text, binding) = match source {
                 web_html::Script::Inline(text) => (text, None),
@@ -96,8 +101,9 @@ impl<'a> Loaded<'a> {
             window.execute(cx, text, binding)?;
             if let Some(report) = report { report.deliver(cx, loader.host)?; }
             Ok(())
-        })?;
-        sheets(&tree, next, &mut loader, &mut styles)?;
+        });
+        let tree = parsed(cx, tree)?;
+        let styles = sheets.finish(&tree, &mut loader)?;
         if scripts.is_none() && matches!(delivery, Delivery::Live(_)) {
             scripts = Some(initialize(&tree)?);
         }
