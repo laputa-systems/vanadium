@@ -16,6 +16,12 @@ impl Flow {
 
     pub(crate) fn fostering(&self) -> bool { self.tables.foster.is_some() }
 
+    pub(in crate::flow) fn foster_key(&self) -> Option<NonZeroU32> { self.tables.foster }
+
+    pub(in crate::flow) fn foster_boundary(&self, tree: &Tree<'_>, number: usize) -> Result<bool> {
+        Ok(tree.node(self.table_number(tree)?)?.parent() == Some(number))
+    }
+
     pub(crate) fn append_content(&mut self, tree: &mut Tree<'_>, data: Data) -> Result<()> {
         if self.fostering() { self.insert_foster(tree, data) } else { tree.append(data) }
     }
@@ -49,8 +55,7 @@ impl Flow {
     }
 
     // Only pop after finding the matching element. A table token clears
-    // the entire branch. Reconstructing formatting across that boundary
-    // requires the list of active formatting elements.
+    // the entire branch. Formatting tokens remain available for reconstruction.
     fn pop_foster(&mut self, tree: &Tree<'_>, target: Option<&str>) -> Result<bool> {
         let mut key = self.tables.foster;
         let owner = tree.node(self.table_number(tree)?)?.parent().ok_or(Limit)?;
@@ -63,12 +68,11 @@ impl Flow {
             key = Self::foster_parent(tree, number, owner)?;
             let current_kind = kind(name)?;
             if target == Some(name) || (target_kind == Some(Kind::Heading) && current_kind == Kind::Heading) {
+                self.formatting.popped(current)?;
                 self.tables.foster = key;
                 return Ok(true);
             }
-            if current_kind == Kind::Formatting {
-                return Err(Unsupported("active formatting reconstruction"));
-            }
+            if key.is_none() && target.is_none() { self.formatting.popped(current)?; }
             if current_kind.special() && target_kind == Some(Kind::Inline) { return Ok(false); }
         }
         if target.is_none() { self.tables.foster = None; }
@@ -92,8 +96,7 @@ impl Flow {
                     if kind(name)? == Heading { self.pop_foster(tree, Some(name))?; }
                 }
             }
-            Inline | Leaf => {}
-            Formatting if tag != "a" => {}
+            Inline | Leaf | Formatting => {}
             _ => return Err(Unsupported("table foster element scope")),
         }
         Ok(())
@@ -107,7 +110,10 @@ impl Flow {
     }
 
     pub(crate) fn body_text(&mut self, cx: &Context, tree: &mut Tree<'_>, mut text: String) -> Result<()> {
-        if !self.restricted_table_parent(tree)? { return self.text(text); }
+        if !self.restricted_table_parent(tree)? {
+            if !text.is_empty() { self.reconstruct(cx, tree, false)?; }
+            return self.text(text);
+        }
         // The tokenizer returns one contiguous run, including all decoded
         // character references. Move the entire run if any character is
         // non-space. Column groups instead consume their leading spaces.
@@ -122,6 +128,7 @@ impl Flow {
             }
         }
         self.flush(tree)?;
+        self.reconstruct(cx, tree, true)?;
         let (parent, at) = if let Some(key) = self.tables.foster {
             let parent = tree.parser_position(key)?;
             (parent, tree.node(parent)?.end())

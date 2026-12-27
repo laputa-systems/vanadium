@@ -336,12 +336,13 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     "input" if element.attr("type").is_some_and(|value| value.eq_ignore_ascii_case("hidden"))
                         && flow.restricted_table_parent(&tree)? => {}
                     _ if mode == Body => {
-                        start = flow.start(&mut tree, &tag, doctype)?;
+                        start = flow.start(cx, &mut tree, &tag, doctype)?;
                         if matches!(start, flow::Start::Ignore) { continue; }
                     }
                     _ => return Err(Unsupported("HTML element or insertion mode").into()),
                 }
                 flow.flush(&mut tree)?;
+                if flow::formatting_tag(&tag) { flow.remember_formatting(&tree, &element)?; }
                 if matches!(start, flow::Start::Foster) || flow.fostering() {
                     flow.insert_foster(&mut tree, Data::Element(element))?;
                 } else {
