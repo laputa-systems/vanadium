@@ -314,6 +314,18 @@ effects and prevent a valid open. The test rejects that batch, an
 extra script and an extra code unit. It then opens at both limits.
 LibWeb runs the scripts before parsing and preserves a microtask
 and the next script after an exception.
+
+The facade installs each document in a fresh page. Before any
+preload can run it puts the document URL and origin on that page's
+active history entry and initializes the Navigation API from this
+one entry. Previously a read of `navigation.currentEntry` in the
+React 17 TodoMVC application stopped the renderer. `--scripts`
+reproduced the assertion from a preload. It now checks that the
+same object survives parsing at index zero, with the right URL,
+one Navigation API entry and a history length of one. Cross-document
+navigation still belongs to the host. This covers the initial entry
+only.
+
 `lb_execute` on an open page distinguishes an exception from invalid
 input and discards the completion value. An object with an observable
 string conversion checks that the call never reads it as text.
@@ -324,6 +336,7 @@ as direct execution.
 The [static browser checks](https://github.com/laputa-systems/manganese/blob/f9f7ecf8/oracle/harness/engine-page/check-static.sh#L34)
 run `navigation --opaque` with the page environment. Opening a
 hostless data document must preserve its URL and opaque origin.
+Its current entry is null and its exposed entry list stays empty.
 Asking LibURL for the serialized host before checking the scheme
 tripped its missing-host assertion during the storage and crawler
 journeys. Only the HTTP branch needs a host.

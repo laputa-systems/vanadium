@@ -110,7 +110,8 @@ static int document_scripts(void)
     CHECK(!lb_open_with_scripts(INPUT("empty"), NULL, 1));
     CHECK(!lb_open_with_scripts(INPUT("empty"), malformed, 2));
     struct lb_span scripts[129] = {
-        { INPUT("var seen = document.documentElement ? 'wrong' : 'empty'; queueMicrotask(()=>seen+='M')") },
+        { INPUT("var entry = navigation.currentEntry;"
+            "var seen = document.documentElement ? 'wrong' : 'empty'; queueMicrotask(()=>seen+='M')") },
         { INPUT("seen += 'B'; throw 2") },
         { INPUT("") },
         { INPUT("seen += 'C'") },
@@ -128,6 +129,13 @@ static int document_scripts(void)
     scripts[4].length = available;
     struct lb_page* page = lb_open_with_scripts(INPUT("<!doctype html><script>seen += 'P'</script>"), scripts, 128);
     CHECK(page);
+    uint8_t url[96];
+    size_t length;
+    CHECK(lb_eval(page, INPUT("entry && entry === navigation.currentEntry && entry === navigation.entries()[0]"
+        " && entry.index === 0 && navigation.entries().length === 1 && history.length === 1 && entry.url"),
+        url, sizeof(url), &length) == 0);
+    const char* expected = "http://127.0.0.1:8080/start";
+    CHECK(length == strlen(expected) && !memcmp(url, expected, length));
     CHECK(lb_execute(page, (struct lb_span) { padding, sizeof(padding) }) == 1);
     CHECK(lb_execute(page, (struct lb_span) { padding, sizeof(padding) - 1 }) == 0);
     CHECK(lb_execute(page, (struct lb_span) { INPUT("seen += 'A'; throw 3") }) == 2);
@@ -154,6 +162,9 @@ static int opaque_document(void)
     CHECK(lb_eval(page, INPUT("location.origin + '|' + document.URL"), result, sizeof(result), &n) == 0);
     const char* expected = "null|data:text/html,<title>Opaque</title>";
     CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    CHECK(lb_eval(page, INPUT("String(navigation.currentEntry === null && navigation.entries().length === 0)"),
+        result, sizeof(result), &n) == 0);
+    CHECK(n == 4 && !memcmp(result, "true", n));
     lb_close(page);
     puts("PASS opaque document");
     return 0;
