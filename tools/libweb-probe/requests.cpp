@@ -9,7 +9,10 @@
 #include "requests.h"
 #ifdef LB_MANUAL_TICK
 #    include <LibWebCommon/HighResolutionTime/Clocks.h>
+#    include <math.h>
 extern "C" void lb_fire_expired_timers();
+extern "C" uint32_t lb_next_timer_delay();
+static constexpr double frame_interval = 1000.0 / 60;
 #endif
 #include <AK/ByteBuffer.h>
 #include <AK/Utf8View.h>
@@ -253,8 +256,10 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
     lb_fire_expired_timers();
     auto& loop = Web::HTML::main_thread_event_loop();
     auto now = Web::HighResolutionTime::unsafe_shared_current_time();
-    if (now - loop.last_render_opportunity_time() >= 1000.0 / 60)
+    if (now - loop.last_render_opportunity_time() >= frame_interval) {
+        frame_requested(*open_document(page)) = false;
         loop.rendering_opportunity(now, Web::HTML::EventLoop::RenderingOpportunitySource::Manual);
+    }
 #endif
     pump();
     if (!pending.has_value() || pending->taken)
@@ -267,6 +272,30 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
     pending->taken = true;
     return 0;
 }
+
+#ifdef LB_MANUAL_TICK
+int lb_next_wake(lb_page* page, uint32_t* milliseconds)
+{
+    auto* document = open_document(page);
+    if (!document || !milliseconds)
+        return 1;
+    auto& loop = Web::HTML::main_thread_event_loop();
+    if ((pending.has_value() && pending->aborted) || Core::ThreadEventQueue::current().has_pending_events()
+        || !loop.task_queue().is_empty() || !loop.microtask_queue_empty()) {
+        *milliseconds = 1;
+        return 0;
+    }
+    auto delay = lb_next_timer_delay();
+    if (frame_requested(*document)) {
+        auto elapsed = Web::HighResolutionTime::unsafe_shared_current_time() - loop.last_render_opportunity_time();
+        auto frame = static_cast<uint32_t>(ceil(clamp(frame_interval - elapsed, 1.0, frame_interval)));
+        if (!delay || frame < delay)
+            delay = frame;
+    }
+    *milliseconds = delay;
+    return 0;
+}
+#endif
 
 int lb_check_request(lb_page* page, uint64_t serial, int* active)
 {

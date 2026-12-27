@@ -199,6 +199,7 @@ pub enum Error {
     InvalidStorageLength,
     InvalidReference,
     InvalidStatus,
+    ZeroWakeDelay,
     InvalidCounters,
     InvalidHeapUsage,
     InvalidWorldSlot,
@@ -242,6 +243,7 @@ impl fmt::Display for Error {
             Self::InvalidStorageLength => "storage key count exceeds the limit",
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidStatus => "invalid response status",
+            Self::ZeroWakeDelay => "zero page wake delay",
             Self::InvalidCounters => "invalid document counters",
             Self::InvalidIdentity(error) => return error.fmt(f),
             Self::InvalidHeapUsage => "invalid heap usage",
@@ -436,7 +438,7 @@ pub enum ToPage {
     CookieFailed { id: NonZeroU64, serial: NonZeroU32, reason: CookieFailure },
     /// Complete the page's synchronous localStorage operation.
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
-    /// Take one queued GET. Expect [FromPage::Request] or [FromPage::Idle].
+    /// Take one queued GET. Expect [FromPage::Request], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Check a taken GET without completing it or authorizing any transfer.
     CheckRequest { id: NonZeroU64, serial: NonZeroU64 },
@@ -516,8 +518,12 @@ pub enum FromPage {
     /// A queued GET. The browser resolves the untrusted reference and
     /// enforces policy. The serial is scoped to this page.
     Request { id: NonZeroU64, serial: NonZeroU64, reference: String },
-    /// No request was queued when the page handled [ToPage::TakeRequest].
+    /// No queued GET or scheduled work. Cancel any previous wake for this page.
     Idle { id: NonZeroU64 },
+    /// No queued GET. Ask the browser to send [ToPage::TakeRequest] again after
+    /// a relative delay. This replaces any earlier hint for this document.
+    /// The browser owns the clock, coalesces hints and may defer background work.
+    WakeAfter { id: NonZeroU64, milliseconds: NonZeroU32 },
     /// Acknowledge [ToPage::Response] or [ToPage::NetworkError].
     Completed { id: NonZeroU64 },
     /// Echo the serial from [`ToPage::CheckRequest`] with the current state.
@@ -701,7 +707,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
-            | Self::Request { id, .. } | Self::Idle { id } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::Request { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::AddressSet { id } | Self::LocalStorage { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
@@ -761,7 +767,7 @@ impl FromPage {
             },
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::WorldCreated { .. }
-            | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::Idle { .. } | Self::Completed { .. }
+            | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
             | Self::AddressSet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
@@ -843,7 +849,7 @@ impl FromPage {
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
-            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::Failed { .. })
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })

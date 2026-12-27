@@ -1,3 +1,7 @@
+#ifdef LB_MANUAL_TICK
+#    define _POSIX_C_SOURCE 200809L
+#    include <time.h>
+#endif
 #include "probe.h"
 #include <stdio.h>
 #include <string.h>
@@ -77,6 +81,10 @@ int main(void)
     EVAL("send('/next')", "error:0");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id > other);
     EVAL("xhr.abort(); target.textContent", "aborted");
+#ifdef LB_MANUAL_TICK
+    uint32_t delay = 0;
+    CHECK(lb_next_wake(page, &delay) == 0 && delay == 1);
+#endif
     CHECK(lb_check_request(page, id, &active) == 0 && !active);
     CHECK(lb_response(page, id, 200, INPUT("late")) == 0);
     CHECK(lb_check_request(page, id, &active) == 1);
@@ -100,7 +108,28 @@ int main(void)
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);
     CHECK(n == strlen("/stock?item=coffee") && !memcmp(result, "/stock?item=coffee", n));
     CHECK(lb_network_error(page, id) == 0);
+#ifdef LB_MANUAL_TICK
+    CHECK(lb_next_wake(page, NULL) == 1);
+    EVAL("let frames=0; requestAnimationFrame(()=>++frames); String(frames)", "0");
+    CHECK(lb_next_wake(page, &delay) == 0 && delay > 0 && delay <= 17);
+    for (unsigned i = 0; i < 24 && delay && delay <= 50; ++i) {
+        struct timespec pause = { .tv_nsec = delay * 1000000L };
+        CHECK(nanosleep(&pause, NULL) == 0);
+        CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id && !n);
+        CHECK(lb_next_wake(page, &delay) == 0);
+    }
+    EVAL("String(frames)", "1");
+    CHECK(!delay || delay > 50);
+    EVAL("const alarm=setTimeout(()=>++frames,30); 'armed'", "armed");
+    CHECK(lb_next_wake(page, &delay) == 0 && delay && delay <= 30);
+    EVAL("clearTimeout(alarm); 'cleared'", "cleared");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    CHECK(lb_next_wake(page, &delay) == 0);
+#endif
     lb_close(page);
+#ifdef LB_MANUAL_TICK
+    CHECK(lb_next_wake(page, &delay) == 1);
+#endif
     puts("PASS");
     return 0;
 }
