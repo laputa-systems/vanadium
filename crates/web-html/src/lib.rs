@@ -37,7 +37,7 @@ fn current_is(tree: &Tree<'_>, tag: &str) -> Result<bool> {
     Ok(matches!(&*tree.node(tree.current())?.data(), Data::Element(element) if element.tag == tag))
 }
 
-// The tree is append-only in preorder. A late stylesheet can still be inserted
+// Outside tables we append in preorder. A late stylesheet can still be inserted
 // in head, and trailing whitespace still belongs to body. Buffer their siblings
 // until no more children can arrive.
 #[derive(Default)]
@@ -228,7 +228,10 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
             other => other,
         };
         let after_pre = std::mem::take(&mut skip_newline);
-        if flow.in_table() { flow.prepare_table_token(&mut tree, &token)?; }
+        if flow.in_table() {
+            cx.poll().map_err(|_| Limit)?;
+            flow.prepare_table_token(&mut tree, &token)?;
+        }
         match token {
             Token::Doctype if mode == BeforeHtml && !doctype => {
                 tree.append(Data::Doctype)?;
@@ -240,7 +243,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                 match mode {
                     AfterHead | AfterBody => siblings.push(Data::Comment(comment))?,
                     AfterHtml => trailing.push(Data::Comment(comment))?,
-                    _ => tree.append(Data::Comment(comment))?,
+                    _ => flow.append_content(&mut tree, Data::Comment(comment))?,
                 }
             }
             Token::Text(mut text) => {
@@ -263,7 +266,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
                 match mode {
-                    Body => flow.text(text)?,
+                    Body => flow.body_text(cx, &mut tree, text)?,
                     AfterHead => siblings.push(Data::Text(text))?,
                     _ => tree.append(Data::Text(text))?,
                 }
@@ -306,7 +309,7 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     ensure_body(&mut tree, &mut mode, &mut siblings)?;
                 }
                 let mut external = None;
-                let mut insert_closed = false;
+                let mut start = flow::Start::Insert;
                 match tag.as_str() {
                     "html" if mode == BeforeHtml => mode = BeforeHead,
                     "head" if mode == BeforeHead => mode = Head,
@@ -330,27 +333,30 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     "input" if element.attr("type").is_some_and(|value| value.eq_ignore_ascii_case("image")) => {
                         return Err(Unsupported("image input").into());
                     }
+                    "input" if element.attr("type").is_some_and(|value| value.eq_ignore_ascii_case("hidden"))
+                        && flow.restricted_table_parent(&tree)? => {}
                     _ if mode == Body => {
-                        match flow.start(&mut tree, &tag, doctype)? {
-                            flow::Start::Ignore => continue,
-                            flow::Start::InsertClosed => insert_closed = true,
-                            flow::Start::Insert => {}
-                        }
+                        start = flow.start(&mut tree, &tag, doctype)?;
+                        if matches!(start, flow::Start::Ignore) { continue; }
                     }
                     _ => return Err(Unsupported("HTML element or insertion mode").into()),
                 }
                 flow.flush(&mut tree)?;
-                tree.append(Data::Element(element))?;
+                if matches!(start, flow::Start::Foster) || flow.fostering() {
+                    flow.insert_foster(&mut tree, Data::Element(element))?;
+                } else {
+                    tree.append(Data::Element(element))?;
+                }
                 skip_newline = matches!(tag.as_str(), "pre" | "listing");
-                if void(&tag) || insert_closed {
-                    tree.close()?;
+                if void(&tag) || matches!(start, flow::Start::InsertClosed) {
+                    flow.close_content(&mut tree)?;
                 } else if tag == "script" {
                     let data = token::script(&mut input)?;
                     let text = match data {
                         token::ScriptData::Closed(text) | token::ScriptData::Eof(text) => text,
                     };
-                    if !text.is_empty() { tree.append(Data::Text(text.into()))?; }
-                    tree.close()?;
+                    if !text.is_empty() { flow.append_content(&mut tree, Data::Text(text.into()))?; }
+                    flow.close_content(&mut tree)?;
                     let source = match (data, external.as_deref()) {
                         (token::ScriptData::Eof(_), _) => None,
                         (_, Some(reference)) => Some(Script::External(reference)),
@@ -364,8 +370,8 @@ pub fn parse_with_events<'a, E: From<web_dom::Error>>(
                     }
                 } else if raw_text(&tag) || matches!(tag.as_str(), "title" | "textarea") {
                     let text = token::raw(&mut input, &tag)?;
-                    if !text.is_empty() { tree.append(Data::Text(text))?; }
-                    tree.close()?;
+                    if !text.is_empty() { flow.append_content(&mut tree, Data::Text(text))?; }
+                    flow.close_content(&mut tree)?;
                 }
             }
         }
