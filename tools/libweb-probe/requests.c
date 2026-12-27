@@ -24,6 +24,17 @@ static bool reject_resource(uint32_t kind, const uint8_t* path, size_t size, voi
     return false;
 }
 
+#ifdef LB_MANUAL_TICK
+static int reject_image(const uint8_t* bytes, size_t size, uint32_t* width, uint32_t* height)
+{
+    (void)bytes;
+    (void)size;
+    (void)width;
+    (void)height;
+    return -1;
+}
+#endif
+
 static int overlap(bool named)
 {
     uint8_t result[4096];
@@ -31,6 +42,13 @@ static int overlap(bool named)
     size_t n;
     int active;
     CHECK(lb_initialize() == 0 && lb_install_resources(reject_resource));
+#ifdef LB_MANUAL_TICK
+    CHECK(!lb_install_image_decoder(NULL));
+    if (!named) {
+        CHECK(lb_install_image_decoder(reject_image));
+        CHECK(!lb_install_image_decoder(reject_image));
+    }
+#endif
     if (named) {
         CHECK(lb_address(INPUT("http://localhost.invalid:8000/menu")) == 1);
         CHECK(lb_address(INPUT("http://localhost.:8000/menu")) == 1);
@@ -38,6 +56,9 @@ static int overlap(bool named)
         CHECK(lb_address(INPUT("http://user@localhost:8000/menu")) == 1);
         CHECK(lb_address(INPUT("https://localhost:8000/menu")) == 1);
         CHECK(lb_address(INPUT("http://localhost:8000/menu")) == 0);
+#ifdef LB_MANUAL_TICK
+        CHECK(!lb_install_image_decoder(reject_image));
+#endif
     } else {
         CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
     }

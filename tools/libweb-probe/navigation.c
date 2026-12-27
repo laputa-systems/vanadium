@@ -147,6 +147,25 @@ static int document_scripts(void)
     size_t n;
     CHECK(lb_eval(page, INPUT("typeof leaked === 'undefined' ? seen : 'leak'"), result, sizeof(result), &n) == 0);
     CHECK(n == strlen("emptyMBCPAD") && !memcmp(result, "emptyMBCPAD", n));
+#ifdef LB_MANUAL_TICK
+    CHECK(lb_eval(page, INPUT("var link = document.createElement('a'), changes = [];"
+        "addEventListener('hashchange', e => changes.push(e.newURL));"
+        "link.href = '#review'; document.body.appendChild(link); link.click(); location.hash"),
+        url, sizeof(url), &length) == 0);
+    uint64_t serial;
+    CHECK(lb_take_request(page, &serial, url, sizeof(url), &length) == 0 && !serial);
+    CHECK(lb_eval(page, INPUT("[location.hash, history.length, navigation.entries().length,"
+        "navigation.currentEntry.index, entry === navigation.currentEntry, changes.length,"
+        "changes[0] === location.href, navigation.currentEntry.url === location.href].join('|')"),
+        url, sizeof(url), &length) == 0);
+    expected = "#review|2|2|1|false|1|true|true";
+    CHECK(length == strlen(expected) && !memcmp(url, expected, length));
+    CHECK(lb_eval(page, INPUT("history.replaceState(7, '', '#replace'); history.pushState(9, '', '#push');"
+        "[location.hash, history.state, history.length, navigation.entries().length,"
+        "navigation.currentEntry.index, changes.length].join('|')"), url, sizeof(url), &length) == 0);
+    expected = "#push|9|3|3|2|1";
+    CHECK(length == strlen(expected) && !memcmp(url, expected, length));
+#endif
     lb_close(page);
     CHECK(lb_execute(page, scripts[0]) == 1);
     puts("PASS document-start scripts");

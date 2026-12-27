@@ -1,7 +1,7 @@
 
 pub(crate) fn decode_local_frame(bytes: &[u8]) -> Option<ImageFrameHandle> {
     unsafe extern "C" {
-        fn lb_local_image(bytes: *const u8, size: usize) -> *mut c_void;
+        unsafe fn lb_local_image(bytes: *const u8, size: usize) -> *mut c_void;
     }
     // SAFETY: the synchronous decoder borrows the slice only for this call.
     let frame = NonNull::new(unsafe { lb_local_image(bytes.as_ptr(), bytes.len()) })?;

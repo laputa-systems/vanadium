@@ -261,6 +261,15 @@ The local pixel file never travels on a page socket. Missing, rejected
 or undecodable resources still prevent both screenshot paths. A new
 process starts with a fresh document and no registrations.
 
+Manganese's `oracle/harness/engine-page/replay.sh --static` appends
+`local-image.rs` to LibWeb's `decoded_image_data.rs` before applying
+`image.patch`. Setting `PROBE` to this directory selects both halves
+of the interface. The standalone C request checks reject missing,
+duplicate and late registration. Run Manganese's `journey.py --case png`
+with the resulting browser to test real PNG and indexed pixels, bad
+bytes, MIME mismatches and missing responses. Vanadium's Cargo tests
+alone do not build the donor bindings.
+
 On Threadripper use the same system-allocator checkout and wrappers as
 for local replay. This Linux build uses GNU patch (verified with 2.8.1)
 to apply the test client change with no fuzz. `sh tools/libweb-probe/build.sh "$LADYBIRD" --static-page`
@@ -420,6 +429,25 @@ with this test. It checks the indexed path with repeated symbol and
 object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
+
+### Same-document history
+
+The static page replaces its blank entry with the loaded URL and
+origin and gives the document that entry before startup scripts.
+Without a latest entry LibWeb expects the document to be the initial
+blank one on the first fragment navigation.
+
+LibWeb changes the active entry and the script-visible history. For
+that same navigable and document the page client records the step,
+current entry and count, then completes the operation so the executor
+can release its pending entry. No Hub is running. Traversal and a
+new document still need a browser decision. Do not treat the current
+page's pixels as a completed unsupported navigation.
+
+Run the static `navigation --scripts` check for the initial entry, a
+fragment link, its one hashchange without a network request, and a
+replace followed by a push. The page starts with one history entry.
+Compare length changes in browsers that start with a different count.
 
 ### Reading the live document
 

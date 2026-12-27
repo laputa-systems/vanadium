@@ -9,6 +9,8 @@
 #include <AK/ScopeGuard.h>
 #ifdef LB_MANUAL_TICK
 #    include <LibGC/BlockDescriptor.h>
+#    include <LibWeb/HTML/History.h>
+#    include <LibWeb/HTML/HistoryExecutor.h>
 #    include <LibWeb/Loader/ResourceLoader.h>
 #    include <LibWebCommon/HTML/NavigationPopulationRequest.h>
 #endif
@@ -76,6 +78,27 @@ void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target,
 {
     navigation_rejected = true;
     target.navigation_ended(id);
+}
+
+void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessId id, Web::HistoryOperationParameters parameters)
+{
+    auto* update = parameters.get_pointer<Web::FinalizeSameDocumentNavigationHistoryOperationParameters>();
+    if (!update || !active.traversable || !active.document || active.traversable->id() != update->navigable_id || active.document->id() != update->document_id) {
+        navigation_rejected = true;
+        return;
+    }
+
+    // LibWeb already applied the same-document update. Settle its pending entry without a Hub.
+    auto entry = active.traversable->active_session_history_entry();
+    auto history = active.document->history();
+    if (!entry || entry != active.document->latest_entry() || history->index() > INT32_MAX) {
+        navigation_rejected = true;
+    } else {
+        entry->set_step(static_cast<int>(history->index()));
+        active.traversable->set_current_session_history_entry(entry);
+        active.traversable->set_session_history_entry_count(history->length());
+    }
+    page().history_executor().complete_ui_history_operation(id, Empty {}, {});
 }
 #endif
 
@@ -207,6 +230,7 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
     if (initialize_entry) {
         entry->set_url(active.document->url());
         entry->document_state()->set_origin(active.document->origin());
+        active.document->set_latest_entry(entry);
         active.document->set_is_initial_about_blank(false);
         active.traversable->reset_session_history_for_testing();
         lb_begin_loading(*active.document);
