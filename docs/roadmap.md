@@ -99,6 +99,16 @@ test also verified a positive preload and an unknown answer before
 configuration, for another host and after teardown. The browser
 still owns HSTS for real profiles and general network policy.
 
+At `6d8bb47` a [document-start script](../tools/libweb-probe/README.md)
+can read its single history entry before parsing. The React 17
+TodoMVC bundle exposed the missing entry. The regression reproduced
+the same assertion before the fix. The script now sees the same
+entry after parsing and the opaque fixture exposes none. A private
+static browser link exercised React 17, Vue 3, Svelte and vanilla
+JavaScript through submission, completion and clearing. Submission
+used scripted events. The host sent real pointer input for the
+last two steps.
+
 At `cdb363f`, the complete 93004-case JavaScript report matched `38344ee` byte for byte. The same 28349 passed, 64655 remain unsupported and all 178 protected web documents passed. The protocol now distinguishes local storage reads, writes, quota and denied access within one script turn. The browser owns the committed origin.
 
 The parser accepts all 32 top-level helpers and 116 harness scripts. Core ran arithmetic, a function call and an exception under forced collection. It landed with 1603 passing cases protected and three stressed samples. The other 567 cases [wait](../conformance/waiting.tsv) for named features. Every case runs during acceptance.

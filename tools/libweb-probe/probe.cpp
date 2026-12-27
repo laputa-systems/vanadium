@@ -31,10 +31,12 @@
 #include <LibGfx/Font/FontDatabase.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
 #include <LibWeb/CSS/StyleEngineInput.h>
+#include <LibWeb/HTML/DocumentState.h>
 #include <LibWeb/HTML/HTMLDocument.h>
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/XMLSerializer.h>
 #include <LibWebCommon/Page/EventResult.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
@@ -196,7 +198,13 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
     active.document->remove_all_children();
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     if (active.document->url().scheme() == "http"sv || active.document->url().scheme() == "data"sv) {
+        auto entry = active.traversable->active_session_history_entry();
+        if (!entry || !entry->document_state())
+            return nullptr;
+        entry->set_url(active.document->url());
+        entry->document_state()->set_origin(active.document->origin());
         active.document->set_is_initial_about_blank(false);
+        active.traversable->reset_session_history_for_testing();
         lb_begin_loading(*active.document);
     }
 #endif
