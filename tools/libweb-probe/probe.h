@@ -43,6 +43,20 @@ int lb_mouse(struct lb_page* page, double x, double y, unsigned action, unsigned
 // failure, 3 insufficient capacity (*written gives the required size).
 int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
+// requests.sh build only. lb_initialize sets a fixed http://127.0.0.1:8000/
+// document URL before lb_open. Only a single async GET /next is supported.
+// Each host call pumps a bounded number of nonblocking event loop turns.
+// 0 success, 1 invalid input or stale serial. Take returns serial and length
+// zero if idle, or 3 with required length if the path buffer is too short.
+// Check writes 0 after abort, 1 otherwise. Consume each taken serial once
+// with response (HTTP 200..599, <=16 MiB UTF-8) or network error, even if
+// aborted. 204, 205 and 304 require an empty body. A malformed response
+// leaves the request available for retry.
+int lb_take_request(struct lb_page*, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written);
+int lb_check_request(struct lb_page*, uint64_t serial, int* active);
+int lb_response(struct lb_page*, uint64_t serial, unsigned status, const uint8_t* body, size_t length);
+int lb_network_error(struct lb_page*, uint64_t serial);
+
 // Pass NULL after a failed open. The window agent lives until process exit.
 void lb_close(struct lb_page* page);
 

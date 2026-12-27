@@ -1,0 +1,74 @@
+#include "probe.h"
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(test) do { if (!(test)) { fprintf(stderr, "failed line %d: %s\n", __LINE__, #test); return 1; } } while (0)
+#define INPUT(s) ((const uint8_t*)(s)), (sizeof(s) - 1)
+#define EVAL(source, expected) do { \
+    CHECK(lb_eval(page, INPUT(source), result, sizeof(result), &n) == 0); \
+    printf("eval=%.*s\n", (int)n, result); \
+    CHECK(n == sizeof(expected) - 1 && !memcmp(result, expected, n)); \
+} while (0)
+
+int main(void)
+{
+    uint8_t result[512];
+    size_t n;
+    uint64_t id, other;
+    int active;
+    setbuf(stdout, NULL);
+    CHECK(lb_initialize() == 0);
+    puts("initialized");
+    struct lb_page* page = lb_open(INPUT("<!doctype html><div id=x>start</div>"));
+    CHECK(page);
+    EVAL("location.origin + ':' + document.URL", "http://127.0.0.1:8000:http://127.0.0.1:8000/");
+    EVAL("let target=document.getElementById('x'); let xhr;"
+        "function send(path) { xhr=new XMLHttpRequest();"
+        "xhr.onload=()=>{target.textContent=xhr.status+':'+xhr.responseText;"
+        "queueMicrotask(()=>target.dataset.loaded=xhr.status)};"
+        "xhr.onerror=()=>{target.textContent='error:'+xhr.status};"
+        "xhr.onabort=()=>{target.textContent='aborted'};"
+        "xhr.open('GET',path); xhr.send(); return target.textContent }"
+        "send('/next')", "start");
+    CHECK(lb_take_request(page, &id, result, 4, &n) == 3 && n == 5 && !id);
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
+    printf("taken=%.*s\n", (int)n, result);
+    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && !other && !n);
+    CHECK(lb_check_request(page, id, &active) == 0 && active);
+    CHECK(lb_network_error(page, id + 1) == 1);
+    CHECK(lb_response(page, 0, 200, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 199, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 204, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 600, INPUT("wrong")) == 1);
+    CHECK(lb_response(page, id, 200, NULL, 1) == 1);
+    CHECK(lb_response(page, id, 200, result, (16u << 20) + 1) == 1);
+    CHECK(lb_response(page, id, 200, INPUT("\xed\xa0\x80")) == 1);
+    EVAL("target.textContent+':'+xhr.readyState", "start:1");
+    CHECK(lb_response(page, id, 200, INPUT("live π")) == 0);
+    CHECK(lb_network_error(page, id) == 1);
+    CHECK(lb_response(page, id, 200, INPUT("duplicate")) == 1);
+    EVAL("target.textContent+':'+xhr.readyState+':'+target.dataset.loaded", "200:live π:4:200");
+    CHECK(lb_serialize(page, result, sizeof(result), &n) == 0 && n < sizeof(result));
+    result[n] = 0;
+    CHECK(strstr((char*)result, ">200:live π</div>"));
+    EVAL("send('/next')", "200:live π");
+    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && other > id);
+    CHECK(lb_network_error(page, other) == 0);
+    EVAL("target.textContent", "error:0");
+    EVAL("send('/next')", "error:0");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id > other);
+    EVAL("xhr.abort(); target.textContent", "aborted");
+    CHECK(lb_check_request(page, id, &active) == 0 && !active);
+    CHECK(lb_response(page, id, 200, INPUT("late")) == 0);
+    CHECK(lb_check_request(page, id, &active) == 1);
+    EVAL("send('/denied')", "aborted");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    EVAL("target.textContent", "error:0");
+    EVAL("send('/next')", "error:0");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);
+    CHECK(lb_response(page, id, 404, NULL, 0) == 0);
+    EVAL("target.textContent", "404:");
+    lb_close(page);
+    puts("PASS");
+    return 0;
+}

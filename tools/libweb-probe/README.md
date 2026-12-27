@@ -3,8 +3,12 @@
 This standalone experiment tests a C caller against a prebuilt Ladybird
 [1f8ec02](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
 musl checkout. No product build uses it. Run only the trusted in-memory
-fixtures in `smoke.c` and `pixels.c`. The probe provides no sandbox, network service or
-file service for documents.
+fixtures in `smoke.c`, `pixels.c` and `requests.c`. The probe provides
+no sandbox, network service or file service for documents. The
+[optional request experiment](requests.md) uses a fixed loopback origin
+and a host callback to deliver an asynchronous response to Fetch.
+Its event loop, origin setup and resource requirements differ from
+the default probe below.
 
 On Threadripper, set `LADYBIRD` to the absolute checkout path. From this
 worktree with its scratch directory in place, run
