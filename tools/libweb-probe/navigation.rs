@@ -63,8 +63,12 @@ mod host_navigation {
         let cx = on_main_thread(Vm::of_this_thread());
         let rects = libweb_rust::dom::cssom_view::element_client_rects(cx, element);
         rects.into_iter().all(|rect| {
+            let x = rect.x.to_double();
+            let y = rect.y.to_double();
+            let width = rect.width.to_double();
+            let height = rect.height.to_double();
             // SAFETY: the caller keeps the sink live. All four coordinates are copied.
-            unsafe { emit(context, rect.x.to_double(), rect.y.to_double(), rect.width.to_double(), rect.height.to_double()) }
+            unsafe { emit(context, x, y, width, height) }
         })
     }
 
