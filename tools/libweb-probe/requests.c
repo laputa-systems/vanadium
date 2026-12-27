@@ -128,6 +128,7 @@ int main(void)
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
     CHECK(lb_next_wake(page, &delay) == 0 && delay > 50 && delay <= 400);
     EVAL("clearTimeout(later); String(frames)", "1");
+    CHECK(lb_next_wake(page, &delay) == 0 && (!delay || delay > 400));
 #endif
     lb_close(page);
 #ifdef LB_MANUAL_TICK
