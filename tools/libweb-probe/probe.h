@@ -43,8 +43,22 @@ int lb_mouse(struct lb_page* page, double x, double y, unsigned action, unsigned
 // failure, 3 insufficient capacity (*written gives the required size).
 int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
 
-// --requests or --local-page. lb_initialize sets a fixed http://127.0.0.1:8000/
-// document URL before lb_open. Only a single async GET /next is supported.
+// In --requests and --local-page, configure the freshly initialized
+// document before lb_open. Spans are borrowed only for this call.
+// The host supplies a validated navigator identity. Platform must equal
+// the native platform. Accept one address, either about:blank or a
+// canonical IPv4 loopback HTTP URL without credentials. Return 0 for
+// success and 1 for unsupported values or an invalid lifecycle.
+struct lb_span {
+    const uint8_t* data;
+    size_t length;
+};
+int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_span* languages, size_t count);
+int lb_address(const uint8_t* address, size_t length);
+// Same output contract as lb_serialize, using the live document title.
+int lb_title(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);
+
+// --requests or --local-page. Only a single same-origin GET /next is supported.
 // Each host call pumps a bounded number of nonblocking event loop turns.
 // 0 success, 1 invalid input or stale serial. Take returns serial and length
 // zero if idle, or 3 with required length if the path buffer is too short.

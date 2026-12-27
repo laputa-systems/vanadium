@@ -19,9 +19,28 @@ int main(void)
     setbuf(stdout, NULL);
     CHECK(lb_initialize() == 0);
     puts("initialized");
-    struct lb_page* page = lb_open(INPUT("<!doctype html><div id=x>start</div>"));
+    struct lb_span agent = { INPUT("Browser/1") };
+    struct lb_span platform = { INPUT("Linux x86_64") };
+    struct lb_span languages[] = { { INPUT("fr-CA") }, { INPUT("en") } };
+    CHECK(lb_identity(agent, platform, languages, 0) == 1);
+    CHECK(lb_identity(agent, agent, languages, 2) == 1);
+    CHECK(lb_identity(agent, platform, languages, 2) == 0);
+    CHECK(lb_address(INPUT("https://127.0.0.1:8000/")) == 1);
+    CHECK(lb_address(INPUT("http://127.0.0.1@example.org/")) == 1);
+    CHECK(lb_address(INPUT("http://user@127.0.0.1/")) == 1);
+    CHECK(lb_address(INPUT("http://127.1:8000/")) == 1);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8000/")) == 1);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><title>Initial</title><div id=x>start</div>"));
     CHECK(page);
-    EVAL("location.origin + ':' + document.URL", "http://127.0.0.1:8000:http://127.0.0.1:8000/");
+    CHECK(lb_identity(agent, platform, languages, 2) == 1);
+    CHECK(lb_title(page, result, sizeof(result), &n) == 0 && n == 7 && !memcmp(result, "Initial", n));
+    EVAL("document.title='updated π'", "updated π");
+    CHECK(lb_title(page, result, 3, &n) == 3 && n == 10);
+    CHECK(lb_title(page, result, sizeof(result), &n) == 0 && n == 10 && !memcmp(result, "updated π", n));
+    EVAL("location.origin + ':' + document.URL", "http://127.0.0.1:8000:http://127.0.0.1:8000/menu");
+    EVAL("navigator.userAgent + ':' + navigator.platform + ':' + navigator.languages.join(',')",
+        "Browser/1:Linux x86_64:fr-CA,en");
     EVAL("let target=document.getElementById('x'); let xhr;"
         "function send(path) { xhr=new XMLHttpRequest();"
         "xhr.onload=()=>{target.textContent=xhr.status+':'+xhr.responseText;"
@@ -62,6 +81,12 @@ int main(void)
     CHECK(lb_response(page, id, 200, INPUT("late")) == 0);
     CHECK(lb_check_request(page, id, &active) == 1);
     EVAL("send('/denied')", "aborted");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    EVAL("target.textContent", "error:0");
+    EVAL("target.textContent='pending'; send('/next?other')", "pending");
+    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    EVAL("target.textContent", "error:0");
+    EVAL("target.textContent='pending'; send('http://127.0.0.1:8001/next')", "pending");
     CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
     EVAL("target.textContent", "error:0");
     EVAL("send('/next')", "error:0");

@@ -8,6 +8,8 @@
 #include "probe.h"
 #ifdef LB_REQUESTS
 #    include "requests.h"
+#    include <LibFetch/Loader/LoaderConfig.h>
+#    include <LibWebCommon/Loader/UserAgent.h>
 #    include <LibWeb/HTML/Scripting/Agent.h>
 #    include <LibWeb/Platform/EventLoopPlugin.h>
 #endif
@@ -69,7 +71,7 @@ int lb_initialize()
         return 1;
 
 #ifdef LB_REQUESTS
-    install_requests(*document);
+    install_requests();
 #endif
     Web::CSS::prepare_non_author_stylesheets(*document);
     document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
@@ -204,6 +206,51 @@ int lb_render(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
 #endif
 
 #ifdef LB_REQUESTS
+int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_t count)
+{
+    if (!active.document || opened || !agent.data || !agent.length || agent.length > 4096
+        || !platform.data || platform.length > 256 || StringView(platform.data, platform.length) != Web::default_platform
+        || !languages || count == 0 || count > 32)
+        return 1;
+    auto user_agent = String::from_utf8(StringView(agent.data, agent.length));
+    if (user_agent.is_error())
+        return 1;
+    Vector<String> preferences;
+    for (size_t i = 0; i < count; ++i) {
+        auto language = languages[i];
+        if (!language.data || !language.length || language.length > 128)
+            return 1;
+        auto text = String::from_utf8(StringView(language.data, language.length));
+        if (text.is_error())
+            return 1;
+        preferences.append(text.release_value());
+    }
+    Web::update_loader_config([&](Web::LoaderConfig& config) {
+        config.user_agent = user_agent.release_value();
+        config.preferred_languages = move(preferences);
+    });
+    return 0;
+}
+
+int lb_address(uint8_t const* address, size_t length)
+{
+    static bool configured;
+    if (!active.document || opened || configured || !set_address(*active.document, address, length))
+        return 1;
+    configured = true;
+    return 0;
+}
+
+int lb_title(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
+{
+    if (!written)
+        return 1;
+    *written = 0;
+    if (!is_open_page(page) || !output)
+        return 1;
+    return copy_result(active.document->title(), output, capacity, written);
+}
+
 bool is_open_page(lb_page* page)
 {
     return page == &active && opened && active.document;

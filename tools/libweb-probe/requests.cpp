@@ -38,6 +38,7 @@ struct Pending {
 };
 
 Optional<Pending> pending;
+Optional<URL::Origin> allowed_origin;
 // A Fetch retry can start a new load with the same fetch id.
 uint64_t last_serial;
 
@@ -56,7 +57,9 @@ public:
     {
         if (pending.has_value() || last_serial == UINT64_MAX || request.is_navigation_request() || request.method() != "GET"sv
             || !request.body().is_empty() || !request.url().has_value()
-            || request.url()->serialize() != "http://127.0.0.1:8000/next"sv) {
+            || !allowed_origin.has_value() || request.url()->includes_credentials()
+            || request.url()->scheme() != "http"sv || !request.url()->origin().is_same_origin(*allowed_origin)
+            || request.url()->serialize_path() != "/next"sv || request.url()->query().has_value()) {
             complete(false, {}, "unsupported request"sv, {});
             return nullptr;
         }
@@ -126,16 +129,30 @@ bool taken(lb_page* page, uint64_t serial)
 }
 }
 
-void install_requests(Web::DOM::Document& document)
+bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t length)
 {
-    auto url = URL::Parser::basic_parse("http://127.0.0.1:8000/"sv).release_value();
+    if (!data || !length || length > (1u << 20))
+        return false;
+    StringView input { data, length };
+    if (input == "about:blank"sv)
+        return document.url().serialize() == input;
+    auto parsed = URL::Parser::basic_parse(input);
+    if (!parsed.has_value() || parsed->scheme() != "http"sv || parsed->serialized_host() != "127.0.0.1"sv
+        || parsed->includes_credentials() || parsed->serialize() != input)
+        return false;
+    auto& url = *parsed;
     document.set_url(url);
     document.set_origin(url.origin());
     auto& settings = document.relevant_settings_object();
     settings.set_creation_url(url);
     settings.set_top_level_creation_url(url);
     settings.set_top_level_origin(url.origin());
+    allowed_origin = url.origin();
+    return true;
+}
 
+void install_requests()
+{
     auto& agent = Web::HTML::surrounding_agent();
     if (!agent.fetch_executor)
         agent.fetch_executor = Web::Fetch::Fetching::create_inline_fetch_executor(agent.network_activity_observers);
@@ -153,6 +170,7 @@ void install_requests(Web::DOM::Document& document)
 void clear_requests()
 {
     pending.clear();
+    allowed_origin.clear();
 }
 
 int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written)

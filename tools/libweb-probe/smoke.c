@@ -18,6 +18,8 @@ int main(void)
     struct lb_page* page = lb_open(INPUT(html));
     CHECK(page);
     CHECK(!lb_open(INPUT(html)));
+    CHECK(lb_eval(page, INPUT("document.URL"), result, sizeof(result), &n) == 0);
+    CHECK(n == 11 && !memcmp(result, "about:blank", n));
     static const char expected[] = "<!DOCTYPE html><html><head></head><body>"
         "<div id=\"x\" style=\"width:27px\">start</div></body></html>";
     CHECK(lb_serialize(page, result, sizeof(result), &n) == 0);

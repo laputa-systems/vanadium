@@ -18,8 +18,10 @@ agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- sh -ec '
 '
 ```
 
-The ordinary library and smoke test retain about:blank. The separate
-`libweb-probe-requests.so` supports the calls in [probe.h](probe.h) for
+Each build links its own smoke test. All variants start at
+`about:blank` until given an address. Build without flags to check the
+ordinary facade. `--requests` builds only the separate
+`libweb-probe-requests.so`. It supports the calls in [probe.h](probe.h) for
 one page per fresh process. Use only the trusted [in-memory fixture](requests.c)
 or the Manganese page trial. The browser owns authorization, network,
 storage and execution limits. The fixture itself provides no confinement.
@@ -30,17 +32,21 @@ storage and execution limits. The fixture itself provides no confinement.
    The test window helper leaves a realm on the execution stack, which
    aborts the first event loop microtask checkpoint at
    `Bindings/Rust/src/html/microtask_queue.rs:367`. The opt-in build
-   installs the event loop plugin and initializes the agent directly. It
-   assigns the document and settings the fixed URL and origin for
-   `http://127.0.0.1:8000/`. This exercises a fixture, without navigation.
-2. After `lb_open`, script starts asynchronous XHR in `lb_eval`.
+   installs the event loop plugin and initializes the agent directly.
+   Before `lb_open`, `lb_identity` installs the browser's user agent
+   and language preferences. The platform must match the native one.
+   `lb_address` accepts `about:blank` or one canonical credential-free
+   IPv4 loopback HTTP URL. It updates the document and environment
+   settings together. The fixture checks both `document.URL` and
+   `location.origin`. `lb_title` reads subsequent title edits.
+2. The page can start asynchronous XHR from script.
    The inline executor forwards commands to the pinned FetchEngine,
    replacing its network loader on StartFetch. It assigns the nonzero
    process-local FetchId when a redirect chain has no ID yet. The pinned
    engine never reuses a FetchId in a process. Only the in-process loader
    sees these IDs. There is no redirect service. The loader retains
    the engine's response callbacks. It accepts one outstanding bodyless
-   GET to the exact fixture URL ending in `/next`. Other loads reaching
+   same-origin GET to `/next` without a query or credentials. Other loads reaching
    it receive a network error.
 3. `lb_take_request` copies the resolved path and supplies a nonzero
    serial. `lb_check_request` reports whether it remains active. The host
@@ -66,8 +72,8 @@ path and an empty 404 response.
 
 The original path at `7100a35` polled the event loop pipe and read 24
 random bytes for each of five requests. Using host turns and the
-process-local FetchId removes the poll and the eight-byte redirect ID
-read in `LibFetch/Fetch/Fetching/Fetching.cpp`. The stock LibWeb still
+process-local FetchId removed the poll and the eight-byte redirect ID
+read in the fixture trace in `LibFetch/Fetch/Fetching/Fetching.cpp`. The stock LibWeb still
 calls `URL::Origin::create_opaque` in `snapshot_client_context` before
 immediately overwriting that site with the document's site for cookies.
 
