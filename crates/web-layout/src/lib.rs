@@ -538,6 +538,25 @@ enum Inline {
     Break,
 }
 
+// An author display declaration changes the outer box, but it cannot
+// erase special formatting, replaced content or element-specific defaults.
+fn ordinary_flow(tag: &str) -> bool {
+    Display::for_tag(tag) == Display::Inline && !matches!(tag,
+        "span" | "data" | "time" | "a" | "br" | "wbr"
+        | "abbr" | "acronym" | "b" | "bdi" | "bdo" | "big" | "cite" | "code" | "del"
+        | "dfn" | "em" | "font" | "i" | "ins" | "kbd" | "mark" | "nobr" | "q" | "s"
+        | "samp" | "small" | "strike" | "strong" | "sub" | "sup" | "tt" | "u" | "var"
+        | "ruby" | "rb" | "rp" | "rt" | "rtc"
+        | "img" | "picture" | "source" | "canvas" | "iframe" | "object" | "embed" | "audio"
+        | "video" | "track" | "map" | "area" | "param" | "svg" | "math"
+        | "table" | "caption" | "col" | "colgroup" | "thead" | "tbody" | "tfoot" | "tr" | "th" | "td"
+        | "label" | "input" | "button" | "select" | "option" | "optgroup" | "textarea" | "legend"
+        | "datalist" | "output" | "progress" | "meter" | "selectedcontent" | "dialog"
+        | "base" | "noscript" | "template" | "slot" | "xmp" | "plaintext" | "noembed" | "frameset"
+        | "frame" | "noframes" | "marquee" | "applet" | "basefont" | "bgsound" | "keygen"
+        | "isindex" | "fencedframe")
+}
+
 fn plain_inline(element: &Element, style: Style) -> Result<Inline> {
     if style.background.0[3] != 0 || style.border.iter().any(|b| b.width != 0.)
         || style.margin != [Length::Px(0.); 4] || style.padding != [Length::Px(0.); 4] {
@@ -547,6 +566,7 @@ fn plain_inline(element: &Element, style: Style) -> Result<Inline> {
         "br" if element.attr("clear").is_none() => Ok(Inline::Break),
         "span" | "data" | "time" | "div" | "section" => Ok(Inline::Span(style.color)),
         "a" if element.attr("href").is_none() => Ok(Inline::Span(style.color)),
+        tag if ordinary_flow(tag) => Ok(Inline::Span(style.color)),
         _ => Err(Unsupported("inline formatting")),
     }
 }
@@ -558,6 +578,7 @@ fn check_block(tag: &str) -> Result<()> {
         "ol" | "ul" | "li" | "menu" | "dir" => Err(Unsupported("list layout")),
         "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "blockquote" | "figure"
             | "pre" | "listing" | "dl" | "dt" | "dd" | "center" => Err(Unsupported("element default style")),
+        _ if ordinary_flow(tag) => Ok(()),
         _ => Err(Unsupported("inline layout")),
     }
 }
@@ -759,11 +780,11 @@ fn arrange(
 
 #[test]
 fn visible_elements_need_their_own_formatting_even_when_empty() {
-    for tag in ["span", "a", "em", "data", "br", "wbr", "custom-box", "ul", "ol", "li", "menu",
+    for tag in ["span", "a", "em", "data", "br", "wbr", "img", "input", "table", "ul", "ol", "li", "menu",
         "dt", "dd", "dl", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "figure", "blockquote"] {
         assert!(matches!(check_block(tag), Err(Unsupported(_))), "{tag}");
     }
-    for tag in ["html", "body", "p", "section", "div", "article", "main", "aside"] {
+    for tag in ["html", "body", "p", "section", "div", "article", "main", "aside", "custom-box", "unlisted"] {
         assert_eq!(check_block(tag), Ok(()));
     }
 }

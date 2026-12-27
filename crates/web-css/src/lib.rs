@@ -1,4 +1,4 @@
-//! Author style sheets and inline declarations for normal-flow blocks.
+//! Author style sheets and inline declarations for normal flow.
 //! Every accepted declaration participates in the cascade, including shorthand sides.
 //!
 //! ```
@@ -74,6 +74,25 @@ pub enum Display {
     None,
     Inline,
     Block,
+}
+
+impl Display {
+    /// Return the normal-flow default for a lowercase HTML tag.
+    ///
+    /// This precedes the hidden attribute and author rules. Unrecognized
+    /// tags have no UA rule, so they keep the CSS initial inline display.
+    /// Layout separately checks elements requiring special formatting.
+    pub fn for_tag(tag: &str) -> Self {
+        match tag {
+            "head" | "title" | "style" | "link" | "meta" | "script" => Self::None,
+            "html" | "body" | "div" | "p" | "section" | "article" | "header" | "footer"
+            | "main" | "aside" | "nav" | "address" | "search" | "figcaption" | "hgroup"
+            | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "blockquote" | "figure"
+            | "pre" | "listing" | "dl" | "dt" | "dd" | "center" | "ol" | "ul" | "li"
+            | "menu" | "dir" | "form" | "fieldset" | "details" | "summary" => Self::Block,
+            _ => Self::Inline,
+        }
+    }
 }
 
 /// Edges are ordered clockwise starting at the top.
@@ -304,12 +323,7 @@ impl Cascade {
             _ => [Length::Px(0.); 4],
         };
         let style = Style {
-            display: match element.tag.as_str() {
-                _ if element.attr("hidden").is_some() => Display::None,
-                "head" | "title" | "style" | "link" | "meta" | "script" => Display::None,
-                "span" | "a" | "data" | "time" | "br" => Display::Inline,
-                _ => Display::Block,
-            },
+            display: if element.attr("hidden").is_some() { Display::None } else { Display::for_tag(&element.tag) },
             width: Length::Auto,
             height: Length::Auto,
             min_width: Length::Auto,
@@ -792,6 +806,20 @@ mod frame_tests {
         assert!(matches!(styles.inline(" "), Err(Limit)));
         styles.begin_layout();
         assert!(styles.inline("  ")?.as_slice().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_tags_start_inline_before_the_author_cascade() -> Result<()> {
+        for tag in ["unlisted", "user-widget", "item", "container"] {
+            let element = Element { tag: tag.into(), attributes: Buf::new() };
+            let mut cascade = Cascade::user_agent(&element, crate::TEST_VIEWPORT);
+            assert_eq!(cascade.style.display, Display::Inline, "{tag}");
+            cascade.apply(declarations("display:block")?.as_slice(), Source::Sheet([0, 0, 1]));
+            assert_eq!(cascade.style.display, Display::Block);
+            cascade.apply(declarations("display:none")?.as_slice(), Source::Inline);
+            assert_eq!(cascade.style.display, Display::None);
+        }
         Ok(())
     }
 
