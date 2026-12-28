@@ -12,6 +12,14 @@ class Document;
 }
 
 void install_requests();
+#ifdef LB_MANUAL_TICK
+namespace Web {
+class Page;
+}
+void install_dedicated_page(Web::Page&);
+extern "C" void lb_fire_expired_timers();
+uint32_t dedicated_wake_delay();
+#endif
 void pump_requests(bool loading = false);
 void finish_parser_requests();
 bool set_address(Web::DOM::Document&, const uint8_t*, size_t);

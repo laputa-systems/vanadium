@@ -342,6 +342,7 @@ is reused before claiming an incremental path.
 | Navigation | go to, history change, open window, frame created with its sandbox flags, frame removed | committed document, traverse |
 | Resources | fetch, cancel, body credit | response head, body part, failure |
 | WebSocket | open by path, send, close, abort | opened, sent byte count, message, peer close, failure |
+| Dedicated worker | start by path, post message, terminate | start in a new process with source, deliver message, report close or failure |
 | Input | cursor, focus moved, drag, unhandled key | mouse, keys, text, wheel, files |
 | Pixels | frame ready with damage | frame used, child frame's surface |
 | Storage | transaction, cookie read and write, quota | records, change by another page |
@@ -368,6 +369,16 @@ A page can send whole messages after the validated upgrade. Bound queued
 messages and bytes, match each acknowledgement to a pending send, and
 retire the connection on termination or document replacement. A late
 event cannot address a new document.
+
+For a dedicated worker the browser binds the owner's serial to its
+document and a separate confined process. Resolve the script against
+the committed origin and apply normal script fetch checks. Install
+the same resource limits and syscall filter before reading the script
+and its environment. A worker cannot use its port to ask for another
+process. Carry each clone record between the two matching endpoints
+only. Never use the serialized environment or clone data as evidence
+of origin, permission or routing. Reject descriptors on the relay.
+Release the process on termination, document replacement and timeout.
 
 A page may wait for dialogs, synchronous `XMLHttpRequest`, `document.cookie` and synchronous first-party local storage operations. The browser owns each storage mutation and derives the origin from the committed document. In the current implementation a read also visits the browser, so a change by another tab is immediately visible. A page cache must preserve ordering and invalidation across tabs, quota failures and restart. It must never become the authority for a write.
 

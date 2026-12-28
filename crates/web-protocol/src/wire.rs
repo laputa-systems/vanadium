@@ -5,6 +5,10 @@
 //! Capture carries u32 viewport width and height, then u32 content width and height.
 //! ObserveChanges, DrainChanges, DisableChanges and ChangesDisabled are empty.
 //! ObserveChanges receives a Snapshot. Changes carries a u32 attachment byte count.
+//! A worker carries a u64 serial followed by a u16 byte count and body.
+//! Start contains a length-prefixed path then the environment. Run starts
+//! with the script attachment length and carries an address and environment.
+//! Message carries the serialized clone. Other worker bodies must be empty.
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
@@ -70,7 +74,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
-    SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorldSlot,
+    SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorkerAction, WorkerEvent, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -188,6 +192,10 @@ const SOCKET_CLOSE: u8 = 54;
 const SOCKET_OPEN: u8 = 55;
 const SOCKET_ABORT: u8 = 56;
 const SOCKET_SENT: u8 = 57;
+const WORKER_START: u8 = 58;
+const WORKER_MESSAGE: u8 = 59;
+const WORKER_STOP: u8 = 60;
+const WORKER_FAILURE: u8 = 61;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -454,7 +462,7 @@ fn header(direction: Direction, tag: u8, id: NonZeroU64, payload: usize) -> Vec<
     out
 }
 
-fn socket_packet(direction: Direction, id: NonZeroU64, serial: NonZeroU64, tag: u8, data: &[u8]) -> Vec<u8> {
+fn serial_packet(direction: Direction, id: NonZeroU64, serial: NonZeroU64, tag: u8, data: &[u8]) -> Vec<u8> {
     let mut out = header(direction, tag, id, 10 + data.len());
     out.extend_from_slice(&serial.get().to_le_bytes());
     out.extend_from_slice(&(data.len() as u16).to_le_bytes());
@@ -463,7 +471,7 @@ fn socket_packet(direction: Direction, id: NonZeroU64, serial: NonZeroU64, tag: 
 }
 
 fn socket_close(direction: Direction, id: NonZeroU64, serial: NonZeroU64, close: &Option<SocketClose>) -> Vec<u8> {
-    let Some(close) = close else { return socket_packet(direction, id, serial, SOCKET_CLOSE, &[]); };
+    let Some(close) = close else { return serial_packet(direction, id, serial, SOCKET_CLOSE, &[]); };
     let mut out = header(direction, SOCKET_CLOSE, id, 12 + close.reason.len());
     out.extend_from_slice(&serial.get().to_le_bytes());
     out.extend_from_slice(&((2 + close.reason.len()) as u16).to_le_bytes());
@@ -526,7 +534,7 @@ impl<'a> Reader<'a> {
         NonZeroU32::new(self.number()?).ok_or(Error::ZeroSerial)
     }
 
-    fn socket_body(&mut self) -> Result<&'a [u8], Error> {
+    fn payload(&mut self) -> Result<&'a [u8], Error> {
         let len = usize::from(u16::from_le_bytes(self.read()?));
         let (bytes, rest) = self.0.split_at_checked(len).ok_or(Error::Truncated)?;
         self.0 = rest;
@@ -534,7 +542,7 @@ impl<'a> Reader<'a> {
     }
 
     fn socket_close(&mut self) -> Result<Option<SocketClose>, Error> {
-        let mut body = Reader(self.socket_body()?);
+        let mut body = Reader(self.payload()?);
         if body.0.is_empty() { return Ok(None); }
         let code = u16::from_le_bytes(body.read()?);
         Ok(Some(SocketClose { code, reason: body.utf8(body.0.len())? }))
@@ -685,8 +693,23 @@ impl ToPage {
                 out
             }
             Self::CollectGarbage { id } => header(Direction::To, COLLECT_GARBAGE, *id, 0),
+            Self::Worker { id, serial, event } => {
+                let packet = |tag, body: &[u8]| serial_packet(Direction::To, *id, *serial, tag, body);
+                match event {
+                    WorkerEvent::Run { address, name, environment, bytes } => {
+                        let mut body = bytes.to_le_bytes().to_vec();
+                        append_text(&mut body, address)?;
+                        append_text(&mut body, name)?;
+                        body.extend_from_slice(environment);
+                        packet(WORKER_START, &body)
+                    }
+                    WorkerEvent::Message(bytes) => packet(WORKER_MESSAGE, bytes),
+                    WorkerEvent::Closed => packet(WORKER_STOP, &[]),
+                    WorkerEvent::Failed => packet(WORKER_FAILURE, &[]),
+                }
+            }
             Self::Socket { id, serial, event } => {
-                let packet = |tag, body: &[u8]| socket_packet(Direction::To, *id, *serial, tag, body);
+                let packet = |tag, body: &[u8]| serial_packet(Direction::To, *id, *serial, tag, body);
                 match event {
                     SocketEvent::Opened => packet(SOCKET_OPEN, &[]),
                     SocketEvent::Sent(bytes) => packet(SOCKET_SENT, &bytes.to_le_bytes()),
@@ -839,16 +862,29 @@ impl ToPage {
             },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
+            WORKER_START..=WORKER_FAILURE => Self::Worker {
+                id, serial: reader.request_serial()?,
+                event: match tag {
+                    WORKER_START => {
+                        let mut body = Reader(reader.payload()?);
+                        WorkerEvent::Run { bytes: body.number()?, address: body.text()?, name: body.text()?, environment: body.0.to_vec() }
+                    }
+                    WORKER_MESSAGE => WorkerEvent::Message(reader.payload()?.to_vec()),
+                    WORKER_STOP if reader.payload()?.is_empty() => WorkerEvent::Closed,
+                    WORKER_FAILURE if reader.payload()?.is_empty() => WorkerEvent::Failed,
+                    _ => return Err(Error::InvalidWorker),
+                },
+            },
             SOCKET_TEXT..=SOCKET_SENT => Self::Socket {
                 id, serial: reader.request_serial()?,
                 event: match tag {
                     SOCKET_TEXT => SocketEvent::Text(reader.text()?),
-                    SOCKET_BINARY => SocketEvent::Binary(reader.socket_body()?.to_vec()),
+                    SOCKET_BINARY => SocketEvent::Binary(reader.payload()?.to_vec()),
                     SOCKET_CLOSE => SocketEvent::Closed(reader.socket_close()?),
-                    SOCKET_OPEN if reader.socket_body()?.is_empty() => SocketEvent::Opened,
-                    SOCKET_ABORT if reader.socket_body()?.is_empty() => SocketEvent::Failed,
+                    SOCKET_OPEN if reader.payload()?.is_empty() => SocketEvent::Opened,
+                    SOCKET_ABORT if reader.payload()?.is_empty() => SocketEvent::Failed,
                     SOCKET_SENT => {
-                        let bytes = reader.socket_body()?.try_into().map_err(|_| Error::InvalidSocket)?;
+                        let bytes = reader.payload()?.try_into().map_err(|_| Error::InvalidSocket)?;
                         SocketEvent::Sent(u32::from_le_bytes(bytes))
                     }
                     _ => return Err(Error::InvalidSocket),
@@ -962,8 +998,22 @@ impl FromPage {
                 out
             }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
+            Self::Worker { id, serial, ref action } => {
+                let packet = |tag, body: &[u8]| serial_packet(Direction::From, id, serial, tag, body);
+                match action {
+                    WorkerAction::Start { reference, name, environment } => {
+                        let mut body = Vec::new();
+                        append_text(&mut body, reference)?;
+                        append_text(&mut body, name)?;
+                        body.extend_from_slice(environment);
+                        packet(WORKER_START, &body)
+                    }
+                    WorkerAction::Message(bytes) => packet(WORKER_MESSAGE, bytes),
+                    WorkerAction::Terminate => packet(WORKER_STOP, &[]),
+                }
+            }
             Self::Socket { id, serial, ref action } => {
-                let packet = |tag, body: &[u8]| socket_packet(Direction::From, id, serial, tag, body);
+                let packet = |tag, body: &[u8]| serial_packet(Direction::From, id, serial, tag, body);
                 match action {
                     SocketAction::Open(reference) => packet(SOCKET_OPEN, reference.as_bytes()),
                     SocketAction::Text(text) => packet(SOCKET_TEXT, text.as_bytes()),
@@ -1084,14 +1134,26 @@ impl FromPage {
             REQUEST_STATE => Self::RequestState {
                 id, serial: reader.request_serial()?, state: RequestState::from_code(reader.byte()?)?,
             },
+            WORKER_START..=WORKER_STOP => Self::Worker {
+                id, serial: reader.request_serial()?,
+                action: match tag {
+                    WORKER_START => {
+                        let mut body = Reader(reader.payload()?);
+                        WorkerAction::Start { reference: body.text()?, name: body.text()?, environment: body.0.to_vec() }
+                    }
+                    WORKER_MESSAGE => WorkerAction::Message(reader.payload()?.to_vec()),
+                    WORKER_STOP if reader.payload()?.is_empty() => WorkerAction::Terminate,
+                    _ => return Err(Error::InvalidWorker),
+                },
+            },
             SOCKET_TEXT..=SOCKET_ABORT => Self::Socket {
                 id, serial: reader.request_serial()?,
                 action: match tag {
                     SOCKET_TEXT => SocketAction::Text(reader.text()?),
-                    SOCKET_BINARY => SocketAction::Binary(reader.socket_body()?.to_vec()),
+                    SOCKET_BINARY => SocketAction::Binary(reader.payload()?.to_vec()),
                     SOCKET_CLOSE => SocketAction::Close(reader.socket_close()?),
                     SOCKET_OPEN => SocketAction::Open(reader.text()?),
-                    SOCKET_ABORT if reader.socket_body()?.is_empty() => SocketAction::Abort,
+                    SOCKET_ABORT if reader.payload()?.is_empty() => SocketAction::Abort,
                     _ => return Err(Error::InvalidSocket),
                 },
             },

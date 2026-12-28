@@ -14,7 +14,6 @@
 #    include <LibGfx/DecodedImageFrame.h>
 #    include <LibWebCommon/HighResolutionTime/Clocks.h>
 #    include <math.h>
-extern "C" void lb_fire_expired_timers();
 extern "C" uint32_t lb_next_timer_delay();
 static constexpr double frame_interval = 1000.0 / 60;
 #endif
@@ -243,7 +242,7 @@ bool ready(Web::HTML::EventLoop& loop)
 
 void pump(bool loading = false)
 {
-    auto& loop = Web::HTML::main_thread_event_loop();
+    auto& loop = Web::HTML::current_event_loop();
     unsigned quiet = 0;
     while (quiet < 32) {
         fetched_resource = false;
@@ -474,6 +473,13 @@ size_t pending_request_count()
     for (auto const& slot : pending)
         count += slot.has_value();
     return count;
+}
+
+uint32_t dedicated_wake_delay()
+{
+    if (Core::ThreadEventQueue::current().has_pending_events() || ready(Web::HTML::current_event_loop()))
+        return 1;
+    return lb_next_timer_delay();
 }
 
 int lb_next_wake(lb_page* page, uint32_t* milliseconds)

@@ -80,6 +80,7 @@ static lb_page active;
 static bool initialized;
 static bool opened;
 #ifdef LB_REQUESTS
+static bool dedicated_agent;
 static bool address_configured;
 #endif
 
@@ -199,7 +200,7 @@ void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessI
 }
 #endif
 
-int lb_initialize()
+static int initialize_process()
 {
 #ifdef LB_MANUAL_TICK
     if (!GC::g_block_descriptors)
@@ -212,6 +213,31 @@ int lb_initialize()
     static Core::EventLoop loop;
     Gfx::FontDatabase::install_fonts_of_this_process(StringView(LB_FONT_URI, sizeof(LB_FONT_URI) - 1));
     install_font_plugin();
+    return 0;
+}
+
+#ifdef LB_MANUAL_TICK
+int lb_initialize_dedicated()
+{
+    if (initialize_process())
+        return 1;
+    Web::Platform::EventLoopPlugin::install(*new Web::Platform::EventLoopPlugin);
+    Web::Bindings::initialize_agent(Web::HTML::AgentType::DedicatedWorker);
+    Web::ResourceLoader::initialize(GC::Heap::the());
+    auto client = GC::Heap::the().allocate<TestPageClient>();
+    auto page = Web::Page::create(client);
+    client->m_page = page.ptr();
+    install_dedicated_page(*page);
+    dedicated_agent = true;
+    install_requests();
+    return 0;
+}
+#endif
+
+int lb_initialize()
+{
+    if (initialize_process())
+        return 1;
 #ifdef LB_REQUESTS
     // create_a_window_for_testing leaves a realm on the execution stack.
     // A real event loop needs an empty stack at its microtask checkpoints.
@@ -801,7 +827,7 @@ int lb_emulate(uint32_t width, uint32_t height, lb_span locale, lb_span time_zon
 
 int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_t count)
 {
-    if (!active.document || !agent.data || !agent.length || agent.length > 4096
+    if ((!active.document && !dedicated_agent) || !agent.data || !agent.length || agent.length > 4096
         || !platform.data || !platform.length || platform.length > 256
         || !languages || count == 0 || count > 32)
         return 1;

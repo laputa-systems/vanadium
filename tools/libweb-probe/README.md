@@ -723,6 +723,36 @@ on the open page's thread. It runs LibGC's full collection and
 memory return. The fixture exercises this entry point before polling
 a fulfilled Promise and checks that a closed page refuses it.
 
+### Dedicated worker
+
+The static build also includes [a worker entry point](dedicated.cpp).
+Use a fresh process. LibWeb's worker event loop owns its own task
+queue and stopping a worker can interrupt its VM. Sharing the
+document's VM would also interrupt the owner.
+
+Call `lb_initialize_dedicated` once, reserve the parser work area
+with trusted input and apply the page limits before supplying any
+caller data. `lb_run_dedicated` takes the browser's canonical HTTP
+address, a serialized window environment and name, and a sealed
+classic script. The global scope retains the inside port. Its
+entangled relay stays rooted until process exit. `lb_step_dedicated`
+drains ready tasks and reports closure or a delay to the next timer.
+A delay of zero means the agent can wait for input.
+Use `lb_inspect_dedicated` only after starting the script and before
+the worker closes. It evaluates in that worker's realm and borrows
+the same result sink as `lb_inspect`. The browser binds the inspector
+session to that worker's lifetime.
+
+The [protocol](../../crates/web-protocol/src/worker.rs) uses tags
+58 through 61. A fresh serial identifies an agent on the document's
+channel. A separate command sequence controls the worker. The host
+relays one structured clone per message, up to 4,096 bytes, without
+attachments. The source is the only sealed body. A message port
+connected this way cannot transfer handles. The browser owns script
+loading, scheduling, the deadline and both channel lifetimes. The
+standalone page checks compile this entry point. Use Manganese's
+static browser to run the two roles together.
+
 ### Viewport and interaction
 
 The viewport call uses LibWeb's layout overflow and scroll offsets.

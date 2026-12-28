@@ -60,6 +60,72 @@ fn corruptions<T: fmt::Debug + PartialEq>(packet: &[u8], decode: fn(&[u8]) -> Re
 }
 
 #[test]
+fn workers_keep_the_script_out_of_the_control_packet() {
+    let id = ID;
+    let serial = NonZeroU64::MAX;
+    let action = |action| FromPage::Worker { id, serial, action };
+    let command = |event| ToPage::Worker { id, serial, event };
+    let start = |url: &str, size| action(WorkerAction::Start { reference: url.into(), name: "茶".into(), environment: vec![255; size] });
+    let run = |address: &str, size, bytes| command(WorkerEvent::Run {
+        address: address.into(), name: "茶".into(), environment: vec![255; size], bytes,
+    });
+    for turn in [
+        start("/worker.js?v=1", 100),
+        action(WorkerAction::Start { reference: "/a".into(), name: String::new(), environment: vec![8] }),
+        action(WorkerAction::Message(vec![0; 128])), action(WorkerAction::Terminate),
+    ] {
+        assert_eq!(turn.attachment_len(), Ok(None));
+        let mut packet = turn.encode().unwrap();
+        assert_eq!(FromPage::decode(&packet).as_ref(), Ok(&turn));
+        corruptions(&packet, FromPage::decode);
+        assert_eq!(turn.validate_reply(&ToPage::TakeRequest { id }), Ok(()));
+        assert_eq!(turn.validate_reply(&ToPage::Stop { id }), Err(Error::UnexpectedReply));
+        packet[13..21].fill(0);
+        assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+    let address = "http://localhost/worker.js";
+    let size = MAX_WORKER_MESSAGE - address.len() - 8 - "茶".len();
+    for (turn, expected) in [
+        (run(address, 200, MAX_SCRIPT as u32), Some(MAX_SCRIPT)),
+        (command(WorkerEvent::Message(vec![255; 128])), None),
+        (command(WorkerEvent::Closed), None), (command(WorkerEvent::Failed), None),
+    ] {
+        assert_eq!(turn.attachment_len(), Ok(expected));
+        let mut packet = turn.encode().unwrap();
+        assert_eq!(ToPage::decode(&packet).as_ref(), Ok(&turn));
+        corruptions(&packet, ToPage::decode);
+        assert_eq!(FromPage::Completed { id }.validate_reply(&turn), Ok(()));
+        packet[13..21].fill(0);
+        assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+    for turn in [start("/", MAX_WORKER_MESSAGE - 5 - "茶".len()), action(WorkerAction::Message(vec![0; MAX_WORKER_MESSAGE]))] {
+        let mut packet = turn.encode().unwrap();
+        assert_eq!(FromPage::decode(&packet), Ok(turn));
+        packet.push(0);
+        assert_eq!(FromPage::decode(&packet), Err(Error::PacketTooLarge));
+    }
+    for turn in [run(address, size, 0), command(WorkerEvent::Message(vec![255; MAX_WORKER_MESSAGE]))] {
+        let mut packet = turn.encode().unwrap();
+        assert_eq!(ToPage::decode(&packet), Ok(turn));
+        packet.push(0);
+        assert_eq!(ToPage::decode(&packet), Err(Error::PacketTooLarge));
+    }
+    assert_eq!(start("//elsewhere", 1).encode(), Err(Error::InvalidReference));
+    assert_eq!(start("/", 0).encode(), Err(Error::InvalidWorker));
+    assert_eq!(start("/", MAX_WORKER_MESSAGE - 4 - "茶".len()).encode(), Err(Error::PacketTooLarge));
+    assert_eq!(run(address, size + 1, 0).encode(), Err(Error::PacketTooLarge));
+    assert_eq!(run(address, 1, MAX_SCRIPT as u32 + 1).encode(), Err(Error::AttachmentTooLarge));
+    assert_eq!(run("", size, 1).encode(), Err(Error::InvalidWorker));
+    assert_eq!(action(WorkerAction::Message(Vec::new())).encode(), Err(Error::InvalidWorker));
+    assert_eq!(command(WorkerEvent::Message(vec![1; MAX_WORKER_MESSAGE + 1])).encode(), Err(Error::InvalidWorker));
+    let mut packet = action(WorkerAction::Message(vec![42])).encode().unwrap();
+    packet[4] = 60;
+    assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
+    packet[4] = 61;
+    assert_eq!(FromPage::decode(&packet), Err(Error::UnknownTag(61)));
+}
+
+#[test]
 fn socket_turns_are_framed_and_directional() {
     let id = ID;
     let serial = NonZeroU64::MAX;
@@ -346,11 +412,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=57).contains(&tag) {
+        if !(1..=61).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
