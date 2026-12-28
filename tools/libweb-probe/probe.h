@@ -248,6 +248,8 @@ enum lb_registration lb_take_service_state(void);
 // Only the browser supplies the installed module and its private API preload.
 void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source);
 // The browser supplies a top-level tab number, or zero for a popup.
+enum lb_tab_event { LB_TAB_LOADING = 1, LB_TAB_COMPLETE = 2, LB_TAB_REMOVED = 3 };
+bool lb_notify_tab(uint32_t tab, uint32_t window, enum lb_tab_event event);
 bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span json);
 // Consume at most one script close request from this installed document.
 bool lb_take_popup_close(struct lb_page*);

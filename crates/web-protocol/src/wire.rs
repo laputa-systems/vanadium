@@ -79,6 +79,8 @@
 //! ScriptResult (94) echoes the serial followed by u16-sized UTF-8 JSON.
 //! All-frames file (95) and main-world file (96) use the same fields as
 //! the top-frame isolated file. ClosePopup (97) has no payload.
+//! ExtensionTab (98) carries the tab and window as positive signed-range
+//! u32s, then a byte for loading (1), complete (2) or removal (3).
 //! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
 //! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
 //! u32 key then value byte counts. Length and Text results add a u32 key
@@ -119,7 +121,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage, ExtensionScript,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage, ExtensionScript, TabEvent,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -273,6 +275,7 @@ const SCRIPT_RESULT: u8 = 94;
 const INJECT_ALL_FRAMES_FILE: u8 = 95;
 const INJECT_MAIN_FILE: u8 = 96;
 const CLOSE_POPUP: u8 = 97;
+const EXTENSION_TAB: u8 = 98;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -853,6 +856,13 @@ impl ToPage {
                 FrameEvent::Loaded => header(Direction::To, FRAME_LOADED, *id, 0),
                 FrameEvent::BeforeUnload => header(Direction::To, FRAME_BEFORE_UNLOAD, *id, 0),
             },
+            Self::ExtensionTab { id, tab, window, event } => {
+                let mut out = header(Direction::To, EXTENSION_TAB, *id, 9);
+                out.extend_from_slice(&tab.get().to_le_bytes());
+                out.extend_from_slice(&window.get().to_le_bytes());
+                out.push(*event as u8);
+                out
+            }
             Self::ScriptResult { id, serial, json } => {
                 let mut out = header(Direction::To, SCRIPT_RESULT, *id, 6 + json.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -1087,6 +1097,17 @@ impl ToPage {
             },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
+            EXTENSION_TAB => Self::ExtensionTab {
+                id,
+                tab: reader.serial()?,
+                window: reader.serial()?,
+                event: match reader.byte()? {
+                    1 => TabEvent::Loading,
+                    2 => TabEvent::Complete,
+                    3 => TabEvent::Removed,
+                    _ => return Err(Error::InvalidWorker),
+                },
+            },
             SCRIPT_RESULT => Self::ScriptResult { id, serial: reader.serial()?, json: reader.text()? },
             DISPATCH_EXTENSION => Self::DispatchExtension {
                 id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), json: reader.text()?,

@@ -405,6 +405,15 @@ impl fmt::Display for FetchFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { Failure::from(*self).fmt(f) }
 }
 
+/// A top-level document transition or tab closure observed by the browser.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TabEvent {
+    Loading = 1,
+    Complete = 2,
+    Removed = 3,
+}
+
 /// Browser requests and replies to nested fetch, cookie and storage operations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ToPage {
@@ -540,6 +549,9 @@ pub enum ToPage {
         tab: Option<NonZeroU32>,
         json: String,
     },
+    /// Notify an installed worker. No page metadata or host grant travels with this event.
+    /// Expects [FromPage::Completed].
+    ExtensionTab { id: NonZeroU64, tab: NonZeroU32, window: NonZeroU32, event: TabEvent },
     /// Settle an extension worker's [FromPage::InjectScript]. Empty JSON denotes denial or failure.
     ScriptResult { id: NonZeroU64, serial: NonZeroU32, json: String },
     /// Deliver a worker's reply to a document. Expects [FromPage::Completed].
@@ -774,7 +786,7 @@ impl ToPage {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::Retain { .. } | Self::CallFunction { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
-            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::ScriptResult { .. }
+            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::ExtensionTab { .. } | Self::ScriptResult { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
             | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::DispatchExtension { .. }
@@ -800,7 +812,7 @@ impl ToPage {
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
-            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::ScriptResult { id, .. }
+            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::ExtensionTab { id, .. } | Self::ScriptResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
@@ -908,6 +920,10 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::RemoteFrame { .. } => Ok(None),
+            Self::ExtensionTab { tab, window, .. } => {
+                if tab.get().max(window.get()) > i32::MAX as u32 { return Err(Error::InvalidWorker); }
+                Ok(None)
+            }
             Self::ScriptResult { json, .. } => {
                 if json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
                 Ok(None)
@@ -1152,7 +1168,7 @@ impl FromPage {
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
-                | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ScriptResult { .. }
+                | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ScriptResult { .. }
                 | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })

@@ -434,7 +434,8 @@ static int extension_route(void)
 static int extension_worker(void)
 {
     CHECK(lb_initialize_service() == 0);
-    struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab, reply) => {"
+    struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab, reply, event, window) => {"
+        "if (event) return post(0, window, tab + ':' + event);"
         "if (reply) return post(0, serial, json);"
         "if (serial === 9) return post(0, 1, 'a.js', tab, 2);"
         "if (serial === 10) return post(0, 2, '() => 42', tab, 1);"
@@ -448,6 +449,7 @@ static int extension_worker(void)
     CHECK(lb_run_extension(url, bootstrap, module));
     CHECK(!lb_run_extension(url, bootstrap, module));
     struct lb_span input = { INPUT("21") };
+    CHECK(!lb_notify_tab(123, 7, LB_TAB_LOADING));
     CHECK(!lb_extension_request(1, 0, input));
     enum lb_registration state = LB_SERVICE_IDLE;
     for (int i = 0; i < 32 && state != LB_SERVICE_ACTIVE; ++i) {
@@ -467,6 +469,15 @@ static int extension_worker(void)
     uint8_t result[4096];
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 7 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 8 && !memcmp(result, "42", 2));
+    CHECK(!lb_notify_tab(0, 7, LB_TAB_LOADING) && !lb_notify_tab(123, UINT32_MAX, LB_TAB_REMOVED));
+    CHECK(!lb_notify_tab(UINT32_MAX, 7, LB_TAB_COMPLETE) && !lb_notify_tab(123, 0, LB_TAB_REMOVED));
+    CHECK(!lb_notify_tab(123, 7, 0));
+    CHECK(lb_notify_tab(123, 7, LB_TAB_LOADING));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 11 && !slot && serial == 7 && !memcmp(result, "123:loading", 11));
+    CHECK(lb_notify_tab(123, 8, LB_TAB_COMPLETE));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 12 && !slot && serial == 8 && !memcmp(result, "123:complete", 12));
+    CHECK(lb_notify_tab(123, 9, LB_TAB_REMOVED));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 11 && !slot && serial == 9 && !memcmp(result, "123:removed", 11));
     CHECK(lb_extension_request(9, 123, input) && lb_extension_request(10, 12, input));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 4 && !slot && serial == 1 && tab == 123 && kind == 2 && !memcmp(result, "a.js", 4));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 8 && !slot && serial == 2 && tab == 12 && kind == 1 && !memcmp(result, "() => 42", 8));
@@ -474,6 +485,7 @@ static int extension_worker(void)
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 2);
     lb_clear_extension();
+    CHECK(!lb_notify_tab(123, 7, LB_TAB_REMOVED));
     CHECK(!lb_extension_request(9, 0, input));
     puts("PASS installed module service worker");
     return 0;

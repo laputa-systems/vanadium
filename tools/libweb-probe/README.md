@@ -436,6 +436,14 @@ bytes each. Reset the output serial to zero before every call.
 The browser assigns new serials at the worker and associates each
 reply with the original document, world and serial.
 
+An activated extension worker accepts `lb_notify_tab`. Only the
+browser can send `ExtensionTab` (98) with a tab number, a window
+number and loading, complete or removed. Both numbers must fit
+positive signed 32-bit integers. The receiver gets these fields
+apart from runtime requests and script results. This path has
+neither a message serial nor a reply. The worker test covers all
+three transitions, invalid fields and delivery outside activation.
+
 An installed worker can also request a script with a positive target
 tab number. The worker supplies a file name or a serialized function,
 never a package ID or a world slot. The browser must authorize the

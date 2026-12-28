@@ -33,9 +33,13 @@ cases. The first musl run timed out in both modes of
 at the original limit reported unsupported eval and the repeated
 full run matched the Crabc report byte for byte. The separate
 [page-linked LibJS shell](https://github.com/laputa-systems/manganese/tree/7556792d94bdf33211f3a41d7b9b0368a0eacfff/oracle/harness/engine-js#crabc-on-x86-64)
-passed all 93,004 cases on both C libraries. Keep the browser on
-musl. C1, H5 and H6 still require final heap and host review and
-qualification of the shipping browser.
+passed all 93,004 cases on both C libraries. Manganese now has a
+[full Crabc replay](https://github.com/laputa-systems/manganese/commit/b3bd2ce0eca4eb3dde8faf94800bd57694efad12)
+alongside its musl control. At Vanadium `32ed6310` both builds
+passed 54 browser journeys and 178 protected contracts. Each scored
+19/23 on the managed Shadowdriver suite. Keep repeating the pair as
+the host changes. Qualification of the final heap, host and shipping
+binary remains open.
 
 **H6 diagnostic.** The [Intl grader](shell.md#internationalization)
 at `41c2a01` accounts for all 3,365 files held for Intl. On the
@@ -54,6 +58,16 @@ the complete V8 report matched the first run byte for byte. SIGINT
 and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
+
+**P2 unpacked extensions.** The [page facade](../tools/libweb-probe/README.md)
+supports installed pages, isolated scripts, one module worker per
+active package, browser-mediated local settings and targeted
+script calls. A top-level sender can have a browser tab number.
+A popup has none. Worker tab transitions use a separate host
+command with tab and window numbers and no page metadata.
+Use `navigation --extension-worker` for dispatch and teardown.
+The browser owns listener routing, identity, origin grants and
+revocation. Keep full installed-suite qualification open.
 
 **P1 WebSocket protocol.** Direct Ladybird and Hydrogen agreed on a
 loopback upgrade, masked UTF-8 and binary frames, ping and pong,

@@ -454,6 +454,35 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
 }
 
 #[test]
+fn tab_notifications_have_distinct_host_only_tags_and_positive_ids() {
+    let command = |tab, window, event| ToPage::ExtensionTab { id: ID, tab, window, event };
+    let last = NonZeroU32::new(i32::MAX as u32).unwrap();
+    for event in [TabEvent::Loading, TabEvent::Complete, TabEvent::Removed] {
+        let notification = command(NonZeroU32::MIN, last, event);
+        let mut packet = notification.encode().unwrap();
+        assert_eq!(packet[4], 98);
+        assert_eq!(&packet[13..], &[1, 0, 0, 0, 255, 255, 255, 127, event as u8]);
+        assert_eq!(ToPage::decode(&packet), Ok(notification.clone()));
+        assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&notification), Ok(()));
+        corruptions(&packet, ToPage::decode);
+        for start in [13, 17] {
+            let mut bad = packet.clone();
+            bad[start..start + 4].fill(0);
+            assert_eq!(ToPage::decode(&bad), Err(Error::ZeroSerial));
+            bad[start..start + 4].fill(255);
+            assert_eq!(ToPage::decode(&bad), Err(Error::InvalidWorker));
+        }
+        for tag in [0, 4, 255] {
+            packet[21] = tag;
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWorker));
+        }
+    }
+    assert_eq!(command(last, NonZeroU32::MAX, TabEvent::Loading).encode(), Err(Error::InvalidWorker));
+    assert_eq!(command(NonZeroU32::MAX, last, TabEvent::Removed).encode(), Err(Error::InvalidWorker));
+}
+
+#[test]
 fn worker_dispatch_has_a_browser_supplied_tab_number_or_a_popup() {
     let command = |tab, json| ToPage::DispatchExtension { id: ID, serial: NonZeroU32::MAX, tab, json };
     for tab in [None, NonZeroU32::new(1), NonZeroU32::new(i32::MAX as u32)] {
@@ -871,6 +900,8 @@ fn a_wake_hint_requires_a_positive_delay_and_an_outstanding_poll() {
 fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut request = ToPage::Stop { id: ID }.encode().unwrap();
     let mut reply = FromPage::Stopped { id: ID }.encode().unwrap();
+    request[4] = 98;
+    assert_eq!(ToPage::decode(&request), Err(Error::Truncated));
     request[4] = 89;
     assert_eq!(ToPage::decode(&request), Err(Error::Truncated));
     request[4] = 81;
@@ -882,7 +913,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }

@@ -435,7 +435,7 @@ mod host_navigation {
     /// # Safety
     /// The caller enters the receiver's settings and lends a valid JSON span
     /// or a zero-length close notification until the callback returns.
-    // SAFETY: This overlay owns this symbol and service.h declares the same ABI.
+    // SAFETY: This overlay owns this symbol and both dispatch sites declare the same ABI.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn lb_dispatch_extension(
         slot: u8, serial: u32, tab: u32, data: *const u8, length: usize, script_result: bool,
@@ -446,16 +446,40 @@ mod host_navigation {
         if serial == 0 || data.is_null() || length > 4096 { return false; }
         // SAFETY: the host keeps this bounded slice readable for the call.
         let Ok(json) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
+        deliver(slot, |vm| {
+            let text = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(json)));
+            let sender = if tab == 0 { Value::UNDEFINED } else { Value::from_f64(tab as f64) };
+            [Value::from_f64(serial as f64), text, sender, Value::from_bool(script_result)]
+        })
+    }
+
+    // SAFETY: service.cpp enters the activated worker's settings on this thread.
+    #[unsafe(no_mangle)]
+    extern "C" fn lb_dispatch_tab(tab: u32, window: u32, event: u8) -> bool {
+        use libjs_rust::api::PrimitiveString;
+
+        if tab.min(window) == 0 || tab.max(window) > i32::MAX as u32 { return false; }
+        let name = match event {
+            1 => "loading",
+            2 => "complete",
+            3 => "removed",
+            _ => return false,
+        };
+        deliver(0, |vm| {
+            let status = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(name)));
+            [Value::UNDEFINED, Value::UNDEFINED, Value::from_f64(tab as f64), Value::from_bool(false),
+                status, Value::from_f64(window as f64)]
+        })
+    }
+
+    fn deliver<const N: usize>(slot: u8, args: impl FnOnce(&Vm) -> [Value; N]) -> bool {
         let Some(callback) = RECEIVERS.with(|slots| {
             slots.borrow().iter().find(|(world, _)| *world == slot).map(|(_, root)| Value::from_object(root.cell()))
         }) else { return false };
         let vm = Vm::of_this_thread();
         let settings = current_settings_object(vm);
         prepare_to_run_script(vm, &settings);
-        let text = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(json)));
-        let sender = if tab == 0 { Value::UNDEFINED } else { Value::from_f64(tab as f64) };
-        let reply = Value::from_bool(script_result);
-        let result = call(vm, callback, Value::UNDEFINED, &[Value::from_f64(serial as f64), text, sender, reply]);
+        let result = call(vm, callback, Value::UNDEFINED, &args(vm));
         clean_up_after_running_script(vm, &settings);
         result.is_ok()
     }

@@ -34,6 +34,7 @@
 #include <LibWebCommon/SecureContexts/AbstractOperations.h>
 
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
+extern "C" bool lb_dispatch_tab(uint32_t, uint32_t, uint8_t);
 extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool);
 
 using namespace Web::ServiceWorker;
@@ -361,10 +362,23 @@ void* lb_run_extension(lb_span address, lb_span preload, lb_span source)
     return start_service(*page, *url, initial(scope.release_value(), *url, 1), text.release_value(), true, api.release_value());
 }
 
+static bool active_extension()
+{
+    return agent.scope && !agent.failed && agent.descriptor.state == State::Activated && installed_origin(agent.url);
+}
+
+bool lb_notify_tab(uint32_t tab, uint32_t window, lb_tab_event event)
+{
+    if (!active_extension() || event < LB_TAB_LOADING || event > LB_TAB_REMOVED)
+        return false;
+    auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
+    Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    return lb_dispatch_tab(tab, window, static_cast<uint8_t>(event));
+}
+
 static bool deliver_extension(uint32_t serial, uint32_t tab, lb_span json, bool result)
 {
-    if (!agent.scope || agent.failed || agent.descriptor.state != State::Activated || !installed_origin(agent.url)
-        || !json.data || (!result && !json.length) || json.length > 4096)
+    if (!active_extension() || !json.data || (!result && !json.length) || json.length > 4096)
         return false;
     auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
     Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
