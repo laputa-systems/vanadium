@@ -17,8 +17,13 @@ namespace {
 using namespace Web::HTML;
 
 // continue_navigation_at_population calls back synchronously before queuing the history step.
-Optional<NavigationPopulationRequest> child_request;
-// Only the serial can cross back to the browser. No cell survives removal through this index.
+struct ChildPopulation {
+    NavigationPopulationRequest request;
+    CrossProcessId document;
+    uint32_t serial;
+};
+Optional<ChildPopulation> child_request;
+// Navigables outlive a document. Only a committed document can identify its own fetch.
 HashMap<CrossProcessId, uint32_t> child_fetches;
 
 bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest start)
@@ -69,6 +74,7 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
     response.headers.append(HTTP::Header::isomorphic_encode("Content-Type"sv, "text/html;charset=utf-8"sv));
     response.encoded_body_size = response.decoded_body_size = body.size();
     response.body = move(body);
+    auto child_document = client.allocate_cross_process_id();
     NavigationPopulation population {
         .navigable_id = target.id(),
         .navigation_id = id,
@@ -78,7 +84,7 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
         .document = NavigationDocument {
             .navigation_id = id,
             .initialization = {
-                .document_id = client.allocate_cross_process_id(),
+                .document_id = child_document,
                 .creation_url = url,
                 .origin = *state.origin,
                 .opener_policy = {},
@@ -99,9 +105,7 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
             .content = NavigationResponseLoadsADocument { DocumentLoadingAlgorithm::HTML, "text/html"_string },
         },
     };
-    if (serial)
-        child_fetches.set(target.id(), serial);
-    child_request = move(request);
+    child_request = ChildPopulation { move(request), child_document, serial };
     target.navigation_params_creation_started(id);
     target.continue_navigation_at_population(move(population));
     if (!child_request.has_value())
@@ -113,15 +117,16 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
 void finish_child(TestPageClient& client, CrossProcessId operation, Web::FinalizeCrossDocumentNavigationHistoryOperationParameters const& update)
 {
     if (!child_request.has_value() || update.javascript_url_history_entry.has_value()
-        || update.navigable_id != child_request->navigable_id || child_request->navigation_id != update.navigation_id
+        || update.navigable_id != child_request->request.navigable_id || child_request->request.navigation_id != update.navigation_id
         || !active.document || active.document->history()->index() > INT32_MAX) {
         client.navigation_rejected = true;
         return;
     }
-    auto request = child_request.release_value();
+    auto child = child_request.release_value();
+    auto& request = child.request;
     auto entry = create_session_history_entry_descriptor(move(request.history_entry), static_cast<int>(active.document->history()->index()));
-    auto ready = GC::create_function(client.heap(), GC::captures(client, operation, update.navigable_id, entry.document_state.id, entry.navigation_api_id),
-        [](auto& client, auto& operation, auto& target, auto& document_state, auto& api_id, Optional<ChangingNavigableHistoryStepJobDisposition> disposition, bool update_only, Optional<NavigationSourceSnapshot>) {
+    auto ready = GC::create_function(client.heap(), GC::captures(client, operation, update.navigable_id, entry.document_state.id, entry.navigation_api_id, child.document, child.serial),
+        [](auto& client, auto& operation, auto& target, auto& document_state, auto& api_id, auto& document, auto& serial, Optional<ChangingNavigableHistoryStepJobDisposition> disposition, bool update_only, Optional<NavigationSourceSnapshot>) {
             auto& executor = client.page().history_executor();
             auto navigable = client.page().navigable_with_id(target);
             auto* local = as_if<LocalNavigable>(navigable.ptr());
@@ -134,10 +139,12 @@ void finish_child(TestPageClient& client, CrossProcessId operation, Web::Finaliz
                 return;
             }
             auto history = active.document->history();
-            auto applied = GC::create_function(client.heap(), GC::captures(client, operation),
-                [](auto& client, auto& operation, Optional<HostedNavigableState> state, Optional<SessionHistoryEntryPersistedState>) {
+            auto applied = GC::create_function(client.heap(), GC::captures(client, operation, document, serial),
+                [](auto& client, auto& operation, auto& document, auto& serial, Optional<HostedNavigableState> state, Optional<SessionHistoryEntryPersistedState>) {
                     if (!state.has_value())
                         client.navigation_rejected = true;
+                    else if (serial)
+                        child_fetches.set(document, serial);
                     client.page().history_executor().complete_ui_history_operation(operation, Empty {}, {});
                 });
             executor.unload_displayed_document_and_apply_ui_changing_navigable_continuation(operation, target,
@@ -172,7 +179,7 @@ bool lb_local_frames(lb_page* page, void* context, lb_local_frame visit)
             source = LB_INLINE_DOCUMENT;
         } else if (!document->is_initial_about_blank()) {
             source = LB_FETCHED_DOCUMENT;
-            auto fetched = child_fetches.get(local->id());
+            auto fetched = child_fetches.get(document->id());
             if (!fetched.has_value())
                 return Step::Break;
             serial = *fetched;

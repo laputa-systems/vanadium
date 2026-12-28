@@ -1038,6 +1038,7 @@ void lb_close(lb_page* page)
 #ifdef LB_MANUAL_TICK
     page_navigation.clear();
     remote_child.clear();
+    child_fetches.clear();
     frame_sink = nullptr;
     clear_service();
 #endif

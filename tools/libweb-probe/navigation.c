@@ -523,6 +523,12 @@ static int child_form(void)
     CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 2);
     CHECK(lb_serialize(page, result, sizeof(result), &size) == 2 && !size);
+    CHECK(lb_eval(page, INPUT("const framesNow=document.querySelectorAll('iframe');"
+        "framesNow[2].remove();framesNow[1].remove();framesNow[0].src='/replacement';'rejected'"),
+        result, sizeof(result), &size) == 0);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
+    again = 0;
+    CHECK(resources == 2 && lb_local_frames(page, &again, visit_result) && again == key);
     lb_close(page);
     puts("PASS form target and child URL limits");
     return 0;

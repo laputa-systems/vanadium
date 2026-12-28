@@ -489,8 +489,10 @@ limits a reply to 16 distinct keys and bounds each UTF-8 name so
 all entries fit one packet. A key relates observations within one
 parent commit. The browser assigns frame and loader identifiers.
 A fetched document also carries the serial of its successful HTML
-request. Look up its URL and identifiers in that commit's host
-records. The page cannot supply another URL or security origin.
+request. Record this serial by document ID only after the history
+operation applies. A rejected replacement must leave the previous
+document's serial intact. Look up its URL and identifiers in that
+commit's host records. The page cannot supply another URL or security origin.
 Initial blank and inline documents carry no serial. Remote children
 and nested trees remain outside this query.
 
