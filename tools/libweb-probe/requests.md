@@ -158,6 +158,13 @@ The reply still carries only a path. Check it against the path part
 of the request and forbid redirects before accepting any body.
 A direct `srcdoc` uses the same byte limit without contacting the host.
 
+Run the static `navigation --child-form` check in a fresh process.
+It submits a form to a named frame with automatic right-to-left
+direction and repeated fields. Both the callback and the new
+document must see the encoded UTF-8 query in order. A 4,096-byte
+reference must load. Another byte must prevent the callback and
+leave serialization incomplete.
+
 Only while opening the document does a successful synchronous
 resource fetch restart the 32-turn drain. Otherwise a run of
 parser-blocking scripts can leave an accepted child in its initial

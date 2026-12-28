@@ -425,11 +425,65 @@ static int tree_shape(bool nest)
     puts("PASS wide publication");
     return 0;
 }
+static bool submission(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+{
+    ++resources;
+    if (kind != LB_CHILD_DOCUMENT)
+        return false;
+    if (resources == 1) {
+        static const char fields[] = "/submit?q=%D7%90&q.dir=rtl&tag=a%2Fb&tag=%CE%B2";
+        if (size != sizeof(fields) - 1 || memcmp(path, fields, size))
+            return false;
+    } else if (resources != 2 || size != 4096 || memcmp(path, "/query?", 7)) {
+        return false;
+    }
+    return emit(context, INPUT("<!doctype html><body>loaded"));
+}
+
+static int child_form(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_install_resources(submission));
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><meta charset=utf-8>"
+        "<form action='/submit?old' target=results><input name=q dir=auto value='&#x5d0;' dirname=q.dir>"
+        "<input name=tag value='a/b'><input name=tag value='&#x3b2;'><button>send</button></form>"
+        "<iframe name=results></iframe><script>document.querySelector('button').click()</script>"));
+    CHECK(page);
+    uint64_t serial;
+    uint8_t result[8192];
+    size_t size;
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(resources == 1);
+    CHECK(lb_eval(page, INPUT("frames[0].document.body.textContent+'|'+frames[0].location.href"),
+        result, sizeof(result), &size) == 0);
+    static const char expected[] = "loaded|http://127.0.0.1:8080/submit?q=%D7%90&q.dir=rtl&tag=a%2Fb&tag=%CE%B2";
+    CHECK(size == sizeof(expected) - 1 && !memcmp(result, expected, size));
+    CHECK(lb_eval(page, INPUT("function add(n) { const f=document.createElement('iframe');"
+        "f.src='/query?'+'x'.repeat(n-7);document.body.append(f); } add(4096);'added'"),
+        result, sizeof(result), &size) == 0);
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(resources == 2);
+    CHECK(lb_eval(page, INPUT("frames[1].document.body.textContent+'|'+frames[1].location.search.length"),
+        result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("loaded|4090") && !memcmp(result, "loaded|4090", size));
+    CHECK(lb_serialize(page, result, sizeof(result), &size) == 0 && size > 0);
+    CHECK(lb_eval(page, INPUT("add(4097);'added'"), result, sizeof(result), &size) == 0);
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(resources == 2);
+    CHECK(lb_serialize(page, result, sizeof(result), &size) == 2 && !size);
+    lb_close(page);
+    puts("PASS form target and child URL limits");
+    return 0;
+}
+
 #endif
 
 int main(int argc, char** argv)
 {
 #ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--child-form"))
+        return child_form();
     if (argc == 2 && !strcmp(argv[1], "--tree-wide"))
         return tree_shape(false);
     if (argc == 2 && !strcmp(argv[1], "--tree-deep"))
