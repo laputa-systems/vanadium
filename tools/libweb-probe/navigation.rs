@@ -1,6 +1,6 @@
 
 // Adapted from Ladybird's dom/document.rs, html/running_scripts.rs and html/devtools_object_table.rs
-// and webdriver/bidi.rs.
+// and webdriver/bidi.rs, html/chrome_object.rs and web_extensions/extension_api.rs.
 // Copyright (c) 2018-2025, Andreas Kling <andreas@ladybird.org>
 // Copyright (c) 2021-2023, Linus Groh <linusg@serenityos.org>
 // Copyright (c) 2021-2025, Luke Wilde <luke@ladybird.org>
@@ -314,6 +314,50 @@ mod host_navigation {
         if !sink.send(None, kind, 0., &[]) { return Status::Unsupported; }
         OBJECTS.with(|slots| slots.borrow_mut().push(Retained { id, object: root }));
         Status::Complete
+    }
+
+    fn extension_storage(vm: &Vm, _: &()) -> libjs_rust::api::ThrowCompletionOr<Value> {
+        use ak::Utf16String;
+        use libjs_rust::api::{ErrorKind, PrimitiveString};
+
+        if let Some(client) = crate::html::storage::host::client() {
+            match vm.argument_count() {
+                1 if vm.argument(0).is_string() => {
+                    let key = vm.argument(0).to_utf16_string(vm)?;
+                    if let Ok(value) = client.extension_get(&key) {
+                        return Ok(value.map_or(Value::UNDEFINED, |s| Value::from_string(PrimitiveString::create(vm, s))));
+                    }
+                }
+                2 if vm.argument(0).is_null() && vm.argument(1).is_string() => {
+                    let json = vm.argument(1).to_utf16_string(vm)?;
+                    if client.extension_set(&json).is_ok() { return Ok(Value::UNDEFINED); }
+                }
+                _ => {}
+            }
+        }
+        vm.throw_completion_with_utf16_message(ErrorKind::TypeError, Utf16String::from_utf8("Extension storage request failed"))
+    }
+
+    /// # Safety
+    /// The main thread lends a live ClassicScript with its execution context
+    /// entered for the first host preload of a packaged extension document.
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_extension_script(script: NonNull<c_void>) -> bool {
+        use libjs_rust::api::NativeFunction;
+
+        let vm = Vm::of_this_thread();
+        let settings = current_settings_object(vm);
+        let Ok(install) = run_a_classic_script(vm, script, true, None) else { return false };
+        if !install.is_function() { return install.is_undefined(); }
+        let install = Root::new(vm, install);
+        prepare_to_run_script(vm, &settings);
+        let send = NativeFunction::create(
+            vm, (), extension_storage, 1, &PropertyKey::from_utf8("storage"), Some(settings.realm()), None, None,
+        );
+        let result = call(vm, install.value(), Value::UNDEFINED, &[Value::from_object(send)]);
+        clean_up_after_running_script(vm, &settings);
+        result.is_ok()
     }
 
     /// # Safety

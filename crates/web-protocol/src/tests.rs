@@ -710,7 +710,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=83) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -2635,6 +2635,43 @@ fn storage_results_match_only_the_pending_operation() {
             let expected = if success { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(storage_result(result).validate_storage_reply(&pending), expected, "{operation:?} {result:?}");
         }
+    }
+}
+
+#[test]
+fn extension_storage_limits_messages_and_replies_to_settings_operations() {
+    use StorageResult::{Denied, Done, Internal, Length, Limit, Missing, Quota, Text};
+    let id = ID;
+    let serial = NonZeroU32::MIN;
+    let next = NonZeroU32::MAX;
+    let parent = ToPage::Evaluate { id, bytes: 0 };
+    for (tag, message, replies) in [
+        (82, FromPage::ReadExtensionSetting { id, serial, bytes: 258 }, [Text { bytes: 4 }, Missing]),
+        (83, FromPage::WriteExtensionSettings { id, serial, bytes: 258 }, [Done, Quota]),
+    ] {
+        let mut packet = b"VP\x01\x02".to_vec();
+        packet.push(tag);
+        packet.extend_from_slice(&id.get().to_le_bytes());
+        packet.extend_from_slice(&[1, 0, 0, 0, 2, 1, 0, 0]);
+        assert_eq!(message.id(), id);
+        assert_eq!(message.attachment_len(), Ok(Some(258)));
+        assert_eq!(message.encode().unwrap(), packet);
+        assert_eq!(FromPage::decode(&packet), Ok(message.clone()));
+        assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
+        corruptions(&packet, FromPage::decode);
+        assert_eq!(message.validate_storage(&parent, serial), Ok(()));
+        assert_eq!(message.validate_storage(&parent, next), Err(Error::UnexpectedReply));
+        assert_eq!(message.validate_storage(&ToPage::Stop { id }, serial), Err(Error::UnexpectedReply));
+        for result in [Length(0), Text { bytes: 4 }, Missing, Done, Denied, Quota, Limit, Internal] {
+            let success = replies.contains(&result) || matches!(result, Denied | Limit | Internal);
+            let expected = if success { Ok(()) } else { Err(Error::UnexpectedReply) };
+            assert_eq!(storage_result(result).validate_storage_reply(&message), expected, "{tag} {result:?}");
+        }
+        packet[17..].copy_from_slice(&(MAX_STORAGE_BYTES as u32 + 2).to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(Error::AttachmentTooLarge));
+        packet[17..].fill(0);
+        packet[13..17].fill(0);
+        assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
     }
 }
 

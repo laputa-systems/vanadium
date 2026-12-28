@@ -61,9 +61,11 @@
 //! ID for every evaluation, since results carry no slot. The browser owns
 //! name lookup, execution context IDs and permission decisions.
 //!
-//! # Synchronous localStorage
+//! # Synchronous storage
 //!
-//! [FromPage::LocalStorage] uses the ID of a pending script turn. Before
+//! [FromPage::LocalStorage], [FromPage::ReadExtensionSetting] and
+//! [FromPage::WriteExtensionSettings] share
+//! the pending script turn's ID, serial and operation budget. Before
 //! allocating attachment buffers or touching storage, the browser checks
 //! [FromPage::validate_storage], verifies any sealed attachment against
 //! [FromPage::attachment_len] and checks access for the current document.
@@ -677,6 +679,12 @@ pub enum FromPage {
     WriteCookie { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
     /// Request a synchronous localStorage operation under the browser's authority.
     LocalStorage { id: NonZeroU64, serial: NonZeroU32, request: StorageRequest },
+    /// Read one private setting by a sealed UTF-16LE key. The browser checks the
+    /// installed document and storage permission and selects the namespace.
+    ReadExtensionSetting { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
+    /// Atomically set the entries in one sealed UTF-16LE JSON object.
+    /// The renderer supplies neither an extension ID nor a web origin.
+    WriteExtensionSettings { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -910,6 +918,7 @@ impl FromPage {
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
+            | Self::ReadExtensionSetting { id, .. } | Self::WriteExtensionSettings { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -986,6 +995,8 @@ impl FromPage {
                 Ok(None)
             }
             Self::LocalStorage { request, .. } => request.attachment_len(),
+            Self::ReadExtensionSetting { bytes, .. } | Self::WriteExtensionSettings { bytes, .. } =>
+                Utf16::Storage.attachment(*bytes),
             Self::ReadCookie { .. } => Ok(None),
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::RemoteFrame { action: FrameAction::Open { address, .. }, .. } => validate_navigation_url(address).map(|()| None),

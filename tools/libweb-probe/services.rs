@@ -16,6 +16,8 @@ pub(crate) mod host {
         Set,
         Remove,
         Clear,
+        ExtensionGet,
+        ExtensionSet,
     }
 
     #[repr(C)]
@@ -90,7 +92,7 @@ pub(crate) mod host {
             let key = key.map(Utf16String::to_utf16).unwrap_or_default();
             let value = value.map(Utf16String::to_utf16).unwrap_or_default();
             let length = matches!(operation, Operation::Length);
-            let optional = matches!(operation, Operation::Key | Operation::Get);
+            let optional = matches!(operation, Operation::Key | Operation::Get | Operation::ExtensionGet);
             let needs_text = optional || matches!(operation, Operation::ReadCookie);
             let request = Request {
                 operation, index,
@@ -129,6 +131,14 @@ pub(crate) mod host {
 
         pub(crate) fn get(self, name: &Utf16String) -> WebIdlResult<Option<Utf16String>> {
             Ok(self.send(Operation::Get, 0, Some(name), None)?.1)
+        }
+
+        pub(crate) fn extension_get(self, key: &Utf16String) -> WebIdlResult<Option<Utf16String>> {
+            Ok(self.send(Operation::ExtensionGet, 0, Some(key), None)?.1)
+        }
+
+        pub(crate) fn extension_set(self, json: &Utf16String) -> WebIdlResult<()> {
+            self.send(Operation::ExtensionSet, 0, None, Some(json)).map(|_| ())
         }
 
         pub(super) fn set(self, name: &Utf16String, value: &Utf16String) -> WebIdlResult<()> {

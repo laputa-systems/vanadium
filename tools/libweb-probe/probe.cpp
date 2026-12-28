@@ -73,6 +73,7 @@ extern "C" bool lb_element_rects(Web::DOM::Node const&, void*, lb_rect_sink);
 extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t, Web::DOM::Node const**);
 extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, lb_invocation const*, void*, lb_emit);
 extern "C" bool lb_drop_object(uint64_t);
+extern "C" bool lb_extension_script(Web::HTML::ClassicScript&);
 extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
 extern "C" bool lb_release_awaited(uint64_t);
 #endif
@@ -404,7 +405,7 @@ bool lb_create_world(lb_page* page, uint8_t slot)
 }
 #endif
 
-static bool execute_script(Web::DOM::Document& document, Utf16String source, uint8_t slot = 0)
+static bool execute_script(Web::DOM::Document& document, Utf16String source, uint8_t slot = 0, bool first_preload = false)
 {
     GC::Ptr<GC::Cell> realm;
 #ifdef LB_MANUAL_TICK
@@ -419,6 +420,14 @@ static bool execute_script(Web::DOM::Document& document, Utf16String source, uin
     auto script = Web::HTML::ClassicScript::create("injected.js"sv, move(source),
         document.relevant_settings_object(), document.url(), 1, Web::HTML::ClassicScript::MutedErrors::No,
         Web::HTML::ScriptRegistry::IsInlineSource::No, realm);
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    if (first_preload && !slot && document.url().scheme() == "chrome-extension"sv) {
+        Web::HTML::TemporaryExecutionContext execution { document.relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+        return lb_extension_script(*script);
+    }
+#else
+    (void)first_preload;
+#endif
     return script->run();
 }
 
@@ -478,7 +487,7 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload con
     }
 #endif
     for (size_t i = 0; i < count; ++i)
-        execute_script(*active.document, move(preloads[i]), scripts[i].world);
+        execute_script(*active.document, move(preloads[i]), scripts[i].world, i == 0);
     active.document->parse_html_from_a_string(input.value());
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     pump_requests(true);

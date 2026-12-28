@@ -387,11 +387,24 @@ credentials and ports. The browser selects the extension and document.
 It must check every requested asset against that same package.
 
 The facade installs an enforced policy before parsing. Scripts and
-style sheets must come from that origin. Only their initial parser
-requests can reach the resource callback. No HTTP or image request
-from the extension can take the normal page loader. Use
-`navigation --extension` with the static build to check the origin,
-a blocked inline script, a packaged script and a measured CSS width.
+style sheets must come from that origin. The resource callback accepts
+them during initial loading, including dependencies requested by
+a module. It does not check which element initiated a request.
+After initial loading the facade refuses new extension requests.
+No HTTP or image request from the extension can take the normal
+page loader. Use `navigation --extension` with the static build to
+check the origin, blocked inline and late scripts, a packaged module
+import, a classic script and a measured CSS width.
+
+For a packaged extension document the browser supplies the first
+main-world preload. If it returns a function, the facade calls that
+function with a private storage callback. It reads by string key or sends
+one JSON object for an atomic update. Only this preload receives the
+callback. The browser must still validate every request on the
+extension storage channel, authorize the current document and
+choose the storage area. No renderer-supplied ID selects a package.
+The same check exercises a missing key, exact UTF-16 writes, reads,
+denial and a second preload whose return value must be ignored.
 
 After commit, `lb_create_world` accepts only unused slots.
 `lb_inspect_world` evaluates on the same document with a separate

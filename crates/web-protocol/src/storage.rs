@@ -1,10 +1,10 @@
-//! Nested synchronous exchanges with the browser's localStorage backend.
+//! Nested exchanges with separate web and extension storage areas.
 
 use std::num::NonZeroU32;
 
 use crate::{Error, FromPage, ToPage, Utf16};
 
-/// Maximum bytes of UTF-16LE text in one sealed localStorage attachment.
+/// Maximum bytes of UTF-16LE text in one sealed storage attachment.
 pub const MAX_STORAGE_BYTES: usize = 10 << 20;
 /// Maximum number of keys the browser may report for one storage area.
 pub const MAX_STORAGE_KEYS: u32 = 16_384;
@@ -31,7 +31,7 @@ pub enum StorageRequest {
     Clear,
 }
 
-/// A single localStorage result. The browser enforces per-turn budgets
+/// A single storage result. The browser enforces per-turn budgets
 /// independently of attachment bounds and storage capacity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageResult {
@@ -92,7 +92,7 @@ impl StorageResult {
 }
 
 impl FromPage {
-    /// Check a localStorage request against the pending script turn.
+    /// Check a storage request against the pending script turn.
     ///
     /// Start the storage serial at one per parent, independent of cookies
     /// and fetches. Advance without wrapping after each exchange. Reject
@@ -121,7 +121,8 @@ impl FromPage {
         parent.attachment_len()?;
         self.attachment_len()?;
         match self {
-            Self::LocalStorage { id, serial, .. }
+            Self::LocalStorage { id, serial, .. } | Self::ReadExtensionSetting { id, serial, .. }
+            | Self::WriteExtensionSettings { id, serial, .. }
                 if parent.can_run_script() && *id == parent.id() && *serial == expected_serial => Ok(()),
             _ => Err(Error::UnexpectedReply),
         }
@@ -129,7 +130,7 @@ impl FromPage {
 }
 
 impl ToPage {
-    /// Match a localStorage result against the page's pending request.
+    /// Match a storage result against the page's pending request.
     ///
     /// Consume the pending request exactly once, including on failure.
     /// The outer script turn stays pending until its own terminal reply.
@@ -140,10 +141,15 @@ impl ToPage {
     pub fn validate_storage_reply(&self, pending: &FromPage) -> Result<(), Error> {
         self.attachment_len()?;
         pending.attachment_len()?;
-        match (self, pending) {
-            (Self::StorageResult { id, serial, result }, FromPage::LocalStorage { id: parent, serial: expected, request })
-                if id == parent && serial == expected && result.answers(*request) => Ok(()),
-            _ => Err(Error::UnexpectedReply),
-        }
+        use StorageResult::{Denied, Done, Internal, Limit, Missing, Quota, Text};
+        let Self::StorageResult { id, serial, result } = self else { return Err(Error::UnexpectedReply); };
+        let (expected, accepted) = match pending {
+            FromPage::LocalStorage { serial, request, .. } => (serial, result.answers(*request)),
+            FromPage::ReadExtensionSetting { serial, .. } => (serial, matches!(result, Text { .. } | Missing | Denied | Limit | Internal)),
+            FromPage::WriteExtensionSettings { serial, .. } => (serial, matches!(result, Done | Quota | Denied | Limit | Internal)),
+            _ => return Err(Error::UnexpectedReply),
+        };
+        if *id != pending.id() || serial != expected || !accepted { return Err(Error::UnexpectedReply); }
+        Ok(())
     }
 }

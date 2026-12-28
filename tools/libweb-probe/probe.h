@@ -89,6 +89,8 @@ bool lb_cancel_awaited(struct lb_page*, uint64_t id);
 // -4 limit or -5 internal. Installation rejects null and duplicate callbacks.
 enum lb_service {
     LB_READ_COOKIE, LB_WRITE_COOKIE, LB_LENGTH, LB_KEY, LB_GET, LB_SET, LB_REMOVE, LB_CLEAR,
+    // Extension reads supply only a key. Writes supply one JSON object in value.
+    LB_EXTENSION_GET, LB_EXTENSION_SET,
 };
 struct lb_service_request {
     uint32_t operation;

@@ -62,6 +62,15 @@ static int32_t service(const struct lb_service_request* request, void* context, 
         return request->key_length == 1 && *request->key == *value ? (emit(context, value, 1) ? 0 : -5) : -1;
     case LB_SET:
         return request->key_length == 1 && !request->value_length ? -3 : -5;
+    case LB_EXTENSION_GET: {
+        const uint16_t json[] = { '4', '7' };
+        return request->key_length == 1 && *request->key == 'X' ? (emit(context, json, 2) ? 0 : -5) : -1;
+    }
+    case LB_EXTENSION_SET: {
+        const uint16_t expected[] = { '{', '"', 'X', '"', ':', '4', '7', ',', '"', 'Y', '"', ':', '0', '}' };
+        return !request->key_length && request->value_length == sizeof(expected) / sizeof(*expected)
+            && !memcmp(request->value, expected, sizeof(expected)) ? 0 : -5;
+    }
     case LB_WRITE_COOKIE: return -4;
     default: return -5;
     }
@@ -354,24 +363,61 @@ static int opaque_document(void)
 }
 
 #ifdef LB_MANUAL_TICK
+static unsigned extension_assets;
+static unsigned extension_entries;
+static unsigned extension_imports;
+static uint32_t extension_asset(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+{
+    ++extension_assets;
+    if (kind == LB_CLASSIC_SCRIPT && size == 10 && !memcmp(path, "/module.js", size)) {
+        ++extension_entries;
+        return emit(context, INPUT("import { n } from './value.js'; globalThis.imported = n;")) ? extension_assets : 0;
+    }
+    if (kind == LB_CLASSIC_SCRIPT && size == 9 && !memcmp(path, "/value.js", size)) {
+        ++extension_imports;
+        return emit(context, INPUT("export const n = 29;")) ? extension_assets : 0;
+    }
+    return fetch(kind, path, size, context, emit);
+}
+
 static int extension_document(void)
 {
     CHECK(lb_initialize() == 0);
-    CHECK(lb_install_resources(fetch));
+    CHECK(lb_install_resources(extension_asset));
     CHECK(lb_address(INPUT("chrome-extension://abc/options.html")) != 0);
     CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnox/options.html")) != 0);
     CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop:8080/options.html")) != 0);
     CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html")) == 0);
-    struct lb_page* page = lb_open(INPUT("<!doctype html><title>Options</title><link rel=stylesheet href=test.css>"
-        "<div id=sheet></div><script>document.title='inline'</script><script src=test.js></script>"));
-    CHECK(page && resources == 2);
+    CHECK(lb_install_services(service));
+    const struct lb_preload scripts[] = {
+        { { INPUT("send => { globalThis.settings = () => {"
+                  "send(null, JSON.stringify({X:47,Y:0})); return send('absent') === undefined && JSON.parse(send('X')) === 47; }; }") }, 0 },
+        { { INPUT("send => { globalThis.second = true; }") }, 0 },
+    };
+    struct lb_page* page = lb_open_with_scripts(INPUT("<!doctype html><title>Options</title><link rel=stylesheet href=test.css>"
+        "<div id=sheet></div><script>document.title='inline'</script><script src=test.js></script>"
+        "<script type=module src=module.js></script>"), scripts, 2);
+    CHECK(page && resources == 2 && extension_assets == 5);
+    CHECK(extension_entries == 2 && extension_imports == 1);
     uint8_t result[128];
     size_t n;
-    CHECK(lb_eval(page, INPUT("[location.origin, document.title, resourceWidth].join('|')"), result, sizeof(result), &n) == 0);
-    const char* expected = "chrome-extension://abcdefghijklmnopabcdefghijklmnop|Options|31";
+    CHECK(lb_eval(page, INPUT("[location.origin, document.title, resourceWidth, imported].join('|')"), result, sizeof(result), &n) == 0);
+    const char* expected = "chrome-extension://abcdefghijklmnopabcdefghijklmnop|Options|31|29";
     CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    CHECK(lb_eval(page, INPUT("const late = document.createElement('script'); late.src='late.js';"
+        "late.onerror = () => { document.title = 'refused' }; document.head.append(late); 'queued'"), result, sizeof(result), &n) == 0);
+    uint32_t kind;
+    uint64_t serial;
+    CHECK(lb_take_request(page, &kind, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
+    CHECK(lb_eval(page, INPUT("document.title"), result, sizeof(result), &n) == 0);
+    CHECK(extension_assets == 5 && n == 7 && !memcmp(result, "refused", n));
+    CHECK(lb_eval(page, INPUT("String(!globalThis.second && settings())"), result, sizeof(result), &n) == 0);
+    CHECK(n == 4 && !memcmp(result, "true", n));
+    deny = true;
+    CHECK(lb_eval(page, INPUT("try { settings(); 'missed' } catch (e) { e.name }"), result, sizeof(result), &n) == 0);
+    CHECK(n == 9 && !memcmp(result, "TypeError", n));
     lb_close(page);
-    puts("PASS extension origin, packaged scripts and stylesheet");
+    puts("PASS extension origin, packaged scripts, stylesheet and private storage");
     return 0;
 }
 
