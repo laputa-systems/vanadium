@@ -54,7 +54,7 @@ fn check_size(size: usize) -> Result<(), Error> {
 
 impl SocketClose {
     fn check(&self) -> Result<(), Error> {
-        if self.reason.len() > 123 || !matches!(self.code, 1000..=1003 | 1007..=1013 | 3000..=4999) {
+        if self.reason.len() > 123 || !matches!(self.code, 1000..=1003 | 1007..=1014 | 3000..=4999) {
             return Err(Error::InvalidSocket);
         }
         Ok(())

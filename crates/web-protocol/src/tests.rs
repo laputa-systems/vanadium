@@ -111,6 +111,10 @@ fn socket_data_and_close_limits_apply_in_both_directions() {
     assert_eq!(event(SocketEvent::Sent(MAX_SOCKET_MESSAGE as u32 + 1)).encode(), Err(Error::InvalidSocket));
     let close = |code, bytes| Some(SocketClose { code, reason: "x".repeat(bytes) });
     assert!(event(SocketEvent::Closed(close(1001, 123))).encode().is_ok());
+    let gateway = event(SocketEvent::Closed(close(1014, 123)));
+    assert_eq!(ToPage::decode(&gateway.encode().unwrap()), Ok(gateway));
+    assert_eq!(action(SocketAction::Close(close(1014, 0))).encode(), Err(Error::InvalidSocket));
+    assert_eq!(event(SocketEvent::Closed(close(1015, 0))).encode(), Err(Error::InvalidSocket));
     assert!(action(SocketAction::Close(close(4999, 123))).encode().is_ok());
     assert_eq!(action(SocketAction::Close(close(1001, 0))).encode(), Err(Error::InvalidSocket));
     assert_eq!(event(SocketEvent::Closed(close(1006, 0))).encode(), Err(Error::InvalidSocket));
