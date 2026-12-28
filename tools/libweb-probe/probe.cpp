@@ -274,6 +274,9 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
     pump_requests(true);
 #endif
     active.document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+#ifdef LB_REQUESTS
+    finish_parser_requests();
+#endif
     return &active;
 }
 

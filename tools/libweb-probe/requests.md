@@ -68,7 +68,14 @@ storage and execution limits. The fixture itself provides no confinement.
    bounded paths. Reject URL credentials,
    repeated path separators and references exceeding 4096 bytes.
 3. `lb_take_request` copies the resolved path and supplies a nonzero
-   serial. Offer the oldest waiting request first. An abort removes
+   serial and request kind. Fetch, styles and scripts share one queue.
+   During initial parsing the synchronous resource callback still
+   supplies CSS and JS. Once `lb_open` returns, the browser must
+   validate media type, successful status and UTF-8 for a stylesheet
+   or script and refuse redirects before delivery. The page retains
+   the kind with the serial, rejects non-text or partial replies and
+   delivers the corresponding CSS or JavaScript content type.
+   Offer the oldest waiting request first. An abort removes
    an untaken request immediately. With four serials still held by
    the browser, take returns zero until a completion frees a slot.
    `lb_check_request` reports whether a taken request is active. The host

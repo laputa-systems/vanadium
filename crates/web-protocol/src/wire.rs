@@ -33,7 +33,8 @@
 //! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
 //! TakeRequest, Idle and Completed have no payload. WakeAfter carries one
 //! nonzero u32 delay in milliseconds. Request carries a nonzero
-//! u64 serial and a u16-length UTF-8 reference. NetworkError carries only
+//! u64 serial and a u16-length UTF-8 reference. Tags 16 (fetch), 45 (style)
+//! and 46 (script) have the same payload layout. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
 //! Tags 17 (UTF-8) and 46 (application/wasm) have the same payload layout.
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
@@ -61,7 +62,7 @@
 
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
-    KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestState, ResponseFormat, StorageRequest,
+    KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
@@ -169,6 +170,8 @@ const EMULATED: u8 = 41;
 const EVALUATION_PENDING: u8 = 42;
 const EVALUATION_CANCELED: u8 = 43;
 const FRAGMENT_NAVIGATED: u8 = 44;
+const STYLE_REQUEST: u8 = 45;
+const SCRIPT_REQUEST: u8 = 46;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -885,8 +888,13 @@ impl FromPage {
                 out
             }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
-            Self::Request { id, serial, ref reference } => {
-                let mut out = header(Direction::From, REQUEST, id, 10 + reference.len());
+            Self::Request { id, serial, kind, ref reference } => {
+                let tag = match kind {
+                    RequestKind::Fetch => REQUEST,
+                    RequestKind::Style => STYLE_REQUEST,
+                    RequestKind::Script => SCRIPT_REQUEST,
+                };
+                let mut out = header(Direction::From, tag, id, 10 + reference.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
                 append_text(&mut out, reference)?;
                 out
@@ -940,7 +948,14 @@ impl FromPage {
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
-            REQUEST => Self::Request { id, serial: reader.request_serial()?, reference: reader.text()? },
+            REQUEST | STYLE_REQUEST | SCRIPT_REQUEST => {
+                let kind = match tag {
+                    STYLE_REQUEST => RequestKind::Style,
+                    SCRIPT_REQUEST => RequestKind::Script,
+                    _ => RequestKind::Fetch,
+                };
+                Self::Request { id, serial: reader.request_serial()?, kind, reference: reader.text()? }
+            }
             IDLE => Self::Idle { id },
             WAKE_AFTER => Self::WakeAfter { id, milliseconds: NonZeroU32::new(reader.number()?).ok_or(Error::ZeroWakeDelay)? },
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },

@@ -135,7 +135,7 @@ pub use identity::{Identity, IdentityError};
 #[doc(inline)]
 pub use input::{KeyboardInput, MAX_INSERT_TEXT, MouseAction, MouseInput, WheelInput};
 #[doc(inline)]
-pub use request::{RequestState, ResponseFormat};
+pub use request::{RequestKind, RequestState, ResponseFormat};
 #[doc(inline)]
 pub use result::{
     InspectorValue, MAX_BIGINT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, ValueFailure,
@@ -556,8 +556,9 @@ pub enum FromPage {
     /// supplies neither an origin nor a base URL. The ID names the commit.
     Fetch { id: NonZeroU64, serial: NonZeroU32, destination: Destination, reference: String },
     /// A queued GET. The browser resolves the untrusted reference and
-    /// enforces policy. The serial is scoped to this page.
-    Request { id: NonZeroU64, serial: NonZeroU64, reference: String },
+    /// enforces origin, response type and status policy for the given kind.
+    /// The serial is scoped to this page.
+    Request { id: NonZeroU64, serial: NonZeroU64, kind: RequestKind, reference: String },
     /// No queued GET or scheduled work. Cancel any previous wake for this page.
     Idle { id: NonZeroU64 },
     /// No queued GET. Ask the browser to send [ToPage::TakeRequest] again after

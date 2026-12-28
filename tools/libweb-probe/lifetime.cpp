@@ -61,13 +61,14 @@ static int check_turns(lb_page* page)
     uint8_t path[8];
     size_t n;
     uint64_t id;
+    uint32_t destination;
     uint32_t delay;
     static bool resumed;
     {
         Web::HTML::TemporaryExecutionContext context { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
         auto pause = loop.pause(Web::HTML::EventLoop::UpdateTheRendering::No);
         Web::HTML::queue_global_task(Web::HTML::Task::Source::DOMManipulation, settings, GC::create_function(GC::Heap::the(), [] { resumed = true; }));
-        CHECK(lb_take_request(page, &id, path, sizeof(path), &n) == 0 && !id && !n);
+        CHECK(lb_take_request(page, &destination, &id, path, sizeof(path), &n) == 0 && !id && !n);
         CHECK(!resumed && !loop.task_queue().is_empty() && !loop.task_queue().has_runnable_tasks());
         CHECK(lb_next_wake(page, &delay) == 0 && delay != 1);
     }
@@ -76,7 +77,7 @@ static int check_turns(lb_page* page)
     unsigned turns = 0;
     do {
         CHECK(++turns <= 8);
-        CHECK(lb_take_request(page, &id, path, sizeof(path), &n) == 0 && !id && !n);
+        CHECK(lb_take_request(page, &destination, &id, path, sizeof(path), &n) == 0 && !id && !n);
         CHECK(lb_next_wake(page, &delay) == 0);
     } while (microtasks < 97 && delay == 1);
     CHECK(resumed && turns > 1 && microtasks == 97);
@@ -193,7 +194,8 @@ int main(int argc, char** argv)
     TextIdentity pending { "pending" };
     CHECK(lb_snapshot(page, &pending, locate_text) == 0 && pending.found);
     uint64_t id;
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
+    uint32_t destination;
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
     heap.collect_garbage_and_return_memory_to_system();
     EVAL("let seen, tokenSeen; const delivered=[];"
         "const registry=new FinalizationRegistry(name=>delivered.push(name));"
@@ -256,13 +258,13 @@ int main(int argc, char** argv)
         "cancelable().abort(); String(aborted)", "1");
     heap.collect_garbage_and_return_memory_to_system();
     uint64_t next;
-    CHECK(lb_take_request(page, &next, result, sizeof(result), &n) == 0 && !next && !n);
+    CHECK(lb_take_request(page, &destination, &next, result, sizeof(result), &n) == 0 && !next && !n);
     EVAL("let cancel=cancelable(); String(cancel.readyState)", "1");
-    CHECK(lb_take_request(page, &next, result, sizeof(result), &n) == 0 && next > id);
+    CHECK(lb_take_request(page, &destination, &next, result, sizeof(result), &n) == 0 && next > id);
     heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
     EVAL("cancel.abort(); cancel=null; String(aborted)", "2");
     heap.collect_garbage_and_return_memory_to_system();
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id);
     static bool dispatched;
     Core::deferred_invoke([] { dispatched = true; });
     CHECK(lb_check_request(page, next, &active) == 0 && !active);
@@ -270,12 +272,12 @@ int main(int argc, char** argv)
     CHECK(lb_response(page, next, 200, LB_RESPONSE_TEXT, INPUT("aborted")) == 0);
     CHECK(!dispatched && pending_request_count() == 0);
     CHECK(lb_response(page, next, 200, LB_RESPONSE_TEXT, INPUT("stale")) == 1);
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id && dispatched);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id && dispatched);
     EVAL("send(); send(); send(); send(); item.textContent+'|'+aborted", "done|2");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id > next);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && id > next);
     uint64_t second, third;
-    CHECK(lb_take_request(page, &second, result, sizeof(result), &n) == 0 && second > id);
-    CHECK(lb_take_request(page, &third, result, sizeof(result), &n) == 0 && third > second);
+    CHECK(lb_take_request(page, &destination, &second, result, sizeof(result), &n) == 0 && second > id);
+    CHECK(lb_take_request(page, &destination, &third, result, sizeof(result), &n) == 0 && third > second);
     heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
     heap.collect_garbage_and_return_memory_to_system();
     CHECK(lb_response(page, third, 200, LB_RESPONSE_TEXT, INPUT("third")) == 0);

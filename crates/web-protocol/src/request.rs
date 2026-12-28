@@ -1,5 +1,17 @@
 use crate::{Error, FromPage, ToPage};
 
+/// Destination of a queued, browser-mediated GET. The browser validates
+/// the response type and status before forwarding live styles or scripts.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestKind {
+    /// A fetch or XMLHttpRequest, including non-success HTTP responses.
+    Fetch,
+    /// A UTF-8 CSS stylesheet.
+    Style,
+    /// A UTF-8 JavaScript resource.
+    Script,
+}
+
 /// Current state of a taken asynchronous GET awaiting one completion.
 ///
 /// ```
@@ -38,10 +50,10 @@ impl ToPage {
     ///
     /// ```
     /// use std::num::NonZeroU64;
-    /// use web_protocol::{FromPage, ResponseFormat, ToPage};
+    /// use web_protocol::{FromPage, RequestKind, ResponseFormat, ToPage};
     /// let id = NonZeroU64::MIN;
     /// let serial = NonZeroU64::new(7).unwrap();
-    /// let pending = FromPage::Request { id, serial, reference: "/data".into() };
+    /// let pending = FromPage::Request { id, serial, kind: RequestKind::Fetch, reference: "/data".into() };
     /// pending.validate_reply(&ToPage::TakeRequest { id })?;
     /// let id = NonZeroU64::new(2).unwrap();
     /// let response = ToPage::Response { id, serial, status: 200, format: ResponseFormat::Text, bytes: 2 };
@@ -52,14 +64,17 @@ impl ToPage {
     /// ```
     ///
     /// # Errors
-    /// Rejects invalid messages, mismatched serials and unrelated operations.
+    /// Rejects mismatched serials, unrelated operations and non-text, partial,
+    /// bodyless-status or unsuccessful responses to style and script requests.
     pub fn validate_completion(&self, pending: &FromPage) -> Result<(), Error> {
         self.attachment_len()?;
         pending.attachment_len()?;
-        let FromPage::Request { serial, .. } = pending else { return Err(Error::UnexpectedReply) };
+        let FromPage::Request { serial, kind, .. } = pending else { return Err(Error::UnexpectedReply) };
         match self {
-            Self::Response { serial: number, .. } | Self::NetworkError { serial: number, .. }
-                if serial == number => Ok(()),
+            Self::NetworkError { serial: number, .. } if serial == number => Ok(()),
+            Self::Response { serial: number, format, status, .. } if serial == number
+                && (*kind == RequestKind::Fetch
+                    || (*format == ResponseFormat::Text && matches!(status, 200..=203 | 207..=299))) => Ok(()),
             _ => Err(Error::UnexpectedReply),
         }
     }

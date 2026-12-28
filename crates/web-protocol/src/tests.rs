@@ -169,8 +169,12 @@ fn version_one_page_packets() {
         (FromPage::KeyboardProcessed { id }, &[40][..], None),
         (FromPage::ReadCookie { id, serial: cookie }, &[27, 17, 18, 19, 20][..], None),
         (FromPage::WriteCookie { id, serial: cookie, bytes: 258 }, &[28, 17, 18, 19, 20, 2, 1, 0, 0][..], Some(258)),
-        (FromPage::Request { id, serial, reference: "/é".into() },
+        (FromPage::Request { kind: RequestKind::Fetch, id, serial, reference: "/é".into() },
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
+        (FromPage::Request { id, serial, kind: RequestKind::Style, reference: "/a".into() },
+            &[45, 1, 2, 3, 4, 5, 6, 7, 8, 2, 0, b'/', b'a'][..], None),
+        (FromPage::Request { id, serial, kind: RequestKind::Script, reference: "/b".into() },
+            &[46, 1, 2, 3, 4, 5, 6, 7, 8, 2, 0, b'/', b'b'][..], None),
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::WakeAfter { id, milliseconds: NonZeroU32::new(0x0403_0201).unwrap() }, &[39, 1, 2, 3, 4][..], None),
         (FromPage::Completed { id }, &[18][..], None),
@@ -273,7 +277,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=44).contains(&tag) {
+        if !(1..=46).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -588,7 +592,9 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Snapshot { id, bytes: 100 }, 8),
         (FromPage::Boxes { id, bytes: 7 }, 11),
         (FromPage::MouseProcessed { id }, 12),
-        (FromPage::Request { id, serial: ID, reference: "x".into() }, 13),
+        (FromPage::Request { kind: RequestKind::Fetch, id, serial: ID, reference: "x".into() }, 13),
+        (FromPage::Request { id, serial: ID, kind: RequestKind::Style, reference: "s".into() }, 13),
+        (FromPage::Request { id, serial: ID, kind: RequestKind::Script, reference: "j".into() }, 13),
         (FromPage::Idle { id }, 13),
         (FromPage::WakeAfter { id, milliseconds: NonZeroU32::MAX }, 13),
         (FromPage::Completed { id }, 14),
@@ -660,7 +666,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     for reply in [FromPage::Title { id, bytes: 0 }, FromPage::Serialized { id, bytes: 0 },
                   FromPage::Boxes { id, bytes: 7 },
                   FromPage::MouseProcessed { id }, FromPage::WheelProcessed { id }, FromPage::KeyboardProcessed { id },
-                  FromPage::Request { id, serial: ID, reference: "x".into() },
+                  FromPage::Request { kind: RequestKind::Fetch, id, serial: ID, reference: "x".into() },
                   FromPage::Idle { id }, FromPage::WakeAfter { id, milliseconds: NonZeroU32::MIN }, FromPage::Completed { id },
                   FromPage::Counters { id, nodes: 1, listeners: 0 },
                   FromPage::HitTest { id, node: None }, FromPage::ClientRects { id, bytes: 7 },
@@ -1252,7 +1258,7 @@ fn mouse_acknowledgement_requires_a_valid_viewport() {
 
 #[test]
 fn queued_references_share_parser_limits_but_use_page_serials() {
-    let request = |reference| FromPage::Request { id: ID, serial: NonZeroU64::MAX, reference };
+    let request = |reference| FromPage::Request { kind: RequestKind::Fetch, id: ID, serial: NonZeroU64::MAX, reference };
     let full = "é".repeat(MAX_REFERENCE / 2);
     let mut bytes = request(full.clone()).encode().unwrap();
     assert_eq!(bytes.len(), MAX_RESOURCE_PACKET);
@@ -1276,10 +1282,25 @@ fn queued_references_share_parser_limits_but_use_page_serials() {
 }
 
 #[test]
+fn queued_styles_and_scripts_require_successful_text() {
+    let serial = NonZeroU64::MAX;
+    for kind in [RequestKind::Style, RequestKind::Script] {
+        let pending = FromPage::Request { id: ID, serial, kind, reference: "/a".into() };
+        let reply = |status, format| ToPage::Response { id: ID, serial, status, format, bytes: 0 };
+        assert_eq!(reply(200, ResponseFormat::Text).validate_completion(&pending), Ok(()));
+        assert_eq!(ToPage::NetworkError { id: ID, serial }.validate_completion(&pending), Ok(()));
+        assert_eq!(reply(200, ResponseFormat::Wasm).validate_completion(&pending), Err(Error::UnexpectedReply));
+        for status in [204, 205, 206, 301, 304, 404, 500] {
+            assert_eq!(reply(status, ResponseFormat::Text).validate_completion(&pending), Err(Error::UnexpectedReply));
+        }
+    }
+}
+
+#[test]
 fn completions_use_serials_across_independent_message_ids() {
     let serial = NonZeroU64::MAX;
-    let pending = FromPage::Request { id: ID, serial, reference: "/a".into() };
-    let other = FromPage::Request { id: ID, serial: ID, reference: "/b".into() };
+    let pending = FromPage::Request { kind: RequestKind::Fetch, id: ID, serial, reference: "/a".into() };
+    let other = FromPage::Request { kind: RequestKind::Fetch, id: ID, serial: ID, reference: "/b".into() };
     let parser = fetch(NonZeroU32::MIN, "/a");
     let id = NonZeroU64::new(2).unwrap();
     let wrong = Err(Error::UnexpectedReply);
@@ -1481,7 +1502,7 @@ fn checking_a_request_requires_its_own_serial_and_never_completes_it() {
     let id = ID;
     let serial = NonZeroU64::MAX;
     let check = ToPage::CheckRequest { id, serial };
-    let pending = FromPage::Request { id, serial, reference: "/data".into() };
+    let pending = FromPage::Request { kind: RequestKind::Fetch, id, serial, reference: "/data".into() };
     assert_eq!(check.validate_completion(&pending), Err(Error::UnexpectedReply));
     let mut packet = check.encode().unwrap();
     packet[13..21].fill(0);
@@ -2541,7 +2562,7 @@ fn isolated_evaluations_require_exact_script_lengths_and_correlated_callbacks() 
             assert_eq!(reply.validate_reply(&invalid), Err(error), "{invalid:?}");
         }
     }
-    let pending = FromPage::Request { id, serial: ID, reference: "/resource".into() };
+    let pending = FromPage::Request { kind: RequestKind::Fetch, id, serial: ID, reference: "/resource".into() };
     for parent in evaluations(0) {
         let wrong = Err(Error::UnexpectedReply);
         assert_eq!(parent.validate_completion(&pending), wrong, "{parent:?}");

@@ -222,6 +222,9 @@ int lb_collect_garbage(struct lb_page*);
 // to four concurrent same-origin GETs in serial order. Hold at most
 // eight requests including those already taken. Report a path and
 // optional query of at most 4096 bytes. Replies may arrive in any order.
+// Kind is written only for a nonzero serial. For a script or stylesheet
+// supply a successful, complete UTF-8 response of the requested type.
+// Reject redirects before delivery, since the response has no final URL.
 // Without that service allow one GET at a time to the fixture routes
 // /next (no query) or /stock (item= query of at most 64 bytes).
 // With LB_MANUAL_TICK, take and live completions can advance the event
@@ -236,7 +239,8 @@ int lb_collect_garbage(struct lb_page*);
 // bytes for LB_RESPONSE_WASM. 204, 205 and 304 require an empty body.
 // A malformed response leaves the request available for retry.
 enum lb_response_format { LB_RESPONSE_TEXT, LB_RESPONSE_WASM };
-int lb_take_request(struct lb_page*, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written);
+enum lb_request_kind { LB_REQUEST_FETCH, LB_REQUEST_STYLE, LB_REQUEST_SCRIPT };
+int lb_take_request(struct lb_page*, uint32_t* kind, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written);
 int lb_check_request(struct lb_page*, uint64_t serial, int* active);
 int lb_response(struct lb_page*, uint64_t serial, unsigned status, unsigned format, const uint8_t* body, size_t length);
 int lb_network_error(struct lb_page*, uint64_t serial);

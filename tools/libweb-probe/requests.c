@@ -56,6 +56,7 @@ static int overlap(bool named)
 {
     uint8_t result[4096];
     uint64_t ids[4], serial;
+    uint32_t destination;
     size_t n;
     int active;
     CHECK(lb_initialize() == 0 && lb_install_resources(reject_resource));
@@ -97,35 +98,36 @@ static int overlap(bool named)
         "  req.send();"
         "}"
         "for (let i=0; i<4; i++) start(i, '/api/items/' + i);"
-        "for (let i=20; i<24; i++) start(i, '/queued/' + i);"
-        "start(4, '/api/items/4'); 'sent'", "sent");
-    CHECK(lb_take_request(page, &serial, result, 1, &n) == 3 && !serial && n == 12);
+        "for (let i=20; i<22; i++) start(i, '/queued/' + i); 'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, 1, &n) == 3 && !serial && n == 12);
     for (unsigned i = 0; i < 4; ++i) {
-        CHECK(lb_take_request(page, &ids[i], result, sizeof(result), &n) == 0);
-        CHECK(ids[i] && (!i || ids[i] > ids[i-1]));
+        CHECK(lb_take_request(page, &destination, &ids[i], result, sizeof(result), &n) == 0);
+        CHECK(destination == LB_REQUEST_FETCH && ids[i] && (!i || ids[i] > ids[i-1]));
         CHECK(n == 12 && !memcmp(result, "/api/items/", 11) && result[11] == '0' + i);
     }
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
+    EVAL("fetch('/queued/22').then(r=>r.text()).then(t=>replies.push('22:'+t));"
+        "start(23, '/queued/23'); start(4, '/api/items/4'); 'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
     EVAL("replies.join()", "4:error");
     EVAL("transfers[0].addEventListener('abort', () => start(13, '/replacement'));"
         "transfers[0].abort(); replies.join()", "4:error,0:abort");
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
     EVAL("replies.pop()", "13:error");
     EVAL("transfers[21].abort(); transfers[23].abort(); replies.splice(-2).join()", "21:abort,23:abort");
     CHECK(lb_check_request(page, ids[0], &active) == 0 && !active);
     CHECK(lb_check_request(page, ids[1], &active) == 0 && active);
     CHECK(lb_response(page, ids[2], 200, LB_RESPONSE_TEXT, INPUT("tea")) == 0);
     CHECK(lb_response(page, ids[2], 200, LB_RESPONSE_TEXT, INPUT("duplicate")) == 1);
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial > ids[3]);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial > ids[3]);
     CHECK(n == strlen("/queued/20") && !memcmp(result, "/queued/20", n));
     uint64_t waiting;
-    CHECK(lb_take_request(page, &waiting, result, sizeof(result), &n) == 0 && !waiting && !n);
+    CHECK(lb_take_request(page, &destination, &waiting, result, sizeof(result), &n) == 0 && !waiting && !n);
     CHECK(lb_network_error(page, serial) == 0);
-    CHECK(lb_take_request(page, &waiting, result, sizeof(result), &n) == 0 && waiting > serial);
+    CHECK(lb_take_request(page, &destination, &waiting, result, sizeof(result), &n) == 0 && waiting > serial);
     CHECK(n == strlen("/queued/22") && !memcmp(result, "/queued/22", n));
     CHECK(lb_response(page, waiting, 200, LB_RESPONSE_TEXT, INPUT("queued")) == 0);
     EVAL("replies.splice(-2).join()", "20:error,22:queued");
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial > waiting);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial > waiting);
     CHECK(n == strlen("/api/reload?item=tea") && !memcmp(result, "/api/reload?item=tea", n));
     CHECK(lb_response(page, ids[0], 200, LB_RESPONSE_TEXT, INPUT("stale")) == 0);
     CHECK(lb_network_error(page, ids[0]) == 1);
@@ -136,31 +138,46 @@ static int overlap(bool named)
 
     EVAL("replies=[]; start(6, '/api//path'); start(7, '/orders', 'POST');"
         "start(8, 'http://127.0.0.1:8001/api/items'); start(9, '/' + 'x'.repeat(4096)); 'sent'", "sent");
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
     EVAL("replies.sort().join()", "6:error,7:error,8:error,9:error");
     if (named) {
         EVAL("location.origin", "http://localhost:8000");
         EVAL("replies=[]; start(14, 'http://127.0.0.1:8000/api'); start(15, 'http://localhost:8001/api'); 'sent'", "sent");
-        CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial);
+        CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
         EVAL("replies.sort().join()", "14:error,15:error");
     }
     EVAL("start(10, '/' + 'x'.repeat(4095)); 'sent'", "sent");
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
     CHECK(lb_network_error(page, serial) == 0);
     EVAL("replies.pop()", "10:error");
     EVAL("replies=[]; start(11, '/?' + 'x'.repeat(4095)); 'sent'", "sent");
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
     EVAL("replies.join()", "11:error");
     EVAL("start(12, '/?' + 'x'.repeat(4094)); 'sent'", "sent");
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial && n == 4096);
     EVAL("transfers[12].abort(); replies.join()", "11:error,12:abort");
     uint64_t empty;
-    CHECK(lb_take_request(page, &empty, result, sizeof(result), &n) == 0 && !empty && !n);
+    CHECK(lb_take_request(page, &destination, &empty, result, sizeof(result), &n) == 0 && !empty && !n);
     CHECK(lb_check_request(page, serial, &active) == 0 && !active);
     CHECK(lb_network_error(page, serial) == 0);
     CHECK(lb_check_request(page, serial, &active) == 1);
     CHECK(lb_network_error(page, serial) == 1);
     EVAL("replies.join()", "11:error,12:abort");
+    EVAL("var link = document.createElement('link'); link.rel='stylesheet'; link.href='/app.css?v=1';"
+        "document.head.append(link); 'style'", "style");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial);
+    CHECK(destination == LB_REQUEST_STYLE && n == 12 && !memcmp(result, "/app.css?v=1", n));
+    CHECK(lb_response(page, serial, 200, LB_RESPONSE_WASM, INPUT("body{}")) == 1);
+    CHECK(lb_response(page, serial, 404, LB_RESPONSE_TEXT, INPUT("body{}")) == 1);
+    CHECK(lb_response(page, serial, 200, LB_RESPONSE_TEXT, INPUT("p { color: red }")) == 0);
+    EVAL("link.sheet.cssRules[0].selectorText", "p");
+    EVAL("var script = document.createElement('script'); script.src='/app.js';"
+        "document.head.append(script); 'script'", "script");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial);
+    CHECK(destination == LB_REQUEST_SCRIPT && n == 7 && !memcmp(result, "/app.js", n));
+    CHECK(lb_response(page, serial, 206, LB_RESPONSE_TEXT, INPUT("window.ran=1")) == 1);
+    CHECK(lb_response(page, serial, 200, LB_RESPONSE_TEXT, INPUT("window.ran='loaded'")) == 0);
+    EVAL("ran", "loaded");
     lb_close(page);
     puts("PASS overlapping GETs");
     return 0;
@@ -176,6 +193,7 @@ int main(int argc, char** argv)
     uint8_t result[512];
     size_t n;
     uint64_t id, other;
+    uint32_t destination;
     int active;
     setbuf(stdout, NULL);
     CHECK(lb_initialize() == 0);
@@ -247,10 +265,10 @@ int main(int argc, char** argv)
         "xhr.onabort=()=>{target.textContent='aborted'};"
         "xhr.open('GET',path); xhr.send(); return target.textContent }"
         "send('/next')", "start");
-    CHECK(lb_take_request(page, &id, result, 4, &n) == 3 && n == 5 && !id);
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
+    CHECK(lb_take_request(page, &destination, &id, result, 4, &n) == 3 && n == 5 && !id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && id && n == 5 && !memcmp(result, "/next", n));
     printf("taken=%.*s\n", (int)n, result);
-    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && !other && !n);
+    CHECK(lb_take_request(page, &destination, &other, result, sizeof(result), &n) == 0 && !other && !n);
     CHECK(lb_check_request(page, id, &active) == 0 && active);
     CHECK(lb_network_error(page, id + 1) == 1);
     CHECK(lb_response(page, 0, 200, LB_RESPONSE_TEXT, INPUT("wrong")) == 1);
@@ -275,44 +293,44 @@ int main(int argc, char** argv)
     EVAL("let bytes='waiting'; let mod=new XMLHttpRequest(); mod.open('GET','/next');"
         "mod.responseType='arraybuffer'; mod.onload=()=>bytes=mod.getResponseHeader('Content-Type')"
         "+':'+new Uint8Array(mod.response).join(','); mod.send(); bytes", "waiting");
-    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && other > id);
+    CHECK(lb_take_request(page, &destination, &other, result, sizeof(result), &n) == 0 && other > id);
     CHECK(lb_response(page, other, 200, LB_RESPONSE_TEXT, INPUT("\0\xff")) == 1);
     CHECK(lb_response(page, other, 200, LB_RESPONSE_WASM, INPUT("\0\xff")) == 0);
     CHECK(lb_response(page, other, 200, LB_RESPONSE_WASM, INPUT("\0\xff")) == 1);
     EVAL("bytes", "application/wasm:0,255");
     EVAL("send('/next')", "200:live π");
-    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && other > id);
+    CHECK(lb_take_request(page, &destination, &other, result, sizeof(result), &n) == 0 && other > id);
     CHECK(lb_network_error(page, other) == 0);
     EVAL("target.textContent", "error:0");
     EVAL("send('/next')", "error:0");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id > other);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && id > other);
     EVAL("xhr.abort(); target.textContent", "aborted");
 #ifdef LB_MANUAL_TICK
     uint32_t delay = 0;
     CHECK(lb_next_wake(page, &delay) == 0 && delay == 1);
-    CHECK(lb_take_request(page, &other, result, sizeof(result), &n) == 0 && !other && !n);
+    CHECK(lb_take_request(page, &destination, &other, result, sizeof(result), &n) == 0 && !other && !n);
 #endif
     CHECK(lb_check_request(page, id, &active) == 0 && !active);
     CHECK(lb_response(page, id, 200, LB_RESPONSE_TEXT, INPUT("late")) == 0);
     CHECK(lb_check_request(page, id, &active) == 1);
     EVAL("send('/denied')", "aborted");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id);
     EVAL("target.textContent", "error:0");
     EVAL("target.textContent='pending'; send('/next?other')", "pending");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id);
     EVAL("target.textContent", "error:0");
     EVAL("target.textContent='pending'; send('http://user@127.0.0.1:8000/next')", "pending");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id);
     EVAL("target.textContent", "error:0");
     EVAL("target.textContent='pending'; send('http://127.0.0.1:8001/next')", "pending");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id);
     EVAL("target.textContent", "error:0");
     EVAL("send('/next')", "error:0");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && id);
     CHECK(lb_response(page, id, 404, LB_RESPONSE_TEXT, NULL, 0) == 0);
     EVAL("target.textContent", "404:");
     EVAL("send('/stock?item=coffee')", "404:");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && id);
     CHECK(n == strlen("/stock?item=coffee") && !memcmp(result, "/stock?item=coffee", n));
     CHECK(lb_network_error(page, id) == 0);
 #ifdef LB_MANUAL_TICK
@@ -322,7 +340,7 @@ int main(int argc, char** argv)
     for (unsigned i = 0; i < 24 && delay && delay <= 50; ++i) {
         struct timespec pause = { .tv_nsec = delay * 1000000L };
         CHECK(nanosleep(&pause, NULL) == 0);
-        CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id && !n);
+        CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id && !n);
         CHECK(lb_next_wake(page, &delay) == 0);
     }
     EVAL("String(frames)", "1");
@@ -332,7 +350,7 @@ int main(int argc, char** argv)
     EVAL("const alarm=setTimeout(()=>++frames,30); 'armed'", "armed");
     CHECK(lb_next_wake(page, &delay) == 0 && delay && delay <= 30);
     EVAL("clearTimeout(alarm); 'cleared'", "cleared");
-    CHECK(lb_take_request(page, &id, result, sizeof(result), &n) == 0 && !id);
+    CHECK(lb_take_request(page, &destination, &id, result, sizeof(result), &n) == 0 && !id);
     CHECK(lb_next_wake(page, &delay) == 0 && delay > 50 && delay <= 400);
     EVAL("clearTimeout(later); String(frames)", "1");
     CHECK(lb_next_wake(page, &delay) == 0 && (!delay || delay > 400));

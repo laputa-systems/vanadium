@@ -158,7 +158,8 @@ static int document_scripts(void)
         "link.href = '#review'; document.body.appendChild(link); link.click(); location.hash"),
         url, sizeof(url), &length) == 0);
     uint64_t serial;
-    CHECK(lb_take_request(page, &serial, url, sizeof(url), &length) == 0 && !serial);
+    uint32_t destination;
+    CHECK(lb_take_request(page, &destination, &serial, url, sizeof(url), &length) == 0 && !serial);
     CHECK(lb_eval(page, INPUT("[location.hash, history.length, navigation.entries().length,"
         "navigation.currentEntry.index, entry === navigation.currentEntry, changes.length,"
         "changes[0] === location.href, navigation.currentEntry.url === location.href].join('|')"),
@@ -483,9 +484,10 @@ static int child_form(void)
         "<iframe name=results></iframe><script>document.querySelector('button').click()</script>"));
     CHECK(page);
     uint64_t serial;
+    uint32_t destination;
     uint8_t result[8192];
     size_t size;
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 1);
     CHECK(lb_eval(page, INPUT("frames[0].document.body.textContent+'|'+frames[0].location.href"),
         result, sizeof(result), &size) == 0);
@@ -494,14 +496,14 @@ static int child_form(void)
     CHECK(lb_eval(page, INPUT("function add(n) { const f=document.createElement('iframe');"
         "f.src='/query?'+'x'.repeat(n-7);document.body.append(f); } add(4096);'added'"),
         result, sizeof(result), &size) == 0);
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 2);
     CHECK(lb_eval(page, INPUT("frames[1].document.body.textContent+'|'+frames[1].location.search.length"),
         result, sizeof(result), &size) == 0);
     CHECK(size == strlen("loaded|4090") && !memcmp(result, "loaded|4090", size));
     CHECK(lb_serialize(page, result, sizeof(result), &size) == 0 && size > 0);
     CHECK(lb_eval(page, INPUT("add(4097);'added'"), result, sizeof(result), &size) == 0);
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 2);
     CHECK(lb_serialize(page, result, sizeof(result), &size) == 2 && !size);
     lb_close(page);
@@ -564,9 +566,10 @@ int main(int argc, char** argv)
         "<script>let observedWidth=String(resourceWidth)</script>"));
     CHECK(page);
     uint64_t serial;
+    uint32_t destination;
     uint8_t result[128];
     size_t size;
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 2);
     CHECK(lb_eval(page, INPUT("observedWidth"), result, sizeof(result), &size) == 0);
     CHECK(size == 2 && !memcmp(result, "31", size));
@@ -629,13 +632,13 @@ int main(int argc, char** argv)
     CHECK(lb_eval(page, INPUT("let embedded=document.createElement('iframe');embedded.srcdoc='example';"
         "document.body.appendChild(embedded);embedded.contentDocument.URL"), result, sizeof(result), &size) == 0);
     CHECK(size == strlen("about:blank") && !memcmp(result, "about:blank", size));
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(lb_eval(page, INPUT("embedded.contentDocument.body.textContent+'|'+embedded.contentDocument.URL"),
         result, sizeof(result), &size) == 0);
     CHECK(size == strlen("example|about:srcdoc") && !memcmp(result, "example|about:srcdoc", size));
     CHECK(lb_eval(page, INPUT("embedded.remove();let queried=document.createElement('iframe');"
         "queried.src='/child?k=a%2Fb&k=x+y';document.body.appendChild(queried);'added'"), result, sizeof(result), &size) == 0);
-    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 3);
     CHECK(lb_eval(page, INPUT("queried.contentDocument.body.textContent+'|'+queried.contentWindow.location.search"),
         result, sizeof(result), &size) == 0);

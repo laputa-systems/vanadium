@@ -43,6 +43,7 @@ struct Pending {
     Engine::FetchId id;
     uint64_t serial;
     String path;
+    lb_request_kind kind;
     Engine::NetworkLoader::OnHeadersReceived headers;
     Engine::NetworkLoader::OnDataReceived data;
     Engine::NetworkLoader::OnComplete complete;
@@ -56,6 +57,7 @@ Optional<URL::Origin> allowed_origin;
 constexpr auto loopback_name = "localhost"sv;
 lb_fetch fetch_resource;
 bool fetched_resource;
+bool parser_finished;
 #ifdef LB_MANUAL_TICK
 bool image_unavailable;
 lb_decode_png decode_png;
@@ -118,7 +120,14 @@ public:
         }
         auto path = request.url()->serialize_path();
         auto query = request.url()->query();
-        if (fetch_resource && !query.has_value() && !path.starts_with("//"sv)
+        auto live = LB_REQUEST_FETCH;
+        if (fetch_resource && parser_finished) {
+            if (destination == Destination::Style)
+                live = LB_REQUEST_STYLE;
+            else if (destination == Destination::Script)
+                live = LB_REQUEST_SCRIPT;
+        }
+        if (live == LB_REQUEST_FETCH && fetch_resource && !query.has_value() && !path.starts_with("//"sv)
             && (destination == Destination::Style || destination == Destination::Script || image)) {
             auto kind = image ? LB_IMAGE : destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
             Optional<ByteBuffer> body;
@@ -145,7 +154,7 @@ public:
         }
         bool fixture = (path == "/next"sv && !query.has_value())
             || (path == "/stock"sv && query.has_value() && query->starts_with("item="sv) && query->length() <= 64);
-        if (destination.has_value() || path.contains("//"sv) || !path.starts_with('/')
+        if ((live == LB_REQUEST_FETCH && destination.has_value()) || path.contains("//"sv) || !path.starts_with('/')
             || (!fetch_resource && !fixture) || last_serial == UINT64_MAX) {
             complete(false, {}, "unsupported GET"sv, {});
             return nullptr;
@@ -157,7 +166,7 @@ public:
         }
         for (auto& slot : pending) {
             if (!slot.has_value()) {
-                slot = Pending { m_id, ++last_serial, reference.release_value(),
+                slot = Pending { m_id, ++last_serial, reference.release_value(), live,
                     move(headers), move(data), move(complete) };
                 return nullptr;
             }
@@ -346,16 +355,22 @@ void pump_requests(bool loading)
     pump(loading);
 }
 
+void finish_parser_requests()
+{
+    parser_finished = true;
+}
+
 void clear_requests()
 {
+    parser_finished = false;
     for (auto& slot : pending)
         slot.clear();
     allowed_origin.clear();
 }
 
-int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written)
+int lb_take_request(lb_page* page, uint32_t* kind, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written)
 {
-    if (!is_open_page(page) || !serial || !path || !written)
+    if (!is_open_page(page) || !kind || !serial || !path || !written)
         return 1;
     *serial = 0;
     *written = 0;
@@ -385,6 +400,7 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
     if (*written > capacity)
         return 3;
     memcpy(path, next->path.bytes().data(), *written);
+    *kind = next->kind;
     *serial = next->serial;
     next->taken = true;
     return 0;
@@ -497,6 +513,8 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
     if (!slot || status < 200 || status > 599 || length > (16u << 20)
         || (length && (status == 204 || status == 205 || status == 304))
         || (format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM)
+        || (slot->value().kind != LB_REQUEST_FETCH
+            && (format != LB_RESPONSE_TEXT || status >= 300 || (status >= 204 && status <= 206)))
         || (length && !body)
         || (length && format == LB_RESPONSE_TEXT && !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No)))
         return 1;
@@ -506,7 +524,11 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
     auto request = slot->release_value();
     if (!request.aborted) {
         auto headers = HTTP::HeaderList::create();
-        if (format == LB_RESPONSE_WASM)
+        if (request.kind == LB_REQUEST_STYLE)
+            headers->append({ "Content-Type", "text/css;charset=utf-8" });
+        else if (request.kind == LB_REQUEST_SCRIPT)
+            headers->append({ "Content-Type", "text/javascript;charset=utf-8" });
+        else if (format == LB_RESPONSE_WASM)
             headers->append({ "Content-Type", "application/wasm" });
         else
             headers->append({ "Content-Type", "text/plain;charset=utf-8" });
