@@ -57,6 +57,7 @@ constexpr auto loopback_name = "localhost"sv;
 lb_fetch fetch_resource;
 bool fetched_resource;
 bool parser_finished;
+bool worker_requests;
 #ifdef LB_MANUAL_TICK
 bool image_unavailable;
 lb_decode_png decode_png;
@@ -164,7 +165,7 @@ public:
         bool fixture = (path == "/next"sv && !query.has_value())
             || (path == "/stock"sv && query.has_value() && query->starts_with("item="sv) && query->length() <= 64);
         if ((live == LB_REQUEST_FETCH && destination.has_value()) || path.contains("//"sv) || !path.starts_with('/')
-            || (!fetch_resource && !fixture) || last_serial == UINT64_MAX) {
+            || (!fetch_resource && !worker_requests && !fixture) || last_serial == UINT64_MAX) {
             complete(false, {}, "unsupported GET"sv, {});
             return nullptr;
         }
@@ -179,7 +180,7 @@ public:
                     move(headers), move(data), move(complete) };
                 return nullptr;
             }
-            if (!fetch_resource)
+            if (!fetch_resource && !worker_requests)
                 break;
         }
         complete(false, {}, "too many pending requests"sv, {});
@@ -256,9 +257,14 @@ void pump(bool loading = false)
     }
 }
 
+bool live_agent(lb_page* page)
+{
+    return page ? is_open_page(page) : worker_requests;
+}
+
 Optional<Pending>* taken(lb_page* page, uint64_t serial)
 {
-    if (!is_open_page(page))
+    if (!live_agent(page))
         return nullptr;
     for (auto& slot : pending) {
         if (slot.has_value() && slot->taken && slot->serial == serial)
@@ -372,6 +378,7 @@ void finish_parser_requests()
 void clear_requests()
 {
     parser_finished = false;
+    worker_requests = false;
     for (auto& slot : pending)
         slot.clear();
     allowed_origin.clear();
@@ -379,20 +386,22 @@ void clear_requests()
 
 int lb_take_request(lb_page* page, uint32_t* kind, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written)
 {
-    if (!is_open_page(page) || !kind || !serial || !path || !written)
+    if (!live_agent(page) || !kind || !serial || !path || !written)
         return 1;
     *serial = 0;
     *written = 0;
+    if (page) {
 #ifdef LB_MANUAL_TICK
-    lb_fire_expired_timers();
-    auto& loop = Web::HTML::main_thread_event_loop();
-    auto now = Web::HighResolutionTime::unsafe_shared_current_time();
-    if (now - loop.last_render_opportunity_time() >= frame_interval) {
-        frame_requested(*open_document(page)) = false;
-        loop.rendering_opportunity(now, Web::HTML::EventLoop::RenderingOpportunitySource::Manual);
-    }
+        lb_fire_expired_timers();
+        auto& loop = Web::HTML::main_thread_event_loop();
+        auto now = Web::HighResolutionTime::unsafe_shared_current_time();
+        if (now - loop.last_render_opportunity_time() >= frame_interval) {
+            frame_requested(*open_document(page)) = false;
+            loop.rendering_opportunity(now, Web::HTML::EventLoop::RenderingOpportunitySource::Manual);
+        }
 #endif
-    pump();
+        pump();
+    }
     Pending* next = nullptr;
     size_t in_flight = 0;
     for (auto& slot : pending) {
@@ -473,6 +482,12 @@ size_t pending_request_count()
     for (auto const& slot : pending)
         count += slot.has_value();
     return count;
+}
+
+void allow_worker_requests(URL::URL const& url)
+{
+    allowed_origin = url.origin();
+    worker_requests = true;
 }
 
 uint32_t dedicated_wake_delay()

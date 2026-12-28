@@ -82,11 +82,14 @@ void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_s
     inside->entangle_with(*worker.relay);
     inside->set_message_event_target(*scope);
     scope->set_internal_port(*inside);
+    allow_worker_requests(url);
     settings->set_execution_ready(true);
     auto script = Web::HTML::ClassicScript::create(url.serialize().to_byte_string(),
         Utf16String::from_utf8(text.value()), *settings, url);
-    if (script->has_error_to_rethrow() || !script->run())
+    if (script->has_error_to_rethrow() || !script->run()) {
+        clear_requests();
         return nullptr;
+    }
     inside->enable();
     return worker.relay.ptr();
 }

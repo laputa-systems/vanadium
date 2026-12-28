@@ -743,6 +743,14 @@ the worker closes. It evaluates in that worker's realm and borrows
 the same result sink as `lb_inspect`. The browser binds the inspector
 session to that worker's lifetime.
 
+The worker can start same-origin HTTP GETs during script evaluation,
+a message or a timer. Call `lb_step_dedicated` before taking requests.
+In this role `lb_take_request`, `lb_check_request`, `lb_response` and
+`lb_network_error` take a null document. Use that form only between
+successful startup and closure. The host owns the network,
+cancellation and response budget. The worker has no document,
+parser resources or rendering opportunities.
+
 The [protocol](../../crates/web-protocol/src/worker.rs) uses tags
 58 through 61. A fresh serial identifies an agent on the document's
 channel. A separate command sequence controls the worker. The host
