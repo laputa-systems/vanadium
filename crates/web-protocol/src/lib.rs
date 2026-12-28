@@ -560,8 +560,9 @@ pub enum FromPage {
     /// The serial is scoped to this page.
     Request { id: NonZeroU64, serial: NonZeroU64, kind: RequestKind, reference: String },
     /// Top-level GET from the current document. The reference is a path
-    /// and optional query. Resolve against the browser's committed document,
-    /// verify the same origin at each hop and recheck the target lifetime.
+    /// without repeated slashes and an optional query. Resolve against
+    /// the committed document, verify the same origin at each hop and
+    /// recheck the target lifetime.
     /// No attachment or transfer serial. A new page replaces the old one.
     Navigate { id: NonZeroU64, mode: NavigationMode, reference: String },
     /// No queued GET or scheduled work. Cancel any previous wake for this page.
@@ -863,7 +864,8 @@ impl FromPage {
             Self::LocalStorage { request, .. } => request.attachment_len(),
             Self::ReadCookie { .. } => Ok(None),
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
-            Self::Navigate { reference, .. } if !reference.starts_with('/') || reference.starts_with("//")
+            Self::Navigate { reference, .. } if !reference.starts_with('/')
+                || reference.split_once('?').map_or(reference.as_str(), |(path, _)| path).contains("//")
                 || reference.contains(['#', '\\']) => Err(Error::InvalidReference),
             Self::Fetch { reference, .. } | Self::Request { reference, .. } | Self::Navigate { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {

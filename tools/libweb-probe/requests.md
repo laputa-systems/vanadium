@@ -63,7 +63,11 @@ storage and execution limits. The fixture itself provides no confinement.
    on the browser's `TakeRequest` turn. The browser must validate the
    reference, current document, target lifetime and each redirect
    before loading into a fresh renderer. The overlap checks cover
-   replacement, supersession, a push and a refused origin.
+   replacement, supersession, a push and a refused origin. Reject
+   repeated path separators at both ends of the wire. They remain
+   valid in a query. The [browser journey](https://github.com/laputa-systems/manganese/tree/026ebed7cfc5fd6d4ec0455b8010ffc4654c887b/oracle/harness/engine-page#page-initiated-document-navigation)
+   checks both history modes, an off-origin redirect, cancellation
+   and continued operation of the original document while loading.
 2. The page can start asynchronous XHR from script.
    The inline executor forwards commands to the pinned FetchEngine,
    replacing its network loader on StartFetch. It assigns the nonzero

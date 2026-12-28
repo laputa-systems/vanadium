@@ -49,9 +49,13 @@ The embedded page stayed on the first. The static [page
 client](../tools/libweb-probe/requests.md) now offers a bounded
 same-origin path and query to the browser for a top-level GET.
 Reply tags 47 and 48 distinguish push and replacement. Use the
-matching experimental host to exercise new documents, history,
-cancellation and origin checks. Prompt handling and cross-origin
-navigation remain open.
+[matching experimental host](https://github.com/laputa-systems/manganese/tree/026ebed7cfc5fd6d4ec0455b8010ffc4654c887b/oracle/harness/engine-page#page-initiated-document-navigation)
+to exercise new documents, history, cancellation and origin checks.
+The static trial passed those checks and the SDK document-start
+isolation test. A hash listener that changes the destination during
+a push must invalidate the page. The wire now shares the browser's
+refusal of repeated slashes in the path. Prompt handling and
+cross-origin navigation remain open.
 
 **P1 live resources.** A timer-inserted stylesheet loaded on both
 reference hosts. On the embedded page it stopped at the commit-only

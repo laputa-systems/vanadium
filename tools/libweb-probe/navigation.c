@@ -339,6 +339,9 @@ static int blank_history(void)
         result, sizeof(result), &n) == 0);
     const char* expected = "about:blank#|null|4|about:blank#second,about:blank#";
     CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    CHECK(lb_eval(page, INPUT("onhashchange = () => history.replaceState(1, '', '#other'); 'armed'"),
+        result, sizeof(result), &n) == 0);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank#replaced")) == 3);
     lb_close(page);
     CHECK(lb_navigate_fragment(page, INPUT("about:blank#done")) == 1);
     puts("PASS blank history");

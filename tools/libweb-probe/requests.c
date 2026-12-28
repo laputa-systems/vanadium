@@ -193,6 +193,11 @@ static int overlap(bool named)
     EVAL("location.replace('/stale'); location.assign('/more'); 'sent'", "sent");
     CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_PUSH);
     CHECK(n == 5 && !memcmp(result, "/more", n));
+    EVAL("location.assign('/path?q=//'); 'sent'", "sent");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_PUSH);
+    CHECK(n == 10 && !memcmp(result, "/path?q=//", n));
+    EVAL("location.assign('/path//other'); 'blocked'", "blocked");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
     EVAL("location.replace('http://127.0.0.1:8001/other'); 'blocked'", "blocked");
     CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
 #endif

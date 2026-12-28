@@ -1292,7 +1292,9 @@ fn page_navigation_accepts_only_a_bounded_path_and_query() {
         let full = format!("/?{}", "x".repeat(MAX_REFERENCE - 2));
         let packet = navigation(&full).encode().unwrap();
         assert_eq!(FromPage::decode(&packet), Ok(navigation(&full)));
-        for reference in ["", "relative", "http://localhost/", "//elsewhere", "/x#y", "/x\n", "/\\a", &(full.clone() + "x")] {
+        let query = navigation("/path?q=//");
+        assert_eq!(FromPage::decode(&query.encode().unwrap()), Ok(query));
+        for reference in ["", "relative", "http://localhost/", "//elsewhere", "/x//y", "/x#y", "/x\n", "/\\a", &(full.clone() + "x")] {
             assert_eq!(navigation(reference).encode(), Err(Error::InvalidReference));
             let mut raw = packet[..13].to_vec();
             raw.extend_from_slice(&(reference.len() as u16).to_le_bytes());
