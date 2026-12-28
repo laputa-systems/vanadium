@@ -67,6 +67,11 @@ static bool fetch(uint32_t kind, const uint8_t* path, size_t size, void* context
         ++resources;
         return emit(context, INPUT("let resourceWidth = document.getElementById('sheet').offsetWidth;"));
     }
+    static const char query[] = "/child?k=a%2Fb&k=x+y";
+    if (resources == 2 && kind == LB_CHILD_DOCUMENT && size == sizeof(query) - 1 && !memcmp(path, query, size)) {
+        ++resources;
+        return emit(context, INPUT("<!doctype html><body>child response"));
+    }
     return false;
 }
 
@@ -540,7 +545,15 @@ int main(int argc, char** argv)
     CHECK(lb_eval(page, INPUT("embedded.contentDocument.body.textContent+'|'+embedded.contentDocument.URL"),
         result, sizeof(result), &size) == 0);
     CHECK(size == strlen("example|about:srcdoc") && !memcmp(result, "example|about:srcdoc", size));
-    CHECK(lb_eval(page, INPUT("embedded.remove();let child=document.createElement('iframe');document.body.appendChild(child);"
+    CHECK(lb_eval(page, INPUT("embedded.remove();let queried=document.createElement('iframe');"
+        "queried.src='/child?k=a%2Fb&k=x+y';document.body.appendChild(queried);'added'"), result, sizeof(result), &size) == 0);
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(resources == 3);
+    CHECK(lb_eval(page, INPUT("queried.contentDocument.body.textContent+'|'+queried.contentWindow.location.search"),
+        result, sizeof(result), &size) == 0);
+    static const char expected[] = "child response|?k=a%2Fb&k=x+y";
+    CHECK(size == sizeof(expected) - 1 && !memcmp(result, expected, size));
+    CHECK(lb_eval(page, INPUT("queried.remove();let child=document.createElement('iframe');document.body.appendChild(child);"
         "child.contentDocument.open();child.contentDocument.close();String(history.length)"), result, sizeof(result), &size) == 0);
     CHECK(size == 1 && *result == '1');
     CHECK(lb_serialize(page, markup, sizeof(markup), &size) == 0 && size > 0);

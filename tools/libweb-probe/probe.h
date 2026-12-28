@@ -65,7 +65,8 @@ bool lb_install_services(lb_send);
 // It handles same-origin GETs through lb_take_request below. For
 // parser resources, call the sink once synchronously and return its result,
 // or return false on failure. Styles and scripts require UTF-8. Images carry
-// a complete PNG in the static page. Child documents require UTF-8 HTML.
+// a complete PNG in the static page. For a child document the callback
+// receives the serialized path and optional query and returns UTF-8 HTML.
 // Borrow all spans for one call. Never retain pointers or reenter the VM.
 enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT, LB_IMAGE, LB_CHILD_DOCUMENT };
 typedef bool (*lb_resource_sink)(void*, const uint8_t*, size_t);

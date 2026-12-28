@@ -319,12 +319,18 @@ bool fetch_child_html(URL::URL const& url, ByteBuffer& result)
 {
     if (!fetch_resource || !allowed_origin.has_value()
         || url.scheme() != "http"sv || !url.origin().is_same_origin(*allowed_origin)
-        || url.includes_credentials() || url.query().has_value() || url.fragment().has_value())
+        || url.includes_credentials() || url.fragment().has_value())
         return false;
     auto path = url.serialize_path();
+    if (path.starts_with("//"sv))
+        return false;
+    auto query = url.query();
+    auto reference = query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
+    if (reference.is_error() || reference.value().bytes().size() > 4096)
+        return false;
+    auto bytes = reference.value().bytes();
     Optional<ByteBuffer> body;
-    if (path.starts_with("//"sv)
-        || !fetch_resource(LB_CHILD_DOCUMENT, path.bytes().data(), path.length(), &body, copy_resource)
+    if (!fetch_resource(LB_CHILD_DOCUMENT, bytes.data(), bytes.size(), &body, copy_resource)
         || !body.has_value() || body->size() > (1u << 20))
         return false;
     result = body.release_value();

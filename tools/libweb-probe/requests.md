@@ -150,9 +150,13 @@ The static host may answer `LB_CHILD_DOCUMENT` through the same
 callback while the page is committing. Wire destination 4 requires
 a matching commit ID and serial. Its attachment is bounded by
 `MAX_HTML` (1 MiB). The host checks the destination before returning
-HTML. The loader accepts only same-origin HTTP without credentials,
-query or fragment. A direct `srcdoc` uses the same byte limit without
-contacting the host.
+HTML. The loader accepts only same-origin HTTP without credentials
+or a fragment. For a GET it hands the browser the serialized path
+and optional query, at most 4,096 bytes together. Keep the query
+intact through the network request and in the child's document URL.
+The reply still carries only a path. Check it against the path part
+of the request and forbid redirects before accepting any body.
+A direct `srcdoc` uses the same byte limit without contacting the host.
 
 Only while opening the document does a successful synchronous
 resource fetch restart the 32-turn drain. Otherwise a run of
