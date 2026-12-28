@@ -67,7 +67,8 @@ extern "C" bool lb_set_document_referrer(Web::DOM::Document const&, uint8_t cons
 extern "C" bool lb_text_rects(Web::DOM::Node const&, uint32_t, void*, lb_rect_sink);
 extern "C" bool lb_element_rects(Web::DOM::Node const&, void*, lb_rect_sink);
 extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t, Web::DOM::Node const**);
-extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, void*, lb_emit);
+extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, lb_invocation const*, void*, lb_emit);
+extern "C" bool lb_drop_object(uint64_t);
 extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
 extern "C" bool lb_release_awaited(uint64_t);
 #endif
@@ -471,7 +472,7 @@ int lb_eval(lb_page* page, uint8_t const* source, size_t length, uint8_t* output
 }
 
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit)
+static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit, lb_invocation const* invocation = nullptr)
 {
     if (!is_open_page(page) || !source || length > (1u << 20) || !emit)
         return 1;
@@ -479,17 +480,20 @@ static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, siz
     if (!input.has_value())
         return 1;
     auto& document = *page->document;
-    auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, input.release_value(),
+    auto code = input.release_value();
+    if (invocation && invocation->operation != LB_RETAIN)
+        code = Utf16String::formatted("({}\n)", code);
+    auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, move(code),
         document.relevant_settings_object(), document.url());
     int status;
     if (id) {
         // LibJS needs a current realm when the host handles an already rejected Promise.
         Web::HTML::TemporaryExecutionContext execution { document.relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-        status = lb_read_script(*script, id, context, emit);
+        status = lb_read_script(*script, id, invocation, context, emit);
         if (status == 6)
             return status;
     } else {
-        status = lb_read_script(*script, id, context, emit);
+        status = lb_read_script(*script, id, nullptr, context, emit);
     }
     pump_requests();
     document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
@@ -499,6 +503,18 @@ static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, siz
 int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* context, lb_emit emit)
 {
     return inspect_script(page, 0, source, length, context, emit);
+}
+
+int lb_inspect_object(lb_page* page, uint64_t id, uint8_t const* source, size_t length, lb_invocation const* invocation, void* context, lb_emit emit)
+{
+    if (!id || !invocation || invocation->count > 64 || (invocation->count && !invocation->arguments))
+        return 1;
+    return inspect_script(page, id, source, length, context, emit, invocation);
+}
+
+bool lb_release_object(lb_page* page, uint64_t id)
+{
+    return is_open_page(page) && id && lb_drop_object(id);
 }
 
 int lb_await(lb_page* page, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit)
@@ -1031,6 +1047,7 @@ void lb_close(lb_page* page)
         return;
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     lb_release_awaited(0);
+    lb_drop_object(0);
 #endif
 #ifdef LB_REQUESTS
     clear_requests();

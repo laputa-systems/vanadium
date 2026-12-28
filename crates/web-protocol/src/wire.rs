@@ -69,6 +69,13 @@
 //! SetAddress and NavigateFragment carry the u32 byte count of the UTF-8
 //! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP
 //! referrer after that count. AddressSet and FragmentNavigated are empty.
+//! Retain (77) carries a u32 source length, ObjectReleased (79) acknowledges
+//! ReleaseObject's (79) u64 result number. Retained (77) carries one kind
+//! byte. CallFunction (78) carries a u64 receiver number (zero for the
+//! global), u32 declaration length, result mode byte and u8 argument count.
+//! The argument tags are undefined (0), earlier object (1 + u64) and JSON
+//! (2 + u32 length). The declaration and JSON lengths are UTF-16LE byte
+//! counts in one sealed attachment.
 //! LocalFrames (76) asks for the live local children with no payload.
 //! Its reply starts with a u8 count, then a u64 navigable key, u8
 //! document kind (0 blank, 1 inline, 2 fetched with a u32 serial)
@@ -89,6 +96,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
+    CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
     FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
 };
@@ -160,6 +168,9 @@ const FRAME_REMOVE: u8 = 71;
 const FRAME_RELOAD: u8 = 72;
 const FRAME_BEFORE_UNLOAD: u8 = 75;
 const LOCAL_FRAMES: u8 = 76;
+const RETAIN: u8 = 77;
+const CALL_FUNCTION: u8 = 78;
+const RELEASE_OBJECT: u8 = 79;
 const LAYER: u8 = 73;
 
 const LOADED: u8 = 1;
@@ -821,6 +832,33 @@ impl ToPage {
                 out
             }
             Self::AwaitValue { id, bytes } => word(Direction::To, AWAIT_VALUE, *id, *bytes),
+            Self::Retain { id, bytes } => word(Direction::To, RETAIN, *id, *bytes),
+            Self::ReleaseObject { id, object } => {
+                let mut out = header(Direction::To, RELEASE_OBJECT, *id, 8);
+                out.extend_from_slice(&object.get().to_le_bytes());
+                out
+            }
+            Self::CallFunction { id, receiver, declaration, mode, arguments } => {
+                let mut out = header(Direction::To, CALL_FUNCTION, *id, 14 + 9 * arguments.len());
+                out.extend_from_slice(&receiver.map_or(0, NonZeroU64::get).to_le_bytes());
+                out.extend_from_slice(&declaration.to_le_bytes());
+                out.push(match mode { CallMode::Handle => 0, CallMode::Value => 1, CallMode::AwaitValue => 2 });
+                out.push(arguments.len() as u8);
+                for argument in arguments {
+                    match argument {
+                        CallArgument::Undefined => out.push(0),
+                        CallArgument::Object(object) => {
+                            out.push(1);
+                            out.extend_from_slice(&object.get().to_le_bytes());
+                        }
+                        CallArgument::Json { bytes } => {
+                            out.push(2);
+                            out.extend_from_slice(&bytes.to_le_bytes());
+                        }
+                    }
+                }
+                out
+            }
             Self::PollEvaluation { id, evaluation } | Self::CancelEvaluation { id, evaluation } => {
                 let tag = if matches!(self, Self::PollEvaluation { .. }) { POLL_EVALUATION } else { CANCEL_EVALUATION };
                 let mut out = header(Direction::To, tag, *id, 8);
@@ -998,6 +1036,30 @@ impl ToPage {
             },
             REVEAL => Self::Reveal { id, width: reader.number()?, height: reader.number()?, node: reader.number()? },
             AWAIT_VALUE => Self::AwaitValue { id, bytes: reader.number()? },
+            RETAIN => Self::Retain { id, bytes: reader.number()? },
+            RELEASE_OBJECT => Self::ReleaseObject { id, object: reader.request_serial()? },
+            CALL_FUNCTION => {
+                let receiver = NonZeroU64::new(u64::from_le_bytes(reader.read()?));
+                let declaration = reader.number()?;
+                let mode = match reader.byte()? {
+                    0 => CallMode::Handle,
+                    1 => CallMode::Value,
+                    2 => CallMode::AwaitValue,
+                    _ => return Err(Error::InvalidCall),
+                };
+                let count = usize::from(reader.byte()?);
+                if count > MAX_CALL_ARGUMENTS { return Err(Error::InvalidCall); }
+                let mut arguments = Vec::with_capacity(count);
+                for _ in 0..count {
+                    arguments.push(match reader.byte()? {
+                        0 => CallArgument::Undefined,
+                        1 => CallArgument::Object(reader.request_serial()?),
+                        2 => CallArgument::Json { bytes: reader.number()? },
+                        _ => return Err(Error::InvalidCall),
+                    });
+                }
+                Self::CallFunction { id, receiver, declaration, mode, arguments }
+            }
             POLL_EVALUATION => Self::PollEvaluation { id, evaluation: reader.request_serial()? },
             CANCEL_EVALUATION => Self::CancelEvaluation { id, evaluation: reader.request_serial()? },
             CHECK_REQUEST => Self::CheckRequest { id, serial: reader.request_serial()? },
@@ -1105,6 +1167,15 @@ impl FromPage {
             Self::Emulated { id } => header(Direction::From, EMULATED, id, 0),
             Self::EvaluationPending { id } => header(Direction::From, EVALUATION_PENDING, id, 0),
             Self::EvaluationCanceled { id } => header(Direction::From, EVALUATION_CANCELED, id, 0),
+            Self::ObjectReleased { id } => header(Direction::From, RELEASE_OBJECT, id, 0),
+            Self::Retained { id, kind } => {
+                let mut out = header(Direction::From, RETAIN, id, 1);
+                out.push(match kind {
+                    ObjectKind::Object => 0, ObjectKind::Function => 1, ObjectKind::Array => 2,
+                    ObjectKind::Node => 3, ObjectKind::Promise => 4,
+                });
+                out
+            }
             Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
                 let ViewportMetrics { client_width, client_height, content_width, content_height, x, y } = metrics;
@@ -1291,6 +1362,15 @@ impl FromPage {
             EMULATED => Self::Emulated { id },
             EVALUATION_PENDING => Self::EvaluationPending { id },
             EVALUATION_CANCELED => Self::EvaluationCanceled { id },
+            RELEASE_OBJECT => Self::ObjectReleased { id },
+            RETAIN => Self::Retained { id, kind: match reader.byte()? {
+                0 => ObjectKind::Object,
+                1 => ObjectKind::Function,
+                2 => ObjectKind::Array,
+                3 => ObjectKind::Node,
+                4 => ObjectKind::Promise,
+                _ => return Err(Error::InvalidCall),
+            } },
             GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {
                 id,

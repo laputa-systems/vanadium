@@ -805,8 +805,9 @@ lifetime review.
 
 The same primitive and flat-object limits apply after fulfillment.
 Only primitive rejection reasons cross the boundary. Rejected objects
-and script exceptions produce a generic exception. There is no remote
-object registry in this interface.
+and script exceptions produce a generic exception. To inspect
+an object by reference, use a [retained result](#retained-results)
+instead of waiting for its value.
 
 Run [lifetime](lifetime.cpp) in the static browser replay. It keeps
 a Promise across young and full collections, resolves a data object,
@@ -822,6 +823,31 @@ For `CollectGarbage`, call `lb_collect_garbage` between script calls
 on the open page's thread. It runs LibGC's full collection and
 memory return. The fixture exercises this entry point before polling
 a fulfilled Promise and checks that a closed page refuses it.
+
+### Retained results
+
+Use [the object commands](../../crates/web-protocol/src/handles.rs)
+for one document. `lb_inspect_object` accepts a fresh request number
+and a borrowed invocation. With `LB_RETAIN`, a primitive returns
+immediately. An object gets a LibGC root under the request number.
+Only its kind crosses back to the caller. Neither retaining it nor
+releasing it reads its properties. The browser assigns the public
+object ID, limits its use to the same session and releases the
+entry when its group or session ends. Closing the document releases
+the entire table before heap teardown.
+
+An invocation borrows up to 64 arguments. The receiver can be the
+global or a retained object. Arguments can be retained objects,
+undefined or complete JSON values. The declaration and JSON share
+one sealed 1 MiB UTF-16LE attachment. Parse the data in LibJS and
+hold the argument list across collection. Only the declaration is
+code. Choose a retained, copied or awaited result. The ordinary
+copy limits still apply. There are at most 256 live roots for
+inspected objects, separate from the 16 pending evaluations.
+
+[The lifetime probe](lifetime.cpp) keeps a node and another object
+across collection, checks receiver and argument identity, then
+checks release and stale references.
 
 ### Dedicated worker
 

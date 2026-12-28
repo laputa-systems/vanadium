@@ -14,16 +14,21 @@
 
 /// cbindgen:ignore
 mod host_navigation {
-    use super::run_a_classic_script;
+    use super::{clean_up_after_running_script, prepare_to_run_script, run_a_classic_script};
+    use crate::bindings::dom_node::DomNode;
+    use crate::bindings::environment_settings_object::current_settings_object;
     use crate::bindings::world::on_main_thread;
     use core::cell::RefCell;
     use core::ffi::c_void;
     use core::mem::ManuallyDrop;
     use core::ptr::{self, NonNull};
-    use libjs_rust::api::{CellRoot, Object, Promise, PromiseState, PropertyKey, Value, Vm};
+    use libjs_rust::api::{
+        Array, CellRoot, JSONObject, MarkedVec, Object, Promise, PromiseState, PropertyKey, Root, Utf16View, Value, Vm, call,
+    };
     use libjs_rust::gc::class::GcCell;
     use libweb_rust::dom::bindings;
     use libweb_rust::dom::node::NodeCell;
+    use libweb_rust::dom::node_class::NodeClassId;
     use libweb_rust::dom::node_core::DocumentReadyState;
 
     /// # Safety
@@ -113,6 +118,11 @@ mod host_navigation {
         Number,
         String,
         Object,
+        RefObject,
+        RefFunction,
+        RefArray,
+        RefNode,
+        RefPromise,
     }
 
     #[repr(C)]
@@ -218,6 +228,121 @@ mod host_navigation {
         }
     }
 
+    #[repr(C)]
+    struct Argument {
+        object: u64,
+        json: *const u16,
+        length: usize,
+    }
+
+    #[repr(C)]
+    struct Invocation {
+        operation: u32,
+        receiver: u64,
+        arguments: *const Argument,
+        count: usize,
+    }
+
+    enum Completion {
+        Retain,
+        Copy,
+        Await,
+    }
+
+    struct Retained {
+        id: u64,
+        object: CellRoot<Object>,
+    }
+
+    thread_local! {
+        // The document owns these roots and releases them before thread heap teardown.
+        static OBJECTS: ManuallyDrop<RefCell<Vec<Retained>>> = const { ManuallyDrop::new(RefCell::new(Vec::new())) };
+    }
+
+    fn handle(id: u64) -> Result<Value, Status> {
+        OBJECTS.with(|objects| {
+            let slots = objects.borrow();
+            let object = slots.iter().find(|entry| entry.id == id).ok_or(Status::Invalid)?;
+            Ok(Value::from_object(object.object.cell()))
+        })
+    }
+
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    extern "C" fn lb_drop_object(id: u64) -> bool {
+        OBJECTS.with(|objects| {
+            let mut slots = objects.borrow_mut();
+            if id == 0 {
+                *slots = Vec::new();
+                return true;
+            }
+            let Some(index) = slots.iter().position(|entry| entry.id == id) else { return false };
+            slots.swap_remove(index);
+            true
+        })
+    }
+
+    fn retain(sink: &ResultSink, id: u64, value: Value) -> Status {
+        let root = CellRoot::new(value.as_object());
+        let object = root.cell();
+        let kind = if value.is_function() {
+            Kind::RefFunction
+        } else if object.downcast::<Array>().is_some() {
+            Kind::RefArray
+        } else if object.downcast::<Promise>().is_some() {
+            Kind::RefPromise
+        } else if DomNode::of_wrapper(&object, NodeClassId::Node).is_some() {
+            Kind::RefNode
+        } else {
+            Kind::RefObject
+        };
+        if !sink.send(None, kind, 0., &[]) { return Status::Unsupported; }
+        OBJECTS.with(|slots| slots.borrow_mut().push(Retained { id, object: root }));
+        Status::Complete
+    }
+
+    /// # Safety
+    /// The host lends the argument records and each aligned JSON span for this call.
+    unsafe fn invoke(vm: &Vm, script: NonNull<c_void>, request: &Invocation) -> Result<Value, Status> {
+        let settings = current_settings_object(vm);
+        let receiver = if request.receiver == 0 {
+            Value::from_object(settings.realm().global_environment().global_this_value())
+        } else {
+            handle(request.receiver)?
+        };
+        let receiver = Root::new(vm, receiver);
+        let arguments = MarkedVec::new(vm);
+        if request.count > 64 { return Err(Status::Limit); }
+        let mut remaining = 1 << 19;
+        if request.count != 0 {
+            if request.arguments.is_null() { return Err(Status::Invalid); }
+            // SAFETY: The invocation lends this many initialized argument records.
+            let records = unsafe { core::slice::from_raw_parts(request.arguments, request.count) };
+            for record in records {
+                let argument = match (record.object, record.length) {
+                    (0, 0) => Value::UNDEFINED,
+                    (0, length) if length <= remaining && !record.json.is_null() => {
+                        remaining -= length;
+                        // SAFETY: The invocation lends the aligned code units through parsing.
+                        let text = unsafe { core::slice::from_raw_parts(record.json, length) };
+                        JSONObject::parse_json(vm, Utf16View::Utf16(text), None).map_err(|_| Status::Invalid)?
+                    }
+                    (id, 0) => handle(id)?,
+                    _ => return Err(Status::Invalid),
+                };
+                arguments.push(argument);
+            }
+        }
+        let function = run_a_classic_script(vm, script, true, None).map_err(|_| Status::Threw)?;
+        if !function.is_function() { return Err(Status::Unsupported); }
+        let function = Root::new(vm, function);
+        prepare_to_run_script(vm, &settings);
+        let result = call(vm, function.value(), receiver.value(), &arguments.values())
+            .map(|value| Root::new(vm, value)).map_err(|_| Status::Threw);
+        clean_up_after_running_script(vm, &settings);
+        result.map(|root| root.value())
+    }
+
     struct Awaited {
         id: u64,
         promise: CellRoot<Promise>,
@@ -231,11 +356,37 @@ mod host_navigation {
     /// # Safety
     /// On the main thread pass a live ClassicScript and a valid non-null emit function.
     /// The callback borrows its inputs for the duration of each call, owns no engine
-    /// cells and must not reenter the VM.
+    /// cells and must not reenter the VM. The optional invocation lends
+    /// initialized argument records and their aligned UTF-16 JSON spans.
     // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn lb_read_script(script: NonNull<c_void>, id: u64, context: *mut c_void, emit: Emit) -> Status {
-        if id != 0 {
+    unsafe extern "C" fn lb_read_script(
+        script: NonNull<c_void>,
+        id: u64,
+        invocation: Option<&Invocation>,
+        context: *mut c_void,
+        emit: Emit,
+    ) -> Status {
+        let (completion, invocation) = match invocation {
+            None if id == 0 => (Completion::Copy, None),
+            None => (Completion::Await, None),
+            Some(_) if id == 0 => return Status::Invalid,
+            Some(input) => match input.operation {
+                0 if input.receiver == 0 && input.count == 0 => (Completion::Retain, None),
+                1 => (Completion::Retain, Some(input)),
+                2 => (Completion::Copy, Some(input)),
+                3 => (Completion::Await, Some(input)),
+                _ => return Status::Invalid,
+            },
+        };
+        if matches!(completion, Completion::Retain) {
+            let ready = OBJECTS.with(|slots| {
+                let slots = slots.borrow();
+                slots.len() < 256 && !slots.iter().any(|slot| slot.id == id)
+            });
+            if !ready { return Status::Limit; }
+        }
+        if matches!(completion, Completion::Await) {
             let ready = AWAITED.with(|slots| {
                 let slots = slots.borrow();
                 slots.len() < 16 && !slots.iter().any(|slot| slot.id == id)
@@ -243,9 +394,21 @@ mod host_navigation {
             if !ready { return Status::Limit; }
         }
         let vm = Vm::of_this_thread();
-        let Ok(value) = run_a_classic_script(vm, script, false, None) else { return Status::Threw };
+        let value = if let Some(request) = invocation {
+            // SAFETY: The caller lends all argument buffers through this synchronous invocation.
+            match unsafe { invoke(vm, script, request) } {
+                Ok(value) => value,
+                Err(status) => return status,
+            }
+        } else {
+            let Ok(value) = run_a_classic_script(vm, script, false, None) else { return Status::Threw };
+            value
+        };
         let sink = ResultSink { context, emit };
-        if id != 0 && value.is_object() && let Some(promise) = value.as_object().downcast::<Promise>() {
+        if matches!(completion, Completion::Retain) && value.is_object() {
+            return retain(&sink, id, value);
+        }
+        if matches!(completion, Completion::Await) && value.is_object() && let Some(promise) = value.as_object().downcast::<Promise>() {
             let root = CellRoot::new(promise);
             root.cell().mark_handled(vm);
             let status = sink.settled(vm, &root.cell());

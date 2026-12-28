@@ -119,6 +119,7 @@ mod snapshot;
 mod socket;
 mod frame;
 mod frame_tree;
+mod handles;
 mod worker;
 mod storage;
 mod utf16;
@@ -153,6 +154,7 @@ pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 #[doc(inline)]
 pub use socket::{MAX_SOCKET_MESSAGE, SocketAction, SocketClose, SocketEvent};
 #[doc(inline)]
+pub use handles::{CallArgument, CallMode, MAX_CALL_ARGUMENTS, MAX_OBJECTS, ObjectKind};
 pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES};
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
@@ -222,6 +224,8 @@ pub enum Error {
     InvalidSocket,
     InvalidWorker,
     InvalidFrame,
+    /// A function call or object reference failed structural validation.
+    InvalidCall,
     InvalidChildImage,
     InvalidStatus,
     ZeroWakeDelay,
@@ -273,6 +277,7 @@ impl fmt::Display for Error {
             Self::InvalidStorageLength => "storage key count exceeds the limit",
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidSocket => "invalid WebSocket action or event",
+            Self::InvalidCall => "invalid inspector call or object reference",
             Self::InvalidFrame => "invalid remote frame record",
             Self::InvalidChildImage => "child image is the wrong size or not opaque",
             Self::InvalidWorker => "invalid worker action or event",
@@ -439,6 +444,19 @@ pub enum ToPage {
     Evaluate { id: NonZeroU64, bytes: u32 },
     /// Like [ToPage::Evaluate], also accepting [FromPage::ByValue] and [FromPage::ValueError].
     EvaluateByValue { id: NonZeroU64, bytes: u32 },
+    /// Evaluate once, retaining an object result under the request ID.
+    Retain { id: NonZeroU64, bytes: u32 },
+    /// Invoke a declaration on an earlier object or the default global.
+    /// The attachment holds the UTF-16LE declaration followed by JSON arguments in order.
+    CallFunction {
+        id: NonZeroU64,
+        receiver: Option<NonZeroU64>,
+        declaration: u32,
+        arguments: Vec<CallArgument>,
+        mode: CallMode,
+    },
+    /// Drop an object rooted by an earlier request in this document.
+    ReleaseObject { id: NonZeroU64, object: NonZeroU64 },
     /// Evaluate once by value. A pending Promise keeps this ID until settlement or cancellation.
     AwaitValue { id: NonZeroU64, bytes: u32 },
     /// Read a previous AwaitValue result without executing its source again.
@@ -545,6 +563,10 @@ pub enum FromPage {
     Stopped { id: NonZeroU64 },
     /// The script completed with a primitive value.
     Evaluated { id: NonZeroU64, value: Primitive },
+    /// A live reference, named by its issuing request ID.
+    Retained { id: NonZeroU64, kind: ObjectKind },
+    /// The renderer dropped the requested root.
+    ObjectReleased { id: NonZeroU64 },
     /// Acknowledge [ToPage::CreateWorld] by echoing the exact slot.
     WorldCreated { id: NonZeroU64, slot: WorldSlot },
     /// One sealed object or array attachment. Validate with [decode_value].
@@ -698,6 +720,7 @@ fn validate_path(path: &str) -> Result<(), Error> {
 impl ToPage {
     fn can_run_script(&self) -> bool {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
+            | Self::Retain { .. } | Self::CallFunction { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
@@ -719,6 +742,7 @@ impl ToPage {
             | Self::SetAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
             | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
+            | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
@@ -795,11 +819,18 @@ impl ToPage {
                 validate_node(*node)?;
                 Ok(None)
             }
+            Self::CallFunction { id, receiver, declaration, arguments, .. } =>
+                handles::call_bytes(*id, *receiver, *declaration, arguments).map(Some),
+            Self::ReleaseObject { id, object } => {
+                if object >= id { return Err(Error::InvalidCall); }
+                Ok(None)
+            }
             Self::PollEvaluation { id, evaluation } | Self::CancelEvaluation { id, evaluation } => {
                 if evaluation >= id { return Err(Error::InvalidEvaluation); }
                 Ok(None)
             }
-            Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. } | Self::AwaitValue { bytes, .. }
+            Self::Retain { bytes, .. }
+            | Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. } | Self::AwaitValue { bytes, .. }
             | Self::EvaluateWorld { bytes, .. } | Self::EvaluateWorldByValue { bytes, .. }
             | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
@@ -868,6 +899,7 @@ impl FromPage {
             | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
             | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
+            | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
@@ -932,6 +964,7 @@ impl FromPage {
             | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::KeyboardProcessed { .. }
             | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
+            | Self::Retained { .. } | Self::ObjectReleased { .. }
             | Self::Emulated { .. } | Self::EvaluationPending { .. } | Self::EvaluationCanceled { .. }
             | Self::AddressSet { .. } | Self::FragmentNavigated { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
@@ -980,8 +1013,8 @@ impl FromPage {
     ///
     /// All evaluations accept primitive success and exception replies.
     /// Evaluation by value and polling its awaited result can also return
-    /// [Self::ByValue] or [Self::ValueError]. Only [ToPage::AwaitValue] and
-    /// [ToPage::PollEvaluation] accept [Self::EvaluationPending]. The host
+    /// [Self::ByValue] or [Self::ValueError]. Only explicit await operations
+    /// and [ToPage::PollEvaluation] accept [Self::EvaluationPending]. The host
     /// tracks which IDs remain pending for this page. World creation requires
     /// the same slot in the acknowledgement.
     /// This checks attachment metadata only. Validate sealed content separately
@@ -999,13 +1032,19 @@ impl FromPage {
         self.attachment_len()?;
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
-            (ToPage::AwaitValue { .. } | ToPage::PollEvaluation { .. },
+            (ToPage::Retain { .. } | ToPage::CallFunction { mode: CallMode::Handle, .. },
+                Self::Retained { .. } | Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::ReleaseObject { .. }, Self::ObjectReleased { .. } | Self::Failed { .. }) => Ok(()),
+            (ToPage::AwaitValue { .. } | ToPage::PollEvaluation { .. }
+                | ToPage::CallFunction { mode: CallMode::AwaitValue, .. },
                 Self::EvaluationPending { .. } | Self::Evaluated { .. } | Self::Thrown { .. }
                 | Self::ByValue { .. } | Self::ValueError { .. } | Self::Failed { .. }) => Ok(()),
-            (ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. }
+            (ToPage::CallFunction { mode: CallMode::Value, .. }
+                | ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. }
                 | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
                 Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
-            (ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorldByValue { .. },
+            (ToPage::CallFunction { mode: CallMode::Value, .. }
+                | ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorldByValue { .. },
                 Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),

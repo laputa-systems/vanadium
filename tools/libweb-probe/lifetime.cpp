@@ -96,6 +96,40 @@ static bool inspect(void* state, uint16_t const* name, size_t length, lb_field c
     }
 }
 
+static int check_handles(lb_page* page)
+{
+    auto receive = [](void* state, uint16_t const* key, size_t length, lb_field const* field) {
+        auto& kind = *static_cast<uint32_t*>(state);
+        if (key || length || field->kind != kind || (kind == LB_NUMBER && field->number != 42))
+            return false;
+        kind = LB_UNDEFINED;
+        return true;
+    };
+    uint32_t kind = LB_REF_OBJECT;
+    lb_invocation retain { LB_RETAIN, 0, nullptr, 0 };
+    CHECK(lb_inspect_object(page, 100, INPUT("({x:39, get error(){throw 1}, node:document.body})"), &retain, &kind, receive) == 0);
+    CHECK(kind == LB_UNDEFINED);
+    kind = LB_REF_NODE;
+    CHECK(lb_inspect_object(page, 101, INPUT("document.body"), &retain, &kind, receive) == 0);
+    CHECK(kind == LB_UNDEFINED);
+    GC::Heap::the().collect_garbage_and_return_memory_to_system();
+    uint16_t json[] { '{', '"', 'n', '"', ':', '3', '}' };
+    lb_argument arguments[] { { 101, nullptr, 0 }, { 0, json, 7 }, { 0, nullptr, 0 } };
+    lb_invocation call { LB_INVOKE_VALUE, 100, arguments, 3 };
+    kind = LB_NUMBER;
+    CHECK(lb_inspect_object(page, 102, INPUT("function(node,v,missing){return this.node===node && missing===undefined ? this.x+v.n : 0}"), &call, &kind, receive) == 0);
+    CHECK(kind == LB_UNDEFINED);
+    CHECK(lb_release_object(page, 101) && !lb_release_object(page, 101));
+    CHECK(lb_inspect_object(page, 103, INPUT("function(){throw 1}"), &call, &kind, receive) == 1);
+    CHECK(lb_release_object(page, 100));
+    CHECK(lb_inspect_object(page, 104, INPUT("({})"), &retain, &kind, receive) == 2);
+    CHECK(!lb_release_object(page, 104));
+    kind = LB_REF_ARRAY;
+    CHECK(lb_inspect_object(page, 105, INPUT("[]"), &retain, &kind, receive) == 0);
+    puts("PASS rooted inspector receiver, node arguments and release");
+    return 0;
+}
+
 class FixtureHSTS final : public Web::Fetch::Engine::KnownHSTSHostProvider {
 public:
     Optional<bool> answer;
@@ -284,6 +318,7 @@ int main(int argc, char** argv)
     uint8_t result[512];
     size_t n;
     CHECK(check_turns(page) == 0);
+    CHECK(check_handles(page) == 0);
     EVAL("const key={}, outer=new WeakMap(), inner=new WeakMap();"
         "const item=document.getElementById('a'); const root={};"
         "const received=e=>{item.textContent=e.target.responseText; queueMicrotask(()=>item.dataset.done='yes')};"

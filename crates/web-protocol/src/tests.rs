@@ -100,6 +100,81 @@ fn frame_records_are_directional_and_bound_to_their_turn() {
 }
 
 #[test]
+fn function_calls_bind_earlier_objects_and_validate_the_single_attachment() {
+    let id = NonZeroU64::new(9).unwrap();
+    let call = |receiver, mode, declaration, arguments| ToPage::CallFunction {
+        id, receiver, mode, declaration, arguments,
+    };
+    let borrowed = NonZeroU64::new(3).unwrap();
+    let arguments = vec![CallArgument::Undefined, CallArgument::Object(borrowed), CallArgument::Json { bytes: 14 }];
+    for receiver in [Some(ID), None] {
+        for mode in [CallMode::Handle, CallMode::Value, CallMode::AwaitValue] {
+            let request = call(receiver, mode, 44, arguments.clone());
+            let packet = request.encode().unwrap();
+            assert_eq!(packet[4], 78);
+            assert_eq!(ToPage::decode(&packet), Ok(request.clone()));
+            assert_eq!(request.attachment_len(), Ok(Some(58)));
+            for pos in 0..packet.len() { assert!(ToPage::decode(&packet[..pos]).is_err()); }
+            for position in [12, 13, 14] {
+                let mut invalid = packet.clone();
+                invalid[wire::HEADER + position] = 255;
+                assert_eq!(ToPage::decode(&invalid), Err(Error::InvalidCall));
+            }
+            for (reply, ok) in [
+                (FromPage::Evaluated { id, value: Primitive::Null }, true),
+                (FromPage::Retained { id, kind: ObjectKind::Array }, mode == CallMode::Handle),
+                (FromPage::EvaluationPending { id }, mode == CallMode::AwaitValue),
+                (FromPage::ValueError { id, reason: ValueFailure::Unsupported }, mode != CallMode::Handle),
+                (FromPage::ObjectReleased { id }, false),
+            ] {
+                assert_eq!(reply.validate_reply(&request).is_ok(), ok);
+            }
+        }
+    }
+    let json = |length, bytes| call(None, CallMode::Value, length, vec![CallArgument::Json { bytes }]).attachment_len();
+    assert_eq!(json(2, MAX_SCRIPT as u32 - 2), Ok(Some(MAX_SCRIPT)));
+    assert_eq!(json(2, MAX_SCRIPT as u32), Err(Error::AttachmentTooLarge));
+    assert_eq!(json(2, u32::MAX - 1), Err(Error::AttachmentTooLarge));
+    assert_eq!(json(3, 3), Err(Error::OddUtf16Length));
+    assert_eq!(json(0, 2), Err(Error::InvalidCall));
+    assert_eq!(json(2, 0), Err(Error::InvalidCall));
+    let many = |count| call(None, CallMode::Value, 2, vec![CallArgument::Object(ID); count]);
+    assert_eq!(ToPage::decode(&many(MAX_CALL_ARGUMENTS).encode().unwrap()), Ok(many(MAX_CALL_ARGUMENTS)));
+    for invalid in [
+        many(MAX_CALL_ARGUMENTS + 1),
+        call(Some(id), CallMode::Value, 2, vec![]),
+        call(None, CallMode::Value, 2, vec![CallArgument::Object(id)]),
+        ToPage::ReleaseObject { id, object: id },
+    ] {
+        assert_eq!(invalid.encode(), Err(Error::InvalidCall));
+    }
+}
+
+#[test]
+fn remote_object_replies_require_the_matching_request_and_kind() {
+    let id = NonZeroU64::new(5).unwrap();
+    let inspect = ToPage::Retain { id, bytes: 4 };
+    let release = ToPage::ReleaseObject { id, object: ID };
+    for request in [&inspect, &release] {
+        assert_eq!(&ToPage::decode(&request.encode().unwrap()).unwrap(), request);
+    }
+    let released = FromPage::ObjectReleased { id };
+    assert_eq!(FromPage::decode(&released.encode().unwrap()), Ok(released.clone()));
+    assert_eq!(released.validate_reply(&inspect), Err(Error::UnexpectedReply));
+    assert_eq!(released.validate_reply(&release), Ok(()));
+    for kind in [ObjectKind::Object, ObjectKind::Function, ObjectKind::Array, ObjectKind::Node, ObjectKind::Promise] {
+        let retained = FromPage::Retained { id, kind };
+        let mut packet = retained.encode().unwrap();
+        assert_eq!(FromPage::decode(&packet), Ok(retained.clone()));
+        assert_eq!(retained.validate_reply(&inspect), Ok(()));
+        assert_eq!(retained.validate_reply(&release), Err(Error::UnexpectedReply));
+        assert_eq!(retained.validate_reply(&ToPage::EvaluateByValue { id, bytes: 4 }), Err(Error::UnexpectedReply));
+        packet[wire::HEADER] = 5;
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidCall));
+    }
+}
+
+#[test]
 fn local_frames_bind_live_keys_to_distinct_fetches_in_tree_order() {
     let request = ToPage::LocalFrames { id: ID };
     let packet = request.encode().unwrap();
@@ -623,11 +698,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=76) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=79) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

@@ -31,6 +31,7 @@ int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
 // Discard partial output on any error. Evaluation effects persist.
 enum lb_kind {
     LB_UNDEFINED, LB_NULL, LB_FALSE, LB_TRUE, LB_NUMBER, LB_STRING, LB_OBJECT,
+    LB_REF_OBJECT, LB_REF_FUNCTION, LB_REF_ARRAY, LB_REF_NODE, LB_REF_PROMISE,
 };
 struct lb_field {
     uint32_t kind;
@@ -40,6 +41,28 @@ struct lb_field {
 };
 typedef bool (*lb_emit)(void*, const uint16_t*, size_t, const struct lb_field*);
 int lb_inspect(struct lb_page*, const uint8_t* source, size_t length, void* context, lb_emit);
+
+// As for lb_inspect, with a nonzero, never-reused document request ID.
+// RETAIN runs the source as an expression. INVOKE takes an unwrapped
+// function declaration. A handle result emits one LB_REF_* kind with no
+// fields and uses the request ID as its key. Release each successful root
+// when its session ends. Closing the page also releases outstanding roots.
+enum lb_operation { LB_RETAIN, LB_INVOKE_RETAIN, LB_INVOKE_VALUE, LB_INVOKE_AWAIT };
+struct lb_argument {
+    uint64_t object; // Zero for JSON or undefined.
+    const uint16_t* json;
+    size_t length; // Zero for an object or undefined.
+};
+struct lb_invocation {
+    uint32_t operation;
+    uint64_t receiver; // Zero for the main global.
+    const struct lb_argument* arguments;
+    size_t count;
+};
+// Borrow at most 64 arguments and their aligned JSON code units until
+// return. Use the lb_await polling contract for LB_INVOKE_AWAIT.
+int lb_inspect_object(struct lb_page*, uint64_t id, const uint8_t*, size_t, const struct lb_invocation*, void*, lb_emit);
+bool lb_release_object(struct lb_page*, uint64_t id);
 
 // Same source and callback contract as lb_inspect. The nonzero ID belongs
 // to one command in this page. Await only genuine JS promises. Status 3

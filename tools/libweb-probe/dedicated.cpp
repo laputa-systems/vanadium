@@ -125,7 +125,7 @@ void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_s
     return worker.relay.ptr();
 }
 
-extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, void*, lb_emit);
+extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, lb_invocation const*, void*, lb_emit);
 
 int lb_inspect_dedicated(uint8_t const* source, size_t length, void* context, lb_emit emit)
 {
@@ -136,7 +136,7 @@ int lb_inspect_dedicated(uint8_t const* source, size_t length, void* context, lb
         return 1;
     auto& settings = Web::HTML::relevant_settings_object(*worker.scope);
     auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, input.release_value(), settings, worker.scope->url());
-    auto status = lb_read_script(*script, 0, context, emit);
+    auto status = lb_read_script(*script, 0, nullptr, context, emit);
     pump_requests();
     return status;
 }
