@@ -27,8 +27,7 @@ static bool inspect_array(void* state, const uint16_t* name, size_t length, cons
     case 0: return !name && !length && field->kind == LB_ARRAY;
     case 1: return name && !length && field->kind == LB_TRUE;
     case 2: return name && !length && field->kind == LB_NUMBER && field->number == -1.5;
-    case 3: return name && !length && field->kind == LB_NULL;
-    default: return false;
+    default: return name && !length && field->kind == LB_NULL;
     }
 }
 
@@ -660,6 +659,12 @@ int main(int argc, char** argv)
     index = 0;
     CHECK(lb_inspect(page, INPUT("Object.defineProperty([], '0', {get(){ ++count; return true }})"), &index, inspect_array) == 2 && index == 1);
     index = 0;
+    CHECK(lb_inspect(page, INPUT("Object.setPrototypeOf([true,,null], { get 1() { ++count; return -1.5 } })"),
+        &index, inspect_array) == 2 && index == 2);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("[true, -1.5, ...Array(16381).fill(null)]"), &index, inspect_array) == 0 && index == 16384);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("[true, -1.5, ...Array(16382).fill(null)]"), &index, inspect_array) == 2 && !index);
     CHECK(lb_inspect(page, INPUT("new Array(16384)"), &index, inspect_array) == 2 && !index);
     CHECK(lb_inspect(page, INPUT("({get a() { ++count; return 1 }})"), &index, inspect) == 2 && index == 1);
     index = 0;
