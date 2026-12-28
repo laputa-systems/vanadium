@@ -15,15 +15,27 @@ The [V8 script grader](shell.md#v8-scripts) at `482fb08` inventoried
 9,701 files at the existing pin. On the same interpreter 587 passed,
 37 failed assertions, `fuzz-accessors.js` threw TypeError and three
 timed out. The remaining 9,073 files are deferred with reasons.
-Keep all of these results visible. For example `print.js` expects
-d8's `printErr`, `duplicate-parameters.js` checks diagnostic wording
+With [`printErr`](https://github.com/laputa-systems/manganese/commit/8128f8d1)
+the static shell passed 588 of 628 at the same deadline, leaving 37
+failures and three timeouts. Keep all 9,701 scripts in the report.
+For example, `duplicate-parameters.js` checks diagnostic wording
 and `this.js` expects a global object tag. Check the differences in
 proxy enumeration, numeric results and prototype behavior separately.
 The timeouts involve arrays or proxies with lengths of four billion
 (`array-concat.js`), 2³² − 1 (`array-join.js`) and 10⁴⁰
 (`es6/proxies-json.js`). Minimize those before widening the selection
-or changing a limit. This is shell evidence only. C1, H5 and H6 stay open, including final heap and host
-review, Crabc on x86-64 and qualification of the shipping engine.
+or changing a limit.
+
+**H5 on x86-64.** [Crabc and musl](shell.md#comparing-musl-and-crabc)
+both retained all 28,349 control passes with 64,655 unsupported
+cases. The first musl run timed out in both modes of
+`staging/sm/expressions/nullish-coalescing.js`. An isolated retry
+at the original limit reported unsupported eval and the repeated
+full run matched the Crabc report byte for byte. The separate
+[page-linked LibJS shell](https://github.com/laputa-systems/manganese/tree/7556792d94bdf33211f3a41d7b9b0368a0eacfff/oracle/harness/engine-js#crabc-on-x86-64)
+passed all 93,004 cases on both C libraries. Keep the browser on
+musl. C1, H5 and H6 still require final heap and host review and
+qualification of the shipping browser.
 
 **H6 diagnostic.** The [Intl grader](shell.md#internationalization)
 at `41c2a01` accounts for all 3,365 files held for Intl. On the

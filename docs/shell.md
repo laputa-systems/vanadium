@@ -41,6 +41,66 @@ exit by the requested signal within five seconds, without a notice.
 | `--gc-stress` | Collect at every allocation and overwrite freed cells |
 | `--max-heap=MIB` | Heap limit; 1024 if absent |
 
+## Comparing musl and Crabc
+
+The control shell can use either C library on x86-64. Keep the
+same target, Rust compiler and interpreter. The
+[XSH linker](https://github.com/laputa-systems/xsh/blob/9fd9ac281543b19bac8185f9e06364c143705d50/dev/crabc-linker.sh)
+selects startup objects, libc, builtins and unwind from its
+[static product](https://github.com/joshuarli/crabc/releases/tag/release-d783a6435c41f0878d7556039c93f2fdb12867ba).
+Apply the linker and `link-self-contained=no` together, only for
+target compilation. Applying a cross linker to a host build script
+can bring in two copies of the startup objects.
+
+Use a prepared checkout with `target/debug/climb` and the pinned
+suite. In the checkout root, set `TMPDIR=$PWD/.work/tmp` and
+`XSH_SOURCE` to the local XSH checkout. Run these commands under
+[admission and CPU slots](roadmap.md#resume) on an idle Threadripper.
+The original comparison used two slots per run.
+
+```sh
+set -eu
+dir=$(mktemp -d "$TMPDIR/abi.XXXXXXXX")
+target=x86_64-unknown-linux-musl
+file=crabc-static-$target.tar.xz
+pin=d783a6435c41f0878d7556039c93f2fdb12867ba
+gh release download "release-$pin" -R joshuarli/crabc -p "$file" -D "$dir"
+printf '%s  %s\n' 2e611be906e0bf2ad5ba00bbcbd7ed9b4cfbbb381ad96c374dcdb9af2a6bd888 "$dir/$file" | sha256sum -c -
+export XSH_CRABC=$dir/product
+mkdir "$XSH_CRABC"
+tar -xJf "$dir/$file" --strip-components=1 -C "$XSH_CRABC"
+linker=$dir/linker
+git -C "$XSH_SOURCE" show 9fd9ac281543b19bac8185f9e06364c143705d50:dev/crabc-linker.sh >"$linker"
+chmod +x "$linker"
+VANADIUM_REVISION=$(git rev-parse --short=12 HEAD)
+export VANADIUM_REVISION
+export CARGO_BUILD_JOBS="$CPU_SLOT_COUNT" RUSTC_WRAPPER=kache
+for runtime in musl crabc; do
+    export CARGO_TARGET_DIR=$dir/$runtime
+    unset RUSTFLAGS
+    if test "$runtime" = crabc; then
+        export RUSTFLAGS="-C linker=$linker -C link-self-contained=no"
+    fi
+    cargo test --locked --offline --release --target "$target" -p vsh
+    cargo build --locked --offline --release --target "$target" -p vsh
+    bin=$CARGO_TARGET_DIR/$target/release/vsh
+    readelf -l -d "$bin" >"$CARGO_TARGET_DIR/elf"
+    rg PIE "$CARGO_TARGET_DIR/elf"
+    if rg 'INTERP|NEEDED' "$CARGO_TARGET_DIR/elf"; then exit 1; fi
+    unshare -Urnp --mount-proc --kill-child prlimit --core=0:0 -- \
+        target/debug/climb run --engine "$bin" --jobs "$CPU_SLOT_COUNT" \
+        --failures 93004 >"$dir/$runtime.log"
+    tail -1 "$dir/$runtime.log"
+done
+cmp "$dir/musl.log" "$dir/crabc.log"
+```
+
+Inspect `vsh.crabc-link-trace` below the Crabc target directory.
+The CRT objects, `libc.a`, `libcrabc-builtins.a` and
+`libcrabc-unwind.a` must come from the extracted product. Compare
+the full non-passing IDs and reasons even when both commands exit
+successfully. A timeout in either mode is a difference.
+
 ## Result
 
 | Exit | Meaning | Last line on standard error that starts with `vsh: ` |
