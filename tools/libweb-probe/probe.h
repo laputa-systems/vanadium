@@ -232,6 +232,15 @@ int lb_update_service(enum lb_registration state);
 int lb_initialize_service(void);
 void* lb_run_service(struct lb_span address, struct lb_span environment, struct lb_span source, bool module);
 enum lb_registration lb_take_service_state(void);
+
+// Only the browser supplies the installed module and its private API preload.
+void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source);
+bool lb_extension_request(uint32_t serial, struct lb_span json);
+bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span json);
+// The caller initializes *serial to zero and supplies 4096 writable bytes.
+// A nonzero serial with zero bytes closes the channel without a reply value.
+size_t lb_take_extension(uint8_t* slot, uint32_t* serial, uint8_t* buffer);
+void lb_clear_extension(void);
 // Borrow the worker realm, client identity, URL and origin only for delivery.
 typedef bool (*lb_service_receive)(void* settings, void* global, struct lb_span id, struct lb_span url, void const* origin, void* channel, struct lb_span data);
 bool lb_service_message(void* channel, struct lb_span data, lb_service_receive receive);

@@ -73,7 +73,8 @@ extern "C" bool lb_element_rects(Web::DOM::Node const&, void*, lb_rect_sink);
 extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t, Web::DOM::Node const**);
 extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, lb_invocation const*, void*, lb_emit);
 extern "C" bool lb_drop_object(uint64_t);
-extern "C" bool lb_extension_script(Web::HTML::ClassicScript&);
+extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
+extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint8_t const*, size_t);
 extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
 extern "C" bool lb_release_awaited(uint64_t);
 #endif
@@ -410,6 +411,7 @@ static bool execute_script(Web::DOM::Document& document, Utf16String source, uin
     GC::Ptr<GC::Cell> realm;
 #ifdef LB_MANUAL_TICK
     if (slot) {
+        first_preload = active.worlds[slot - 1] == World::Empty;
         active.worlds[slot - 1] = World::Extension;
         realm = isolated_realm(document, slot);
         VERIFY(realm);
@@ -421,9 +423,9 @@ static bool execute_script(Web::DOM::Document& document, Utf16String source, uin
         document.relevant_settings_object(), document.url(), 1, Web::HTML::ClassicScript::MutedErrors::No,
         Web::HTML::ScriptRegistry::IsInlineSource::No, realm);
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    if (first_preload && !slot && document.url().scheme() == "chrome-extension"sv) {
+    if (first_preload && (slot || document.url().scheme() == "chrome-extension"sv)) {
         Web::HTML::TemporaryExecutionContext execution { document.relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-        return lb_extension_script(*script);
+        return lb_extension_script(*script, slot);
     }
 #else
     (void)first_preload;
@@ -1041,6 +1043,16 @@ int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_
 }
 
 #ifdef LB_MANUAL_TICK
+bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span json)
+{
+    if (!is_open_page(page) || slot > page->worlds.size())
+        return false;
+    if (slot ? page->worlds[slot - 1] != World::Extension : page->document->url().scheme() != "chrome-extension"sv)
+        return false;
+    Web::HTML::TemporaryExecutionContext execution { page->document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    return lb_dispatch_extension(slot, serial, json.data, json.length);
+}
+
 int lb_address_with_referrer(uint8_t const* address, size_t length, lb_span referrer)
 {
     if (!referrer.data || !referrer.length || referrer.length > 4096 || lb_address(address, length))
@@ -1120,6 +1132,7 @@ void lb_close(lb_page* page)
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     lb_release_awaited(0);
     lb_drop_object(0);
+    lb_clear_extension();
 #endif
 #ifdef LB_REQUESTS
     clear_requests();

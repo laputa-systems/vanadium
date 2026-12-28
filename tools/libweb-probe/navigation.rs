@@ -358,12 +358,94 @@ mod host_navigation {
         vm.throw_completion_with_utf16_message(ErrorKind::TypeError, Utf16String::from_utf8("Extension storage request failed"))
     }
 
+    struct Envelope {
+        slot: u8,
+        serial: u32,
+        json: String,
+    }
+
+    thread_local! {
+        // The host drops these roots before tearing down the thread's heap.
+        static RECEIVERS: ManuallyDrop<RefCell<Vec<(u8, CellRoot<Object>)>>> = const { ManuallyDrop::new(RefCell::new(Vec::new())) };
+        static MESSAGES: RefCell<std::collections::VecDeque<Envelope>> = const { RefCell::new(std::collections::VecDeque::new()) };
+    }
+
+    fn post_extension(vm: &Vm, _: &()) -> libjs_rust::api::ThrowCompletionOr<Value> {
+        use libjs_rust::api::ErrorKind;
+
+        if vm.argument_count() == 3 && vm.argument(0).is_int32() && vm.argument(1).is_number() && vm.argument(2).is_string() {
+            let slot = vm.argument(0).as_i32();
+            let serial = vm.argument(1).as_f64();
+            let input = vm.argument(2).as_string();
+            if (0..=32).contains(&slot) && serial > 0. && serial == (serial as u32) as f64
+                && input.length_in_utf16_code_units() <= 4096
+            {
+                let json = input.to_utf8();
+                if json.len() <= 4096 && MESSAGES.with(|queue| {
+                    let mut queue = queue.borrow_mut();
+                    if queue.len() >= 16 { return false; }
+                    queue.push_back(Envelope { slot: slot as u8, serial: serial as u32, json });
+                    true
+                }) {
+                    return Ok(Value::UNDEFINED);
+                }
+            }
+        }
+        vm.throw_completion_with_utf16_message(ErrorKind::TypeError, ak::Utf16String::from_utf8("Invalid or over-budget extension message"))
+    }
+
+    // SAFETY: This overlay owns this symbol and probe.h declares the same ABI.
+    #[unsafe(no_mangle)]
+    extern "C" fn lb_clear_extension() {
+        RECEIVERS.with(|slots| slots.borrow_mut().clear());
+        MESSAGES.with(|queue| queue.borrow_mut().clear());
+    }
+
+    /// # Safety
+    /// The host lends a writable slot, serial and a 4096-byte buffer for this call.
+    // SAFETY: This overlay owns this symbol and probe.h declares the same ABI.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_take_extension(slot: *mut u8, serial: *mut u32, buffer: *mut u8) -> usize {
+        let Some(message) = MESSAGES.with(|queue| queue.borrow_mut().pop_front()) else { return 0 };
+        // SAFETY: the producer caps each message at 4096 bytes and the host
+        // lends disjoint output slots for one synchronous copy.
+        unsafe {
+            *slot = message.slot;
+            *serial = message.serial;
+            ptr::copy_nonoverlapping(message.json.as_ptr(), buffer, message.json.len());
+        }
+        message.json.len()
+    }
+
+    /// # Safety
+    /// The caller enters the receiver's settings and lends a valid JSON span
+    /// or a zero-length close notification until the callback returns.
+    // SAFETY: This overlay owns this symbol and service.h declares the same ABI.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_dispatch_extension(slot: u8, serial: u32, data: *const u8, length: usize) -> bool {
+        use libjs_rust::api::PrimitiveString;
+
+        if serial == 0 || data.is_null() || length > 4096 { return false; }
+        // SAFETY: the host keeps this bounded slice readable for the call.
+        let Ok(json) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
+        let Some(callback) = RECEIVERS.with(|slots| {
+            slots.borrow().iter().find(|(world, _)| *world == slot).map(|(_, root)| Value::from_object(root.cell()))
+        }) else { return false };
+        let vm = Vm::of_this_thread();
+        let settings = current_settings_object(vm);
+        prepare_to_run_script(vm, &settings);
+        let text = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(json)));
+        let result = call(vm, callback, Value::UNDEFINED, &[Value::from_f64(serial as f64), text]);
+        clean_up_after_running_script(vm, &settings);
+        result.is_ok()
+    }
+
     /// # Safety
     /// The main thread lends a live ClassicScript with its execution context
-    /// entered for the first host preload of a packaged extension document.
+    /// entered for the first host preload in this extension world.
     // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn lb_extension_script(script: NonNull<c_void>) -> bool {
+    unsafe extern "C" fn lb_extension_script(script: NonNull<c_void>, slot: u8) -> bool {
         use libjs_rust::api::NativeFunction;
 
         let vm = Vm::of_this_thread();
@@ -382,9 +464,24 @@ mod host_navigation {
         let storage = bind(vm, "storage", 1, extension_storage);
         let query = bind(vm, "queryActiveTab", 0, query_active_tab);
         let options = bind(vm, "openOptionsPage", 0, open_extension_options);
-        let result = call(vm, install.value(), Value::UNDEFINED, &[storage.value(), query.value(), options.value()]);
+        let post = bind(vm, "postMessage", 3, post_extension);
+        let args = if slot == 0 {
+            [storage.value(), query.value(), options.value(), post.value(), Value::from_i32(0)]
+        } else {
+            [Value::UNDEFINED, Value::UNDEFINED, Value::UNDEFINED, post.value(), Value::from_i32(slot.into())]
+        };
+        let result = match call(vm, install.value(), Value::UNDEFINED, &args) {
+            Ok(value) if value.is_function() => RECEIVERS.with(|receivers| {
+                let mut entries = receivers.borrow_mut();
+                if entries.iter().any(|(world, _)| *world == slot) { return false; }
+                entries.push((slot, CellRoot::new(value.as_object())));
+                true
+            }),
+            Ok(value) => value.is_undefined(),
+            Err(_) => false,
+        };
         clean_up_after_running_script(vm, &settings);
-        result.is_ok()
+        result
     }
 
     /// # Safety

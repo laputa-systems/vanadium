@@ -163,7 +163,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{ExtensionMessage, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -519,12 +519,14 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
     Socket { id: NonZeroU64, serial: NonZeroU64, event: SocketEvent },
-    /// Start a dedicated worker or deliver one event. Expects [FromPage::Completed].
+    /// Deliver an installed extension's message or its reply. Expects [FromPage::Completed].
+    ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
+    /// Start a worker or deliver one event. Expects [FromPage::Completed].
     Worker { id: NonZeroU64, serial: NonZeroU64, event: WorkerEvent },
     /// Deliver a message or a child load notification from the browser.
     RemoteFrame { id: NonZeroU64, event: FrameEvent },
@@ -644,6 +646,8 @@ pub enum FromPage {
     /// Take a WebSocket action. Opening requires a fresh serial. Later
     /// actions must match the same document and live socket.
     Socket { id: NonZeroU64, serial: NonZeroU64, action: SocketAction },
+    /// A queued message to the installed worker or a reply from that worker.
+    ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
     /// Take a dedicated worker action. Only the owner may request a new worker.
     Worker { id: NonZeroU64, serial: NonZeroU64, action: WorkerAction },
     /// Report an action on the document's one remote frame connection.
@@ -744,7 +748,7 @@ impl ToPage {
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
-            | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::RemoteFrame { .. })
+            | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::RemoteFrame { .. })
     }
 
     /// Return the request identifier.
@@ -761,7 +765,7 @@ impl ToPage {
             | Self::Emulate { id, .. }
             | Self::SetAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
             | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
-            | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
+            | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
@@ -871,6 +875,7 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::RemoteFrame { .. } => Ok(None),
+            Self::ExtensionMessage { message, .. } => message.check().map(|()| None),
             Self::Worker { event, .. } => event.attachment_len(),
             Self::Socket { event, .. } => event.check().map(|()| None),
             Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
@@ -917,7 +922,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
-            | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
+            | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
             | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
@@ -1007,6 +1012,7 @@ impl FromPage {
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::RemoteFrame { action: FrameAction::Open { address, .. }, .. } => validate_navigation_url(address).map(|()| None),
             Self::RemoteFrame { .. } => Ok(None),
+            Self::ExtensionMessage { message, .. } => message.check().map(|()| None),
             Self::Worker { action, .. } => action.check().map(|()| None),
             Self::Socket { action, .. } => action.check().map(|()| None),
             Self::Navigate { reference, .. } => validate_relative_url(reference).map(|()| None),
@@ -1089,10 +1095,10 @@ impl FromPage {
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
-                | Self::Socket { .. } | Self::Worker { .. } | Self::RemoteFrame { .. }
+                | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
-                | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
+                | ToPage::ExtensionMessage { .. } | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })

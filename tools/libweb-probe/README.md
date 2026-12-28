@@ -398,16 +398,39 @@ import, a classic script and a measured CSS width.
 
 For a packaged extension document the browser supplies the first
 main-world preload. If it returns a function, the facade calls that
-function with three private callbacks. Storage reads by string key or
+function with private callbacks and the world number. Storage reads by string key or
 sends one JSON object for an atomic update. Two argument-free calls
 request the active tab list or open the installed options page. These
 operations share the storage serial and byte budget. Only this preload
-receives the callbacks. The browser must authorize the current document
+receives these three callbacks. The browser must authorize the current document
 on every request, choose the storage area, apply any active tab grant
 and select the options URL. The renderer supplies no package, tab ID
 or address. The same check exercises a missing key, exact UTF-16 writes,
 reads, both action callbacks, denial and a second preload whose return
 value must be ignored.
+
+The fourth callback posts a message. The first preload in each
+isolated extension world receives only this capability and its own
+slot. It may return a function for dispatch. The facade keeps a
+separate GC root per receiver until `lb_clear_extension`. Nothing is
+installed in a web page's main world. Run `navigation --extension-route`
+to check two scripts in the same world, dispatch after load and
+refusal of a reply to a different slot or the web page itself.
+
+The browser selects a worker for that slot from its own record of
+injections at commit. Only the browser can send a
+[sealed worker entry](../../crates/web-protocol/src/worker.rs).
+`lb_run_extension` runs the private API preload before loading the
+module as a service worker, under its installed origin. The module
+map accepts the supplied entry once. Imports, client registration
+from a page and network loads are unavailable in this role.
+`navigation --extension-worker` checks startup, activation, two
+messages and receiver teardown. In both directions the relay
+passes UTF-8 JSON as data. A zero-length reply closes a channel.
+`lb_take_extension` takes one of at most 16 messages of up to 4096
+bytes each. Reset the output serial to zero before every call.
+The browser assigns new serials at the worker and associates each
+reply with the original document, world and serial.
 
 After commit, `lb_create_world` accepts only unused slots.
 `lb_inspect_world` evaluates on the same document with a separate

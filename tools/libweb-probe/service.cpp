@@ -24,6 +24,7 @@
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/Fetching.h>
 #include <LibWeb/HTML/Scripting/ModuleScript.h>
+#include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #include <LibWeb/HTML/Scripting/WorkerEnvironmentSettingsObject.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerContainer.h>
@@ -31,6 +32,9 @@
 #include <LibWeb/WebIDL/Promise.h>
 #include <LibWebCommon/HTML/Scripting/SerializedEnvironmentSettingsObject.h>
 #include <LibWebCommon/SecureContexts/AbstractOperations.h>
+
+extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
+extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint8_t const*, size_t);
 
 using namespace Web::ServiceWorker;
 using Slot = ServiceWorkerRegistrationSlot;
@@ -262,6 +266,49 @@ bool claim_service_client()
     return true;
 }
 
+static void* start_service(Web::Page& page, URL::URL const& url, ServiceWorkerRegistrationSnapshot const& registration, String text, bool module, Optional<String> preload = {})
+{
+    agent.descriptor = *registration.installing_worker;
+    auto global = GC::Heap::the().allocate<ServiceWorkerGlobalScope>(page);
+    agent.scope = global;
+    auto realm = Web::Bindings::create_a_new_javascript_realm(Web::HTML::CrossOriginIsolationMode::None, global);
+    global->set_url(url);
+    global->set_type(module ? Web::HTML::WorkerType::Module : Web::HTML::WorkerType::Classic);
+    auto settings = Web::HTML::WorkerEnvironmentSettingsObject::create_for_service_worker(
+        page, move(realm), url.origin(), false, url.origin(),
+        Web::HighResolutionTime::unsafe_shared_current_time(), Web::HTML::EnvironmentId::generate());
+    global->set_service_worker(agent.descriptor);
+    global->set_registration(registration);
+    auto relay = Web::HTML::MessagePort::create(*settings);
+    bind_service_scope(*global, *relay);
+    if (module) {
+        if (preload.has_value()) {
+            Web::HTML::TemporaryExecutionContext execution { *settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+            auto script = Web::HTML::ClassicScript::create("extension.js"sv,
+                Utf16String::from_utf8(*preload), *settings, url);
+            if (script->has_error_to_rethrow() || !lb_extension_script(*script, 0))
+                return nullptr;
+        }
+        allow_worker_requests(url, move(text));
+        auto complete = Web::HTML::create_on_fetch_script_complete(GC::Heap::the(), [](GC::Ptr<Web::HTML::Script> script) {
+            evaluate_service_module(script);
+        });
+        GC::Ref<Web::HTML::EnvironmentSettingsObject> fetch_client = settings;
+        Web::HTML::fetch_module_worker_script_graph(url, fetch_client, Web::Fetch::Infrastructure::Request::Destination::ServiceWorker,
+            *settings, nullptr, complete);
+        return relay.ptr();
+    }
+    allow_worker_requests(url);
+    auto script = Web::HTML::ClassicScript::create(url.serialize().to_byte_string(),
+        Utf16String::from_utf8(text), *settings, url);
+    settings->set_execution_ready(true);
+    if (script->has_error_to_rethrow() || !script->run()) {
+        clear_requests();
+        return nullptr;
+    }
+    begin_install();
+    return relay.ptr();
+}
 void* lb_run_service(lb_span address, lb_span environment, lb_span source, bool module)
 {
     auto* page = agent_page();
@@ -290,40 +337,40 @@ void* lb_run_service(lb_span address, lb_span environment, lb_span source, bool 
     auto registration = initial(scope.release_value(), url, registration_id.value());
     agent.client = id.release_value();
     agent.url = owner.release_value();
-    agent.descriptor = *registration.installing_worker;
-    auto global = GC::Heap::the().allocate<ServiceWorkerGlobalScope>(*page);
-    agent.scope = global;
-    auto realm = Web::Bindings::create_a_new_javascript_realm(Web::HTML::CrossOriginIsolationMode::None, global);
-    global->set_url(url);
-    global->set_type(module ? Web::HTML::WorkerType::Module : Web::HTML::WorkerType::Classic);
-    auto settings = Web::HTML::WorkerEnvironmentSettingsObject::create_for_service_worker(
-        *page, move(realm), url.origin(), false, url.origin(),
-        Web::HighResolutionTime::unsafe_shared_current_time(), Web::HTML::EnvironmentId::generate());
-    global->set_service_worker(agent.descriptor);
-    global->set_registration(registration);
-    auto relay = Web::HTML::MessagePort::create(*settings);
-    bind_service_scope(*global, *relay);
-    if (module) {
-        allow_worker_requests(url, text.release_value());
-        auto complete = Web::HTML::create_on_fetch_script_complete(GC::Heap::the(), [](GC::Ptr<Web::HTML::Script> script) {
-            evaluate_service_module(script);
-        });
-        GC::Ref<Web::HTML::EnvironmentSettingsObject> fetch_client = settings;
-        Web::HTML::fetch_module_worker_script_graph(url, fetch_client, Web::Fetch::Infrastructure::Request::Destination::ServiceWorker,
-            *settings, nullptr, complete);
-        return relay.ptr();
-    }
-    allow_worker_requests(url);
-    auto script = Web::HTML::ClassicScript::create(url.serialize().to_byte_string(),
-        Utf16String::from_utf8(text.value()), *settings, url);
-    settings->set_execution_ready(true);
-    if (script->has_error_to_rethrow() || !script->run()) {
-        clear_requests();
-        return nullptr;
-    }
-    begin_install();
-    return relay.ptr();
+    return start_service(*page, url, registration, text.release_value(), module);
 }
+
+void* lb_run_extension(lb_span address, lb_span preload, lb_span source)
+{
+    auto* page = agent_page();
+    if (!page || agent.scope || !address.data || !preload.data || !source.data || address.length > 4096
+        || !preload.length || !source.length || source.length > (1u << 20) || preload.length > (1u << 20) - source.length)
+        return nullptr;
+    StringView input { address.data, address.length };
+    auto url = URL::Parser::basic_parse(input);
+    if (!url.has_value() || !installed_origin(*url) || url->fragment().has_value() || url->query().has_value()
+        || url->serialize() != input)
+        return nullptr;
+    auto scope = URL::Parser::basic_parse("/"sv, *url);
+    auto api = String::from_utf8(StringView { preload.data, preload.length });
+    auto text = String::from_utf8(StringView { source.data, source.length });
+    if (!scope.has_value() || api.is_error() || text.is_error())
+        return nullptr;
+    agent.client = Web::HTML::EnvironmentId::generate();
+    agent.url = *scope;
+    return start_service(*page, *url, initial(scope.release_value(), *url, 1), text.release_value(), true, api.release_value());
+}
+
+bool lb_extension_request(uint32_t serial, lb_span json)
+{
+    if (!agent.scope || agent.failed || agent.descriptor.state != State::Activated || !installed_origin(agent.url)
+        || !json.data || !json.length || json.length > 4096)
+        return false;
+    auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
+    Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    return lb_dispatch_extension(0, serial, json.data, json.length);
+}
+
 
 void dispatch_service_events()
 {
@@ -348,7 +395,7 @@ lb_registration lb_take_service_state()
 
 bool lb_service_message(void* channel, lb_span data, lb_service_receive receive)
 {
-    if (!agent.scope || agent.failed || agent.descriptor.state != State::Activated
+    if (!agent.scope || agent.failed || agent.descriptor.state != State::Activated || installed_origin(agent.url)
         || !data.data || !data.length || data.length > 4096 || !channel || !receive)
         return false;
     bool handled = false;

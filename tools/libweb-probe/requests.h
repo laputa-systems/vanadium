@@ -20,6 +20,7 @@ class Page;
 void install_dedicated_page(Web::Page&);
 extern "C" void lb_fire_expired_timers();
 uint32_t dedicated_wake_delay();
+bool installed_origin(URL::URL const&);
 void allow_worker_requests(URL::URL const&, Optional<String> entry = {});
 #endif
 void pump_requests(bool loading = false);

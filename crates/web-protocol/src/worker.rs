@@ -2,7 +2,25 @@
 //! network policy come from the browser. Only peers of the same origin
 //! may exchange the engine's opaque environment and structured clone data.
 
-use crate::{Error, MAX_SCRIPT, attachment, validate_relative_url};
+use std::num::NonZeroU32;
+use crate::{Error, MAX_SCRIPT, WorldSlot, attachment, validate_relative_url};
+
+/// A one-shot runtime.sendMessage exchange. An empty reply closes the channel
+/// without a value. A slot names a document-local content script world. The
+/// browser derives package identity and assigns a fresh serial at the worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ExtensionMessage {
+    pub slot: Option<WorldSlot>,
+    pub serial: NonZeroU32,
+    pub json: String,
+}
+
+impl ExtensionMessage {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        if self.json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+        Ok(())
+    }
+}
 
 /// Maximum inline bytes of one structured clone, without descriptors.
 pub const MAX_WORKER_MESSAGE: usize = 4096;
@@ -101,6 +119,9 @@ pub enum WorkerEvent {
         /// Length of the sealed UTF-8 source in bytes.
         bytes: u32,
     },
+    /// Browser-only module worker bootstrap. The sealed attachment contains
+    /// the private API preload followed by the installed entry module.
+    RunExtension { address: String, preload_bytes: u32, bytes: u32 },
     /// A registration transition for the client.
     Registration(ServiceState),
     /// A structured clone for this endpoint's implicit message port.
@@ -142,6 +163,14 @@ impl WorkerEvent {
         match self {
             Self::Run { address, kind, environment, bytes } => {
                 check_setup(address, environment, kind.extra() + 6)?;
+                attachment(*bytes, MAX_SCRIPT)
+            }
+            Self::RunExtension { address, preload_bytes, bytes } => {
+                if !address.starts_with("chrome-extension://") || address.chars().any(char::is_control)
+                    || address.len() + 10 > MAX_WORKER_MESSAGE || *preload_bytes == 0 || preload_bytes >= bytes
+                {
+                    return Err(Error::InvalidWorker);
+                }
                 attachment(*bytes, MAX_SCRIPT)
             }
             Self::Message(bytes) => check_message(bytes).map(|()| None),

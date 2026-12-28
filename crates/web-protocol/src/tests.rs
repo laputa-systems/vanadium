@@ -326,6 +326,55 @@ fn frame_messages_validate_libweb_records_before_relay() {
 }
 
 #[test]
+fn extension_messages_bind_the_world_and_serial_to_the_current_turn() {
+    let id = ID;
+    for (slot, json) in [(None, "".to_owned()), (Some(WorldSlot::new(2).unwrap()), "\"茶\"".into()),
+        (None, "1".repeat(MAX_WORKER_MESSAGE))]
+    {
+        let message = ExtensionMessage { serial: NonZeroU32::MAX, slot, json };
+        let command = ToPage::ExtensionMessage { id, message: message.clone() };
+        let reply = FromPage::ExtensionMessage { id, message };
+        let mut packet = command.encode().unwrap();
+        assert_eq!(packet[4], 87);
+        assert_eq!(ToPage::decode(&packet).as_ref(), Ok(&command));
+        corruptions(&packet, ToPage::decode);
+        packet[13] = 255;
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWorldSlot));
+        let mut packet = reply.encode().unwrap();
+        assert_eq!(FromPage::decode(&packet).as_ref(), Ok(&reply));
+        corruptions(&packet, FromPage::decode);
+        packet[14..18].fill(0);
+        assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
+        assert_eq!(reply.validate_reply(&ToPage::TakeRequest { id }), Ok(()));
+        assert_eq!(reply.validate_reply(&command), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::Completed { id }.validate_reply(&command), Ok(()));
+    }
+    let message = ExtensionMessage { serial: NonZeroU32::MIN, slot: None, json: "1".repeat(MAX_WORKER_MESSAGE + 1) };
+    assert_eq!(ToPage::ExtensionMessage { id, message: message.clone() }.encode(), Err(Error::PacketTooLarge));
+    assert_eq!(FromPage::ExtensionMessage { id, message }.encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
+fn only_the_browser_can_bootstrap_a_packaged_worker() {
+    let command = |address: &str, preload_bytes, bytes| ToPage::Worker {
+        id: ID, serial: NonZeroU64::MIN,
+        event: WorkerEvent::RunExtension { address: address.into(), preload_bytes, bytes },
+    };
+    let url = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/app.js";
+    let entry = command(url, 2, 7);
+    let mut packet = entry.encode().unwrap();
+    assert_eq!(entry.attachment_len(), Ok(Some(7)));
+    assert_eq!(packet[4], 86);
+    assert_eq!(ToPage::decode(&packet), Ok(entry));
+    corruptions(&packet, ToPage::decode);
+    packet[3] = 2;
+    assert_eq!(FromPage::decode(&packet), Err(Error::UnknownTag(86)));
+    for invalid in [command(url, 0, 7), command(url, 7, 7), command(url, 8, 7), command("https://example.com/app.js", 1, 2)] {
+        assert_eq!(invalid.encode(), Err(Error::InvalidWorker));
+    }
+}
+
+#[test]
 fn workers_keep_the_script_out_of_the_control_packet() {
     let id = ID;
     let serial = NonZeroU64::MAX;
@@ -706,11 +755,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

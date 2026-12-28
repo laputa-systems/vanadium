@@ -386,6 +386,71 @@ static uint32_t extension_asset(uint32_t kind, const uint8_t* path, size_t size,
     return fetch(kind, path, size, context, emit);
 }
 
+static int extension_route(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://localhost/menu")) == 0);
+    const struct lb_preload scripts[] = {
+        { { INPUT("(_s, _q, _o, post, slot) => { globalThis.order = () => post(slot, 7, '21');"
+                  "return (serial, json) => { document.title = serial + ':' + JSON.parse(json) }; }") }, 2 },
+        { { INPUT("order()") }, 2 },
+        { { INPUT("() => { globalThis.second = true; }") }, 2 },
+    };
+    struct lb_page* page = lb_open_with_scripts(INPUT("<!doctype html><title>Tea</title>"), scripts, 3);
+    CHECK(page);
+    uint8_t slot = 0;
+    uint32_t serial = 0;
+    uint8_t result[4096];
+    CHECK(lb_take_extension(&slot, &serial, result) == 2 && slot == 2 && serial == 7 && !memcmp(result, "21", 2));
+    serial = 0;
+    CHECK(lb_take_extension(&slot, &serial, result) == 0 && !serial);
+    struct lb_span reply = { INPUT("47") };
+    CHECK(!lb_extension_reply(page, 0, 7, reply));
+    CHECK(!lb_extension_reply(page, 1, 7, reply));
+    CHECK(lb_extension_reply(page, 2, 7, reply));
+    size_t n;
+    CHECK(lb_eval(page, INPUT("typeof order + '/' + document.title"), result, sizeof(result), &n) == 0);
+    CHECK(n == 14 && !memcmp(result, "undefined/7:47", 14));
+    lb_close(page);
+    puts("PASS private extension world relay");
+    return 0;
+}
+
+static int extension_worker(void)
+{
+    CHECK(lb_initialize_service() == 0);
+    struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json) => globalThis.answer(serial, json, post)") };
+    struct lb_span module = { INPUT("let count = 0; globalThis.answer = (serial, json, send) => {"
+        "if (self instanceof ServiceWorkerGlobalScope) send(0, serial, JSON.stringify(++count * JSON.parse(json))); };") };
+    CHECK(!lb_run_extension((struct lb_span) { INPUT("http://localhost/app.js") }, bootstrap, module));
+    CHECK(!lb_run_extension((struct lb_span) { INPUT("chrome-extension://short/app.js") }, bootstrap, module));
+    struct lb_span url = { INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/orders.js") };
+    CHECK(lb_run_extension(url, bootstrap, module));
+    CHECK(!lb_run_extension(url, bootstrap, module));
+    struct lb_span input = { INPUT("21") };
+    CHECK(!lb_extension_request(1, input));
+    enum lb_registration state = LB_SERVICE_IDLE;
+    for (int i = 0; i < 32 && state != LB_SERVICE_ACTIVE; ++i) {
+        uint32_t delay = 0;
+        CHECK(!lb_step_dedicated(&delay));
+        state = lb_take_service_state();
+        CHECK(state >= LB_SERVICE_IDLE);
+    }
+    CHECK(state == LB_SERVICE_ACTIVE);
+    CHECK(!lb_extension_request(0, input));
+    CHECK(lb_extension_request(7, input));
+    CHECK(lb_extension_request(8, input));
+    uint8_t slot = 1;
+    uint32_t serial = 0;
+    uint8_t result[4096];
+    CHECK(lb_take_extension(&slot, &serial, result) == 2 && !slot && serial == 7 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, result) == 2 && !slot && serial == 8 && !memcmp(result, "42", 2));
+    lb_clear_extension();
+    CHECK(!lb_extension_request(9, input));
+    puts("PASS installed module service worker");
+    return 0;
+}
+
 static int extension_document(void)
 {
     CHECK(lb_initialize() == 0);
@@ -653,6 +718,10 @@ static int child_form(void)
 int main(int argc, char** argv)
 {
 #ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--extension-worker"))
+        return extension_worker();
+    if (argc == 2 && !strcmp(argv[1], "--extension-route"))
+        return extension_route();
     if (argc == 2 && !strcmp(argv[1], "--extension"))
         return extension_document();
     if (argc == 2 && !strcmp(argv[1], "--blank-history"))

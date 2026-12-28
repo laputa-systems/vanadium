@@ -65,6 +65,10 @@
 //! QueryActiveTab (84) and OpenExtensionOptions (85) carry only a nonzero
 //! u32 serial. They share storage's serial, reply and transfer budget.
 //! Success is Text (UTF-16LE JSON tab list) or Done respectively.
+//! RunExtension (86) uses the worker envelope, browser to process only.
+//! Two u32 lengths (total, preload) and the installed URL describe one sealed
+//! script attachment. ExtensionMessage (87) has a slot byte (zero for a
+//! package page or worker), nonzero u32 serial and u16-sized UTF-8 JSON.
 //! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
 //! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
 //! u32 key then value byte counts. Length and Text results add a u32 key
@@ -105,7 +109,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -247,6 +251,8 @@ const READ_EXTENSION_SETTING: u8 = 82;
 const WRITE_EXTENSION_SETTINGS: u8 = 83;
 const QUERY_ACTIVE_TAB: u8 = 84;
 const OPEN_EXTENSION_OPTIONS: u8 = 85;
+const RUN_EXTENSION: u8 = 86;
+const EXTENSION_MESSAGE: u8 = 87;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -563,6 +569,14 @@ fn frame_post(direction: Direction, id: NonZeroU64, message: &FrameMessage) -> V
     out
 }
 
+fn extension_packet(direction: Direction, id: NonZeroU64, message: &ExtensionMessage) -> Result<Vec<u8>, Error> {
+    let mut out = header(direction, EXTENSION_MESSAGE, id, 7 + message.json.len());
+    out.push(message.slot.map_or(0, WorldSlot::get));
+    out.extend_from_slice(&message.serial.get().to_le_bytes());
+    append_text(&mut out, &message.json)?;
+    Ok(out)
+}
+
 fn serial_packet(direction: Direction, id: NonZeroU64, serial: NonZeroU64, tag: u8, data: &[u8]) -> Vec<u8> {
     let mut out = header(direction, tag, id, 10 + data.len());
     out.extend_from_slice(&serial.get().to_le_bytes());
@@ -640,6 +654,14 @@ impl<'a> Reader<'a> {
         let (bytes, rest) = self.0.split_at_checked(len).ok_or(Error::Truncated)?;
         self.0 = rest;
         Ok(bytes)
+    }
+
+    fn extension_message(&mut self) -> Result<ExtensionMessage, Error> {
+        let slot = match self.byte()? {
+            0 => None,
+            value => Some(WorldSlot::new(value)?),
+        };
+        Ok(ExtensionMessage { slot, serial: self.serial()?, json: self.text()? })
     }
 
     fn socket_close(&mut self) -> Result<Option<SocketClose>, Error> {
@@ -807,6 +829,7 @@ impl ToPage {
                 FrameEvent::Loaded => header(Direction::To, FRAME_LOADED, *id, 0),
                 FrameEvent::BeforeUnload => header(Direction::To, FRAME_BEFORE_UNLOAD, *id, 0),
             },
+            Self::ExtensionMessage { id, message } => extension_packet(Direction::To, *id, message)?,
             Self::Worker { id, serial, event } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::To, *id, *serial, tag, body);
                 match event {
@@ -816,6 +839,12 @@ impl ToPage {
                         let tag = worker_tag(kind, &mut body)?;
                         body.extend_from_slice(environment);
                         packet(tag, &body)
+                    }
+                    WorkerEvent::RunExtension { address, preload_bytes, bytes } => {
+                        let mut body = bytes.to_le_bytes().to_vec();
+                        body.extend_from_slice(&preload_bytes.to_le_bytes());
+                        append_text(&mut body, address)?;
+                        packet(RUN_EXTENSION, &body)
                     }
                     WorkerEvent::Registration(state) => packet(SERVICE_STATE, &[service_byte(*state)]),
                     WorkerEvent::Message(bytes) => packet(WORKER_MESSAGE, bytes),
@@ -1015,13 +1044,22 @@ impl ToPage {
             },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
-            WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START | REGISTER_MODULE => Self::Worker {
+            EXTENSION_MESSAGE => Self::ExtensionMessage { id, message: reader.extension_message()? },
+            WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START | REGISTER_MODULE | RUN_EXTENSION => Self::Worker {
                 id, serial: reader.request_serial()?,
                 event: match tag {
                     SERVICE_STATE => WorkerEvent::Registration(service_state(reader.payload()?)?),
                     WORKER_START | MODULE_START | REGISTER_SERVICE | REGISTER_MODULE => {
                         let mut body = Reader(reader.payload()?);
                         WorkerEvent::Run { bytes: body.number()?, address: body.text()?, kind: worker_kind(tag, &mut body)?, environment: body.0.to_vec() }
+                    }
+                    RUN_EXTENSION => {
+                        let mut body = Reader(reader.payload()?);
+                        let entry = WorkerEvent::RunExtension {
+                            bytes: body.number()?, preload_bytes: body.number()?, address: body.text()?,
+                        };
+                        body.finish()?;
+                        entry
                     }
                     WORKER_MESSAGE => WorkerEvent::Message(reader.payload()?.to_vec()),
                     WORKER_STOP if reader.payload()?.is_empty() => WorkerEvent::Exit(WorkerExit::Closed),
@@ -1227,6 +1265,7 @@ impl FromPage {
                 FrameAction::Reload => header(Direction::From, FRAME_RELOAD, id, 0),
                 FrameAction::Post(message) => frame_post(Direction::From, id, message),
             },
+            Self::ExtensionMessage { id, ref message } => extension_packet(Direction::From, id, message)?,
             Self::Worker { id, serial, ref action } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::From, id, serial, tag, body);
                 match action {
@@ -1374,6 +1413,7 @@ impl FromPage {
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
+            EXTENSION_MESSAGE => Self::ExtensionMessage { id, message: reader.extension_message()? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },
             OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },
             READ_EXTENSION_SETTING => Self::ReadExtensionSetting { id, serial: reader.serial()?, bytes: reader.number()? },

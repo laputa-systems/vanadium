@@ -127,8 +127,11 @@ public:
         auto const& url = *request.url();
 #ifdef LB_MANUAL_TICK
         if (allowed_origin->scheme() == "chrome-extension"sv) {
-            if (!fetch_resource || parser_finished || !url.origin().is_same_origin(*allowed_origin)
-                || url.query().has_value() || (destination != Destination::Style && destination != Destination::Script)) {
+            bool const entry = module_worker.has_value() && module_worker->source.has_value()
+                && destination == Destination::ServiceWorker && url == module_worker->address;
+            bool const asset = fetch_resource && !parser_finished && !worker_requests
+                && (destination == Destination::Style || destination == Destination::Script);
+            if ((!entry && !asset) || !url.origin().is_same_origin(*allowed_origin) || url.query().has_value()) {
                 complete(false, {}, "unsupported extension request"sv, {});
                 return nullptr;
             }
@@ -342,14 +345,7 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
         document.set_origin(url.origin());
         allowed_origin = url.origin();
 #ifdef LB_MANUAL_TICK
-    } else if (url.scheme() == "chrome-extension"sv) {
-        auto host = url.serialized_host();
-        if (host.length() != 32 || url.origin().is_opaque())
-            return false;
-        for (char ch : host) {
-            if (ch < 'a' || ch > 'p')
-                return false;
-        }
+    } else if (installed_origin(url)) {
         document.set_origin(url.origin());
         allowed_origin = url.origin();
         using Policy = Web::ContentSecurityPolicy::Policy;
@@ -541,6 +537,20 @@ size_t pending_request_count()
     for (auto const& slot : pending)
         count += slot.has_value();
     return count;
+}
+
+bool installed_origin(URL::URL const& url)
+{
+    if (url.scheme() != "chrome-extension"sv || url.includes_credentials() || url.port().has_value() || url.origin().is_opaque())
+        return false;
+    auto host = url.serialized_host();
+    if (host.length() != 32)
+        return false;
+    for (char ch : host) {
+        if (ch < 'a' || ch > 'p')
+            return false;
+    }
+    return true;
 }
 
 void allow_worker_requests(URL::URL const& url, Optional<String> entry)
