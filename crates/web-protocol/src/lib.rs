@@ -483,6 +483,9 @@ pub enum ToPage {
     Emulate { id: NonZeroU64, width: u32, height: u32, locale: String, time_zone: String },
     /// Install the script-visible URL before commit from one sealed UTF-8 attachment.
     SetAddress { id: NonZeroU64, bytes: u32 },
+    /// Push a fragment on the current document. The sealed URL must match
+    /// the active address up to the fragment and include a '#' delimiter.
+    NavigateFragment { id: NonZeroU64, bytes: u32 },
     /// Complete a page-local request with HTTP status 200 through 599.
     /// Supply one sealed attachment of the stated format even for an empty body.
     Response { id: NonZeroU64, serial: NonZeroU64, status: u16, format: ResponseFormat, bytes: u32 },
@@ -578,6 +581,8 @@ pub enum FromPage {
     Emulated { id: NonZeroU64 },
     /// Acknowledge installation of [`ToPage::SetAddress`].
     AddressSet { id: NonZeroU64 },
+    /// The same document committed the requested fragment.
+    FragmentNavigated { id: NonZeroU64 },
     /// Read the current document's script-visible cookie string.
     ReadCookie { id: NonZeroU64, serial: NonZeroU32 },
     /// Process one sealed UTF-8 document cookie assignment, including when empty.
@@ -617,6 +622,7 @@ impl ToPage {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
+            | Self::NavigateFragment { .. }
             | Self::Response { .. } | Self::NetworkError { .. })
     }
 
@@ -632,7 +638,7 @@ impl ToPage {
             | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Emulate { id, .. }
-            | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
+            | Self::SetAddress { id, .. } | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
@@ -719,8 +725,8 @@ impl ToPage {
             | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
-            Self::SetAddress { bytes: 0, .. } => Err(Error::InvalidAddress),
-            Self::SetAddress { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
+            Self::SetAddress { bytes: 0, .. } | Self::NavigateFragment { bytes: 0, .. } => Err(Error::InvalidAddress),
+            Self::SetAddress { bytes, .. } | Self::NavigateFragment { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
             Self::StorageResult { result, .. } => result.attachment_len(),
             Self::CookieValue { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::CookieWritten { .. } | Self::CookieFailed { .. } => Ok(None),
@@ -775,7 +781,7 @@ impl FromPage {
             | Self::Request { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
-            | Self::AddressSet { id } | Self::LocalStorage { id, .. }
+            | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -837,7 +843,7 @@ impl FromPage {
             | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
             | Self::Emulated { .. } | Self::EvaluationPending { .. } | Self::EvaluationCanceled { .. }
-            | Self::AddressSet { .. } => Ok(None),
+            | Self::AddressSet { .. } | Self::FragmentNavigated { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
                 if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
                 Ok(None)
@@ -941,6 +947,7 @@ impl FromPage {
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
             | (ToPage::CancelEvaluation { .. }, Self::EvaluationCanceled { .. } | Self::Failed { .. })
             | (ToPage::Emulate { .. }, Self::Emulated { .. } | Self::Failed { .. })
+            | (ToPage::NavigateFragment { .. }, Self::FragmentNavigated { .. } | Self::Failed { .. })
             | (ToPage::SetAddress { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })

@@ -22,14 +22,19 @@ impl ToPage {
     ///
     /// # Errors
     /// Rejects other operations, zero or excessive byte counts, mismatched
-    /// lengths, invalid UTF-8 and control characters.
+    /// lengths, invalid UTF-8 and control characters. Fragment navigation also
+    /// requires a nonempty base and a '#' delimiter. Each endpoint checks
+    /// the parsed URL against its own active document.
     pub fn address_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
-        if !matches!(self, Self::SetAddress { .. }) { return Err(Error::UnexpectedReply); }
+        if !matches!(self, Self::SetAddress { .. } | Self::NavigateFragment { .. }) { return Err(Error::UnexpectedReply); }
         let len = self.attachment_len()?.ok_or(Error::UnexpectedReply)?;
         if body.len() < len { return Err(Error::Truncated); }
         if body.len() > len { return Err(Error::TrailingData); }
         let text = std::str::from_utf8(body).map_err(|_| Error::InvalidUtf8)?;
         if text.chars().any(char::is_control) { return Err(Error::InvalidAddress); }
+        if matches!(self, Self::NavigateFragment { .. }) && !matches!(text.find('#'), Some(1..)) {
+            return Err(Error::InvalidAddress);
+        }
         Ok(text)
     }
 }

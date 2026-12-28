@@ -278,10 +278,11 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
             return false;
         document.set_origin(url.origin());
         allowed_origin = url.origin();
-    } else if (!input.starts_with("data:text/html,"sv) || !document.origin().is_opaque()) {
+    } else if ((!input.starts_with("data:text/html,"sv) && !input.starts_with("about:blank#"sv))
+        || !document.origin().is_opaque()) {
         return false;
     }
-    // Each data document keeps the fresh worker's unique opaque origin.
+    // Data and blank documents keep the fresh worker's unique opaque origin.
     document.set_url(url);
     auto& settings = document.relevant_settings_object();
     settings.set_creation_url(url);

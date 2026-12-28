@@ -541,9 +541,22 @@ pushes remain unsupported. No Hub is running. Traversal and a
 new document still need a browser decision. Do not treat the current
 page's pixels as a completed unsupported navigation.
 
+The browser can also send `NavigateFragment` with a sealed URL.
+Both sides check that only the fragment changes. The page refuses
+credentials, noncanonical URLs and text directives, then calls
+LibWeb's fragment navigation on the current document. It reports
+`FragmentNavigated` only if LibWeb installed a new entry at that
+URL. A handler can cancel even a repeated destination. The browser
+keeps the loader and services any storage or cookie calls during
+the operation.
+
+Run static `navigation --blank-history` to check the initial entry
+and automation flag, rejected base changes, repeated destinations
+and a trailing empty fragment. Three pushes produce three new
+entries and two hash changes. The origin stays opaque.
 Run the static `navigation --scripts` check for the initial entry, a
-fragment link, its one hashchange without a network request, and a
-replace followed by a push. After a successful render, `history.back()`
+fragment link, its one hashchange without a network request,
+cancellation of a repeated fragment and a replace followed by a push. After a successful render, `history.back()`
 must leave serialization and both pixel calls unavailable until the
 host can implement traversal. The page starts with one history entry.
 Compare length changes in browsers that start with a different count.

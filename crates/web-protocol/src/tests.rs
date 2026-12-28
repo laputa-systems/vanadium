@@ -92,6 +92,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x2f\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x05\0fr-CA\x03\0UTC"[..], None),
         (ToPage::SetIdentity { id, identity: identity() },
             &b"VP\x01\x01\x1d\x01\x02\x03\x04\x05\x06\x07\x08\x01\0A\x01\0B\x02\x02\0fr\x02\0\xc3\xa9"[..], None),
+        (ToPage::NavigateFragment { id, bytes: 0x010203 },
+            &b"VP\x01\x01\x33\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
         (ToPage::SetAddress { id, bytes: 0x010203 },
             &b"VP\x01\x01\x22\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
         (ToPage::Capture { id, width: 800, height: 600, content_width: 785, content_height: 1200 },
@@ -180,6 +182,7 @@ fn version_one_page_packets() {
         (FromPage::EvaluationCanceled { id }, &[43][..], None),
         (FromPage::IdentitySet { id }, &[26][..], None),
         (FromPage::AddressSet { id }, &[30][..], None),
+        (FromPage::FragmentNavigated { id }, &[44][..], None),
         (FromPage::ByValue { id, bytes: 0x010203 }, &[32, 3, 2, 1, 0][..], Some(0x010203)),
         (FromPage::ValueError { id, reason: ValueFailure::Chain }, &[33, 1][..], None),
         (FromPage::ValueError { id, reason: ValueFailure::Unsupported }, &[33, 2][..], None),
@@ -266,11 +269,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=50).contains(&tag) {
+        if !(1..=51).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=43).contains(&tag) {
+        if !(1..=44).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -554,11 +557,12 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Wasm, bytes: 0 },
         emulation(id),
         ToPage::AwaitValue { id, bytes: 0 },
+        ToPage::NavigateFragment { id, bytes: 12 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
-            | ToPage::EvaluateByValue { .. } | ToPage::AwaitValue { .. }
+            | ToPage::EvaluateByValue { .. } | ToPage::AwaitValue { .. } | ToPage::NavigateFragment { .. }
             | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. }
             | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Keyboard { .. } | ToPage::TakeRequest { .. }
             | ToPage::Response { .. } | ToPage::NetworkError { .. });
@@ -610,6 +614,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::KeyboardProcessed { id }, 38),
         (FromPage::Emulated { id }, 40),
         (FromPage::EvaluationPending { id }, 41),
+        (FromPage::FragmentNavigated { id }, 42),
         (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
@@ -665,7 +670,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
                   FromPage::IdentitySet { id }, FromPage::AddressSet { id },
-                  FromPage::Emulated { id },
+                  FromPage::Emulated { id }, FromPage::FragmentNavigated { id },
                   FromPage::ByValue { id, bytes: 8 }, FromPage::ValueError { id, reason: ValueFailure::Chain },
                   FromPage::Changes { id, bytes: 4 }, FromPage::ChangesDisabled { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
@@ -921,6 +926,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
         emulation(id),
+        ToPage::NavigateFragment { id, bytes: 12 },
         ToPage::SetAddress { id, bytes: 11 },
         ToPage::EvaluateByValue { id, bytes: 0 },
         ToPage::ContentQuads { id, width: 1, height: 1, node: 1 },
@@ -1964,6 +1970,24 @@ fn address_requires_exact_nonempty_utf8_without_controls() {
         let url = format!("https://example.org/?q=hi#x{control}");
         assert_eq!(address(url.len() as u32).address_text(url.as_bytes()), Err(Error::InvalidAddress));
     }
+}
+
+#[test]
+fn fragment_navigation_requires_a_base_and_permits_an_empty_fragment() {
+    let request = |bytes| ToPage::NavigateFragment { id: ID, bytes };
+    for text in ["about:blank#", "http://127.0.0.1:8000/#a#b"] {
+        let command = request(text.len() as u32);
+        assert_eq!(command.address_text(text.as_bytes()), Ok(text));
+        assert_eq!(FromPage::FragmentNavigated { id: ID }.validate_reply(&command), Ok(()));
+    }
+    for text in ["#x", "about:blank", "about:blank#\n"] {
+        assert_eq!(request(text.len() as u32).address_text(text.as_bytes()), Err(Error::InvalidAddress));
+    }
+    assert_eq!(request(0).encode(), Err(Error::InvalidAddress));
+    assert_eq!(request(MAX_ADDRESS as u32 + 1).encode(), Err(Error::AttachmentTooLarge));
+    assert_eq!(request(3).address_text(b"a#"), Err(Error::Truncated));
+    assert_eq!(request(2).address_text(b"a#b"), Err(Error::TrailingData));
+    assert_eq!(request(3).address_text(b"a#\xff"), Err(Error::InvalidUtf8));
 }
 
 #[test]

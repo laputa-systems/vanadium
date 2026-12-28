@@ -88,7 +88,12 @@ qualification, extension installation and isolation open.
 **C1 local history.** The embedded canary exposed a lost renderer
 on the first fragment link in DOM Events. The [static page](../tools/libweb-probe/README.md#same-document-history)
 now establishes the document's display entry before scripts and
-settles local fragment, push and replace steps. A blank iframe can
+settles local fragment, push and replace steps. The browser can
+request a fragment push on an open document, including a blank tab.
+The page checks the base URL, runs LibWeb's navigation handlers and
+requires a new entry before acknowledging it. Pair the new wire tags
+with the host and check Shadowdriver's independent blank tabs.
+A blank iframe can
 replace its own same-origin entry without advancing joint history.
 Rejecting that update had cost two passing DOM fixtures. Keep
 cross-document navigation and traversal with the host. The initial blank page in

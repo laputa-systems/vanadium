@@ -39,7 +39,8 @@ storage and execution limits. The fixture itself provides no confinement.
    platform and language preferences. The shared build requires the
    native platform. The [static page](README.md#desktop-settings)
    accepts live changes between turns.
-   `lb_address` accepts `about:blank`, a fresh opaque data document
+   `lb_address` accepts `about:blank` with an optional fragment,
+   a fresh opaque data document
    beginning with `data:text/html,` or a canonical credential-free
    HTTP URL on exactly `127.0.0.1` or `localhost`. The latter lets a
    named host exercise public suffix lookup in an isolated loopback
@@ -48,6 +49,9 @@ storage and execution limits. The fixture itself provides no confinement.
    The facade updates the document and environment
    settings together. The fixture checks both `document.URL` and
    `location.origin`. `lb_title` reads subsequent title edits.
+   Use [fragment navigation](README.md#same-document-history)
+   for an existing document. This does not grant a new origin or
+   permit a fetch to a different address.
 2. The page can start asynchronous XHR from script.
    The inline executor forwards commands to the pinned FetchEngine,
    replacing its network loader on StartFetch. It assigns the nonzero

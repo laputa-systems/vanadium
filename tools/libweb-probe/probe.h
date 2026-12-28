@@ -187,6 +187,9 @@ int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_s
 // Copy one set of viewport and regional settings on the page thread.
 // Borrow both ASCII spans until return. Return 1 without changes on invalid input.
 int lb_emulate(uint32_t width, uint32_t height, struct lb_span locale, struct lb_span time_zone);
+// Only a canonical same-document fragment on the live page may push an
+// entry. Return 1 for invalid input, 2 if the destination did not commit.
+int lb_navigate_fragment(struct lb_page*, const uint8_t* address, size_t length);
 #endif
 int lb_address(const uint8_t* address, size_t length);
 // Same output contract as lb_serialize, using the live document title.

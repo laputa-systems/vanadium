@@ -317,7 +317,14 @@ int main(int argc, char** argv)
     heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
     EVAL("finishProbe({x:42,y:'a'});delete window.finishProbe;'settled'", "settled");
     CHECK(lb_collect_garbage(nullptr) == 1);
+    AK::JsonObject before_collection;
+    heap.add_stats(before_collection);
+    auto before_count = before_collection.get_u64("gc.collections"sv);
     CHECK(lb_collect_garbage(page) == 0);
+    AK::JsonObject after_collection;
+    heap.add_stats(after_collection);
+    auto after_count = after_collection.get_u64("gc.collections"sv);
+    CHECK(before_count.has_value() && after_count.has_value() && after_count.value() > before_count.value());
     CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 0 && fields == 3);
     CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 1);
     CHECK(!lb_cancel_awaited(page, 2));

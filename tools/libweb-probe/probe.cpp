@@ -11,10 +11,12 @@
 #    include <LibGC/BlockDescriptor.h>
 #    include <LibUnicode/Locale.h>
 #    include <LibUnicode/TimeZone.h>
+#    include <LibURL/Parser.h>
 #    include <LibWeb/HTML/History.h>
 #    include <LibWeb/HTML/HistoryExecutor.h>
 #    include <LibWeb/Loader/ResourceLoader.h>
 #    include <LibWebCommon/HTML/NavigationPopulationRequest.h>
+#    include <LibWebCommon/HTML/UserNavigationInvolvement.h>
 #endif
 #ifdef LB_REQUESTS
 #    include "requests.h"
@@ -77,6 +79,9 @@ struct lb_page {
 static lb_page active;
 static bool initialized;
 static bool opened;
+#ifdef LB_REQUESTS
+static bool address_configured;
+#endif
 
 #ifdef LB_MANUAL_TICK
 #    include "local-child.h"
@@ -246,15 +251,14 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
         preloads.append(source.release_value());
     }
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    bool initialize_entry = active.document->url().scheme() == "http"sv || active.document->url().scheme() == "data"sv;
     auto entry = active.traversable->active_session_history_entry();
-    if (initialize_entry && (!entry || !entry->document_state()))
+    if (address_configured && (!entry || !entry->document_state()))
         return nullptr;
 #endif
     opened = true;
     active.document->remove_all_children();
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    if (initialize_entry) {
+    if (address_configured) {
         entry->set_url(active.document->url());
         entry->document_state()->set_origin(active.document->origin());
         active.document->set_latest_entry(entry);
@@ -767,12 +771,38 @@ int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_
     return 0;
 }
 
+#ifdef LB_MANUAL_TICK
+int lb_navigate_fragment(lb_page* page, uint8_t const* address, size_t length)
+{
+    if (!is_open_page(page) || !address || !length || length > (1u << 20))
+        return 1;
+    auto& document = *page->document;
+    auto& navigable = *page->traversable;
+    auto previous = navigable.active_session_history_entry();
+    StringView input { address, length };
+    auto url = URL::Parser::basic_parse(input);
+    if (!previous || !url.has_value() || url->includes_credentials() || url->serialize() != input
+        || !url->fragment().has_value() || url->fragment()->contains(":~:"sv)
+        || !url->equals(document.url(), URL::ExcludeFragment::Yes)
+        || navigable.active_document().ptr() != &document || !document.latest_entry())
+        return 1;
+
+    {
+        Web::HTML::TemporaryExecutionContext execution { document.relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+        navigable.navigate_to_a_fragment(*url, Web::HTML::HistoryHandlingBehavior::Push,
+            Web::HTML::UserNavigationInvolvement::BrowserUI, nullptr, {}, {}, nullptr, {});
+    }
+    pump_requests();
+    document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+    return navigable.active_session_history_entry() != previous && document.url().equals(*url) ? 0 : 2;
+}
+#endif
+
 int lb_address(uint8_t const* address, size_t length)
 {
-    static bool configured;
-    if (!active.document || opened || configured || !set_address(*active.document, address, length))
+    if (!active.document || opened || address_configured || !set_address(*active.document, address, length))
         return 1;
-    configured = true;
+    address_configured = true;
     return 0;
 }
 

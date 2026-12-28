@@ -50,7 +50,8 @@
 //! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
 //! Emulate carries u32 width and height followed by u16-prefixed ASCII locale
 //! and time zone identifiers. Emulated is empty.
-//! SetAddress carries the u32 byte count of the UTF-8 address. AddressSet is empty.
+//! SetAddress and NavigateFragment carry the u32 byte count of the UTF-8
+//! address. AddressSet and FragmentNavigated are empty.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
@@ -122,6 +123,7 @@ const EMULATE: u8 = 47;
 const AWAIT_VALUE: u8 = 48;
 const POLL_EVALUATION: u8 = 49;
 const CANCEL_EVALUATION: u8 = 50;
+const NAVIGATE_FRAGMENT: u8 = 51;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -166,6 +168,7 @@ const KEYBOARD_PROCESSED: u8 = 40;
 const EMULATED: u8 = 41;
 const EVALUATION_PENDING: u8 = 42;
 const EVALUATION_CANCELED: u8 = 43;
+const FRAGMENT_NAVIGATED: u8 = 44;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -615,6 +618,7 @@ impl ToPage {
                 node_query(REVEAL, *id, *width, *height, *node),
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
+            Self::NavigateFragment { id, bytes } => word(Direction::To, NAVIGATE_FRAGMENT, *id, *bytes),
             Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
             Self::Emulate { id, width, height, locale, time_zone } => {
                 let mut out = header(Direction::To, EMULATE, *id, 12 + locale.len() + time_zone.len());
@@ -765,6 +769,7 @@ impl ToPage {
             },
             GET_COUNTERS => Self::Counters { id },
             GET_HEAP_USAGE => Self::HeapUsage { id },
+            NAVIGATE_FRAGMENT => Self::NavigateFragment { id, bytes: reader.number()? },
             SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
             EMULATE => Self::Emulate {
@@ -858,6 +863,7 @@ impl FromPage {
             Self::LocalStorage { id, serial, request } => request.packet(id, serial),
             Self::ReadCookie { id, serial } => word(Direction::From, READ_COOKIE, id, serial.get()),
             Self::WriteCookie { id, serial, bytes } => pair(Direction::From, WRITE_COOKIE, id, serial.get(), bytes),
+            Self::FragmentNavigated { id } => header(Direction::From, FRAGMENT_NAVIGATED, id, 0),
             Self::AddressSet { id } => header(Direction::From, ADDRESS_SET, id, 0),
             Self::IdentitySet { id } => header(Direction::From, IDENTITY_SET, id, 0),
             Self::Emulated { id } => header(Direction::From, EMULATED, id, 0),
@@ -948,6 +954,7 @@ impl FromPage {
             },
             READ_COOKIE => Self::ReadCookie { id, serial: reader.serial()? },
             WRITE_COOKIE => Self::WriteCookie { id, serial: reader.serial()?, bytes: reader.number()? },
+            FRAGMENT_NAVIGATED => Self::FragmentNavigated { id },
             ADDRESS_SET => Self::AddressSet { id },
             IDENTITY_SET => Self::IdentitySet { id },
             EMULATED => Self::Emulated { id },

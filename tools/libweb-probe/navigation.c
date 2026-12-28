@@ -165,6 +165,9 @@ static int document_scripts(void)
         url, sizeof(url), &length) == 0);
     expected = "#review|2|2|1|false|1|true|true";
     CHECK(length == strlen(expected) && !memcmp(url, expected, length));
+    CHECK(lb_eval(page, INPUT("navigation.addEventListener('navigate', e=>e.preventDefault(), { once:true });'registered'"),
+        url, sizeof(url), &length) == 0);
+    CHECK(lb_navigate_fragment(page, INPUT("http://127.0.0.1:8080/start#review")) == 2);
     CHECK(lb_eval(page, INPUT("history.replaceState(7, '', '#replace'); history.pushState(9, '', '#push');"
         "[location.hash, history.state, history.length, navigation.entries().length,"
         "navigation.currentEntry.index, changes.length].join('|')"), url, sizeof(url), &length) == 0);
@@ -312,6 +315,35 @@ static int opaque_document(void)
 }
 
 #ifdef LB_MANUAL_TICK
+static int blank_history(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("about:blank")) == 0);
+    struct lb_page* page = lb_open(INPUT("<title>Blank</title><script>var controlled = navigator.webdriver</script>"));
+    CHECK(page);
+    size_t n;
+    uint8_t result[256];
+    CHECK(lb_eval(page, INPUT("var changes = []; onhashchange=e=>changes.push(e.newURL);"
+        "String(controlled === true && history.length === 1)"), result, sizeof(result), &n) == 0);
+    CHECK(n == 4 && !memcmp(result, "true", n));
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank")) == 1);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank?query#other")) == 1);
+    CHECK(lb_navigate_fragment(page, INPUT("http://127.0.0.1:8080/start#other")) == 1);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank#bad url")) == 1);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank#:~:text=other")) == 1);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank#second")) == 0);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank#second")) == 0);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank#")) == 0);
+    CHECK(lb_eval(page, INPUT("[document.URL,location.origin,history.length,changes.join(',')].join('|')"),
+        result, sizeof(result), &n) == 0);
+    const char* expected = "about:blank#|null|4|about:blank#second,about:blank#";
+    CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    lb_close(page);
+    CHECK(lb_navigate_fragment(page, INPUT("about:blank#done")) == 1);
+    puts("PASS blank history");
+    return 0;
+}
+
 static int keyboard(void)
 {
     CHECK(lb_initialize() == 0);
@@ -482,6 +514,8 @@ static int child_form(void)
 int main(int argc, char** argv)
 {
 #ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--blank-history"))
+        return blank_history();
     if (argc == 2 && !strcmp(argv[1], "--child-form"))
         return child_form();
     if (argc == 2 && !strcmp(argv[1], "--tree-wide"))
