@@ -167,6 +167,8 @@ int main(int argc, char** argv)
     CHECK(gc_card_table && GC::g_block_descriptors);
     CHECK(lb_initialize() == 0);
     CHECK(lb_initialize() == 1);
+    CHECK(lb_take_service_state() == LB_SERVICE_FAILED);
+    CHECK(lb_update_service(LB_SERVICE_ACTIVE) == 1);
     if (argc == 2 && !strcmp(argv[1], "--hsts"))
         return check_hsts();
     if (argc == 2) {

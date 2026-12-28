@@ -52,7 +52,7 @@ struct Agent {
     bool activating { false };
     bool claimed { false };
     bool failed { false };
-    int report { LB_SERVICE_IDLE };
+    lb_registration report { LB_SERVICE_IDLE };
 };
 
 NeverDestroyed<Client> client_state;
@@ -146,7 +146,7 @@ void* lb_service_channel(uint64_t id)
     return client.channel && id == client.registration.id ? client.channel.ptr() : nullptr;
 }
 
-int lb_update_service(int state)
+int lb_update_service(lb_registration state)
 {
     auto& registration = client.registration;
     if (!client.channel)
@@ -302,7 +302,7 @@ void dispatch_service_events()
     }
 }
 
-int lb_take_service_state()
+lb_registration lb_take_service_state()
 {
     if (!agent.scope || agent.failed)
         return LB_SERVICE_FAILED;
