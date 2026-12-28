@@ -7,6 +7,7 @@
  */
 
 #include "requests.h"
+#include "service.h"
 #include <AK/MemoryStream.h>
 #include <AK/NeverDestroyed.h>
 #include <LibGC/Heap.h>
@@ -28,7 +29,7 @@ namespace {
 
 struct Dedicated {
     GC::Root<Web::Page> page;
-    GC::Root<Web::HTML::DedicatedWorkerGlobalScope> scope;
+    GC::Root<Web::HTML::WorkerGlobalScope> scope;
     GC::Root<Web::HTML::MessagePort> relay;
 };
 
@@ -40,6 +41,17 @@ auto& worker = roots.get();
 void install_dedicated_page(Web::Page& page)
 {
     worker.page = page;
+}
+
+Web::Page* agent_page()
+{
+    return worker.scope ? nullptr : worker.page.ptr();
+}
+
+void bind_service_scope(Web::HTML::WorkerGlobalScope& scope, Web::HTML::MessagePort& relay)
+{
+    worker.scope = scope;
+    worker.relay = relay;
 }
 
 void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_span source)
@@ -68,7 +80,7 @@ void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_s
         return nullptr;
 
     auto scope = GC::Heap::the().allocate<Web::HTML::DedicatedWorkerGlobalScope>(*worker.page);
-    worker.scope = scope;
+    worker.scope = *scope;
     auto realm = Web::Bindings::create_a_new_javascript_realm(outside.agent_cluster_cross_origin_isolation_mode, scope);
     scope->set_url(url);
     scope->append_to_owner_set(outside.global.get<Web::HTML::SerializedWindow>().associated_document);
@@ -116,6 +128,8 @@ int lb_step_dedicated(uint32_t* delay)
         return 1;
     lb_fire_expired_timers();
     pump_requests();
+    // Install and activate listeners may register the next timer in waitUntil().
+    dispatch_service_events();
     if (worker.scope->is_closing())
         return 1;
     *delay = dedicated_wake_delay();

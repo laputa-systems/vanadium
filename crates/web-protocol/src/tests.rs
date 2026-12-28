@@ -65,13 +65,16 @@ fn workers_keep_the_script_out_of_the_control_packet() {
     let serial = NonZeroU64::MAX;
     let action = |action| FromPage::Worker { id, serial, action };
     let command = |event| ToPage::Worker { id, serial, event };
-    let start = |url: &str, size| action(WorkerAction::Start { reference: url.into(), name: "茶".into(), environment: vec![255; size] });
+    let start = |url: &str, size| action(WorkerAction::Start { reference: url.into(), kind: WorkerKind::Dedicated("茶".into()), environment: vec![255; size] });
     let run = |address: &str, size, bytes| command(WorkerEvent::Run {
-        address: address.into(), name: "茶".into(), environment: vec![255; size], bytes,
+        address: address.into(), kind: WorkerKind::Dedicated("茶".into()), environment: vec![255; size], bytes,
     });
     for turn in [
         start("/worker.js?v=1", 100),
-        action(WorkerAction::Start { reference: "/a".into(), name: String::new(), environment: vec![8] }),
+        action(WorkerAction::Start { reference: "/a".into(), kind: WorkerKind::Dedicated(String::new()), environment: vec![8] }),
+        action(WorkerAction::Start { reference: "/sw.js".into(), kind: WorkerKind::Service, environment: vec![8] }),
+        action(WorkerAction::Registration(ServiceState::Installing)),
+        action(WorkerAction::Registration(ServiceState::Active { claimed: true })),
         action(WorkerAction::Message(vec![0; 128])), action(WorkerAction::Terminate),
     ] {
         assert_eq!(turn.attachment_len(), Ok(None));
@@ -87,8 +90,13 @@ fn workers_keep_the_script_out_of_the_control_packet() {
     let size = MAX_WORKER_MESSAGE - address.len() - 8 - "茶".len();
     for (turn, expected) in [
         (run(address, 200, MAX_SCRIPT as u32), Some(MAX_SCRIPT)),
+        (command(WorkerEvent::Run { address: address.into(), kind: WorkerKind::Service, environment: vec![8], bytes: 17 }), Some(17)),
+        (command(WorkerEvent::Registration(ServiceState::Installing)), None),
+        (command(WorkerEvent::Registration(ServiceState::Active { claimed: false })), None),
         (command(WorkerEvent::Message(vec![255; 128])), None),
-        (command(WorkerEvent::Closed), None), (command(WorkerEvent::Failed), None),
+        (command(WorkerEvent::Exit(WorkerExit::Closed)), None),
+        (command(WorkerEvent::Exit(WorkerExit::Failed)), None),
+        (command(WorkerEvent::Exit(WorkerExit::InvalidScriptType)), None),
     ] {
         assert_eq!(turn.attachment_len(), Ok(expected));
         let mut packet = turn.encode().unwrap();
@@ -97,6 +105,14 @@ fn workers_keep_the_script_out_of_the_control_packet() {
         assert_eq!(FromPage::Completed { id }.validate_reply(&turn), Ok(()));
         packet[13..21].fill(0);
         assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+    let mut state = command(WorkerEvent::Registration(ServiceState::Installing)).encode().unwrap();
+    let mut report = action(WorkerAction::Registration(ServiceState::Installing)).encode().unwrap();
+    for byte in [0, 4, u8::MAX] {
+        *state.last_mut().unwrap() = byte;
+        *report.last_mut().unwrap() = byte;
+        assert_eq!(ToPage::decode(&state), Err(Error::InvalidWorker));
+        assert_eq!(FromPage::decode(&report), Err(Error::InvalidWorker));
     }
     for turn in [start("/", MAX_WORKER_MESSAGE - 5 - "茶".len()), action(WorkerAction::Message(vec![0; MAX_WORKER_MESSAGE]))] {
         let mut packet = turn.encode().unwrap();
@@ -119,6 +135,8 @@ fn workers_keep_the_script_out_of_the_control_packet() {
     assert_eq!(action(WorkerAction::Message(Vec::new())).encode(), Err(Error::InvalidWorker));
     assert_eq!(command(WorkerEvent::Message(vec![1; MAX_WORKER_MESSAGE + 1])).encode(), Err(Error::InvalidWorker));
     let mut packet = action(WorkerAction::Message(vec![42])).encode().unwrap();
+    packet[4] = 63;
+    assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
     packet[4] = 60;
     assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
     packet[4] = 61;
@@ -412,11 +430,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=61).contains(&tag) {
+        if !(1..=64).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

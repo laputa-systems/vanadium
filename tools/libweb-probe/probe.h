@@ -173,6 +173,21 @@ struct lb_span {
     const uint8_t* data;
     size_t length;
 };
+// Static service-worker role. Exactly one top-level client can register a
+// same-origin classic script at its default scope for the document lifetime.
+typedef bool (*lb_register_service)(void* relay, struct lb_span path, struct lb_span environment);
+void lb_install_service(lb_register_service);
+void* lb_service_channel(uint64_t id);
+enum lb_registration { LB_SERVICE_BAD_TYPE = -2, LB_SERVICE_FAILED = -1, LB_SERVICE_IDLE, LB_SERVICE_INSTALLING, LB_SERVICE_ACTIVE, LB_SERVICE_CLAIMED };
+int lb_update_service(int state);
+
+int lb_initialize_service(void);
+void* lb_run_service(struct lb_span address, struct lb_span environment, struct lb_span source);
+int lb_take_service_state(void);
+// Borrow the worker realm, client identity, URL and origin only for delivery.
+typedef bool (*lb_service_receive)(void* settings, void* global, struct lb_span id, struct lb_span url, void const* origin, void* channel, struct lb_span data);
+bool lb_service_message(void* channel, struct lb_span data, lb_service_receive receive);
+
 // Static dedicated-worker role, mutually exclusive with lb_initialize.
 // Initialize once before confinement. Then borrow a verified HTTP address,
 // a descriptor-free owner snapshot and UTF-8 classic script for one call.

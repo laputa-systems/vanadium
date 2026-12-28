@@ -342,7 +342,7 @@ is reused before claiming an incremental path.
 | Navigation | go to, history change, open window, frame created with its sandbox flags, frame removed | committed document, traverse |
 | Resources | fetch, cancel, body credit | response head, body part, failure |
 | WebSocket | open by path, send, close, abort | opened, sent byte count, message, peer close, failure |
-| Dedicated worker | start by path, post message, terminate | start in a new process with source, deliver message, report close or failure |
+| Worker | start by path and kind, report service lifecycle, post message, terminate | start in a new process with source, deliver message, report installation, activation, close or failure |
 | Input | cursor, focus moved, drag, unhandled key | mouse, keys, text, wheel, files |
 | Pixels | frame ready with damage | frame used, child frame's surface |
 | Storage | transaction, cookie read and write, quota | records, change by another page |
@@ -379,6 +379,18 @@ process. Carry each clone record between the two matching endpoints
 only. Never use the serialized environment or clone data as evidence
 of origin, permission or routing. Reject descriptors on the relay.
 Release the process on termination, document replacement and timeout.
+
+The static service worker experiment uses a separate agent and a
+registration scoped to one client document. The browser validates
+the origin, script type and default directory scope against its own
+committed URL. Only the browser may report script type rejection.
+It binds requests to the service target so the
+client can intercept that agent's network traffic. Accept lifecycle
+reports only from the registered agent and only in order. Deliver
+queued messages after activation. Claim applies only to this client.
+Drop all state on navigation. Persistent registrations, updates,
+multiple clients and fetch event dispatch need browser-owned
+registration storage and lifetime rules before enabling them.
 
 A page may wait for dialogs, synchronous `XMLHttpRequest`, `document.cookie` and synchronous first-party local storage operations. The browser owns each storage mutation and derives the origin from the committed document. In the current implementation a read also visits the browser, so a change by another tab is immediately visible. A page cache must preserve ordering and invalidation across tabs, quota failures and restart. It must never become the authority for a write.
 

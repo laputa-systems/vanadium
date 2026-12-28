@@ -6,9 +6,11 @@
 //! ObserveChanges, DrainChanges, DisableChanges and ChangesDisabled are empty.
 //! ObserveChanges receives a Snapshot. Changes carries a u32 attachment byte count.
 //! A worker carries a u64 serial followed by a u16 byte count and body.
-//! Start contains a length-prefixed path then the environment. Run starts
-//! with the script attachment length and carries an address and environment.
-//! Message carries the serialized clone. Other worker bodies must be empty.
+//! Start and Register carry a length-prefixed path. Run prepends the
+//! attachment length and uses the approved address. A dedicated worker's
+//! length-prefixed name follows the path or address. Both end in the
+//! environment. Message carries the serialized clone. Service state
+//! carries one byte. Terminal events have distinct tags and empty bodies.
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
@@ -74,7 +76,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
-    SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorkerAction, WorkerEvent, WorldSlot,
+    SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -196,6 +198,44 @@ const WORKER_START: u8 = 58;
 const WORKER_MESSAGE: u8 = 59;
 const WORKER_STOP: u8 = 60;
 const WORKER_FAILURE: u8 = 61;
+const REGISTER_SERVICE: u8 = 62;
+const SERVICE_STATE: u8 = 63;
+const INVALID_SCRIPT_TYPE: u8 = 64;
+
+fn worker_tag(kind: &WorkerKind, body: &mut Vec<u8>) -> Result<u8, Error> {
+    match kind {
+        WorkerKind::Dedicated(name) => {
+            append_text(body, name)?;
+            Ok(WORKER_START)
+        }
+        WorkerKind::Service => Ok(REGISTER_SERVICE),
+    }
+}
+
+fn worker_kind(tag: u8, body: &mut Reader<'_>) -> Result<WorkerKind, Error> {
+    match tag {
+        WORKER_START => Ok(WorkerKind::Dedicated(body.text()?)),
+        REGISTER_SERVICE => Ok(WorkerKind::Service),
+        _ => Err(Error::InvalidWorker),
+    }
+}
+
+fn service_byte(state: ServiceState) -> u8 {
+    match state {
+        ServiceState::Installing => 1,
+        ServiceState::Active { claimed: false } => 2,
+        ServiceState::Active { claimed: true } => 3,
+    }
+}
+
+fn service_state(data: &[u8]) -> Result<ServiceState, Error> {
+    match data {
+        [1] => Ok(ServiceState::Installing),
+        [2] => Ok(ServiceState::Active { claimed: false }),
+        [3] => Ok(ServiceState::Active { claimed: true }),
+        _ => Err(Error::InvalidWorker),
+    }
+}
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -696,16 +736,18 @@ impl ToPage {
             Self::Worker { id, serial, event } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::To, *id, *serial, tag, body);
                 match event {
-                    WorkerEvent::Run { address, name, environment, bytes } => {
+                    WorkerEvent::Run { address, kind, environment, bytes } => {
                         let mut body = bytes.to_le_bytes().to_vec();
                         append_text(&mut body, address)?;
-                        append_text(&mut body, name)?;
+                        let tag = worker_tag(kind, &mut body)?;
                         body.extend_from_slice(environment);
-                        packet(WORKER_START, &body)
+                        packet(tag, &body)
                     }
+                    WorkerEvent::Registration(state) => packet(SERVICE_STATE, &[service_byte(*state)]),
                     WorkerEvent::Message(bytes) => packet(WORKER_MESSAGE, bytes),
-                    WorkerEvent::Closed => packet(WORKER_STOP, &[]),
-                    WorkerEvent::Failed => packet(WORKER_FAILURE, &[]),
+                    WorkerEvent::Exit(WorkerExit::Closed) => packet(WORKER_STOP, &[]),
+                    WorkerEvent::Exit(WorkerExit::Failed) => packet(WORKER_FAILURE, &[]),
+                    WorkerEvent::Exit(WorkerExit::InvalidScriptType) => packet(INVALID_SCRIPT_TYPE, &[]),
                 }
             }
             Self::Socket { id, serial, event } => {
@@ -862,16 +904,18 @@ impl ToPage {
             },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
-            WORKER_START..=WORKER_FAILURE => Self::Worker {
+            WORKER_START..=INVALID_SCRIPT_TYPE => Self::Worker {
                 id, serial: reader.request_serial()?,
                 event: match tag {
-                    WORKER_START => {
+                    SERVICE_STATE => WorkerEvent::Registration(service_state(reader.payload()?)?),
+                    WORKER_START | REGISTER_SERVICE => {
                         let mut body = Reader(reader.payload()?);
-                        WorkerEvent::Run { bytes: body.number()?, address: body.text()?, name: body.text()?, environment: body.0.to_vec() }
+                        WorkerEvent::Run { bytes: body.number()?, address: body.text()?, kind: worker_kind(tag, &mut body)?, environment: body.0.to_vec() }
                     }
                     WORKER_MESSAGE => WorkerEvent::Message(reader.payload()?.to_vec()),
-                    WORKER_STOP if reader.payload()?.is_empty() => WorkerEvent::Closed,
-                    WORKER_FAILURE if reader.payload()?.is_empty() => WorkerEvent::Failed,
+                    WORKER_STOP if reader.payload()?.is_empty() => WorkerEvent::Exit(WorkerExit::Closed),
+                    WORKER_FAILURE if reader.payload()?.is_empty() => WorkerEvent::Exit(WorkerExit::Failed),
+                    INVALID_SCRIPT_TYPE if reader.payload()?.is_empty() => WorkerEvent::Exit(WorkerExit::InvalidScriptType),
                     _ => return Err(Error::InvalidWorker),
                 },
             },
@@ -1001,13 +1045,14 @@ impl FromPage {
             Self::Worker { id, serial, ref action } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::From, id, serial, tag, body);
                 match action {
-                    WorkerAction::Start { reference, name, environment } => {
+                    WorkerAction::Start { reference, kind, environment } => {
                         let mut body = Vec::new();
                         append_text(&mut body, reference)?;
-                        append_text(&mut body, name)?;
+                        let tag = worker_tag(kind, &mut body)?;
                         body.extend_from_slice(environment);
-                        packet(WORKER_START, &body)
+                        packet(tag, &body)
                     }
+                    WorkerAction::Registration(state) => packet(SERVICE_STATE, &[service_byte(*state)]),
                     WorkerAction::Message(bytes) => packet(WORKER_MESSAGE, bytes),
                     WorkerAction::Terminate => packet(WORKER_STOP, &[]),
                 }
@@ -1134,12 +1179,13 @@ impl FromPage {
             REQUEST_STATE => Self::RequestState {
                 id, serial: reader.request_serial()?, state: RequestState::from_code(reader.byte()?)?,
             },
-            WORKER_START..=WORKER_STOP => Self::Worker {
+            WORKER_START..=WORKER_STOP | REGISTER_SERVICE | SERVICE_STATE => Self::Worker {
                 id, serial: reader.request_serial()?,
                 action: match tag {
-                    WORKER_START => {
+                    SERVICE_STATE => WorkerAction::Registration(service_state(reader.payload()?)?),
+                    WORKER_START | REGISTER_SERVICE => {
                         let mut body = Reader(reader.payload()?);
-                        WorkerAction::Start { reference: body.text()?, name: body.text()?, environment: body.0.to_vec() }
+                        WorkerAction::Start { reference: body.text()?, kind: worker_kind(tag, &mut body)?, environment: body.0.to_vec() }
                     }
                     WORKER_MESSAGE => WorkerAction::Message(reader.payload()?.to_vec()),
                     WORKER_STOP if reader.payload()?.is_empty() => WorkerAction::Terminate,

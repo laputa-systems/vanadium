@@ -1,4 +1,4 @@
-//! Dedicated workers have their own confined channel. Script URLs and
+//! Workers have their own confined channel. Script URLs and
 //! network policy come from the browser. Only peers of the same origin
 //! may exchange the engine's opaque environment and structured clone data.
 
@@ -6,6 +6,36 @@ use crate::{Error, MAX_SCRIPT, attachment, validate_relative_url};
 
 /// Maximum inline bytes of one structured clone, without descriptors.
 pub const MAX_WORKER_MESSAGE: usize = 4096;
+
+/// The role is fixed before the process receives any input from the document.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum WorkerKind {
+    /// A dedicated worker with a script-visible name.
+    Dedicated(String),
+    /// A classic service worker registered for the script directory.
+    Service,
+}
+
+impl WorkerKind {
+    fn extra(&self) -> usize {
+        match self {
+            Self::Dedicated(name) => 2 + name.len(),
+            Self::Service => 0,
+        }
+    }
+}
+
+/// State reported by the service worker to its one client.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceState {
+    /// The script loaded. The client can now see the installing worker.
+    Installing,
+    /// Both lifecycle events finished.
+    Active {
+        /// Whether the worker claimed the client during activation.
+        claimed: bool,
+    },
+}
 
 /// The document asks its browser to start or stop a worker. Messages can
 /// originate in either the document or its worker. Serial numbers are
@@ -17,18 +47,32 @@ pub enum WorkerAction {
     Start {
         /// Absolute path with optional query.
         reference: String,
-        /// Script-visible worker name, also used as the inspector title.
-        name: String,
+        /// The requested role.
+        kind: WorkerKind,
         /// Engine snapshot without descriptors.
         environment: Vec<u8>,
     },
+    /// A registration transition from a service worker.
+    Registration(ServiceState),
     /// One complete serialized message.
     Message(Vec<u8>),
     /// Discard this worker and its queued work.
     Terminate,
 }
 
-/// Browser commands for a document or its dedicated worker.
+/// How the browser ended a worker. The client maps script type rejection
+/// to SecurityError for a pending service worker registration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerExit {
+    /// The worker has closed.
+    Closed,
+    /// The worker could not be started or stopped unexpectedly.
+    Failed,
+    /// The script response lacked a JavaScript media type.
+    InvalidScriptType,
+}
+
+/// Browser commands for a document or its worker.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkerEvent {
     /// First command after identity setup on a new worker channel. The only attachment is
@@ -36,19 +80,19 @@ pub enum WorkerEvent {
     Run {
         /// Browser-approved address, verified by the worker against its environment.
         address: String,
-        /// Script-visible name from the owning document.
-        name: String,
+        /// Role chosen by the browser.
+        kind: WorkerKind,
         /// Snapshot supplied by the creating document.
         environment: Vec<u8>,
         /// Length of the sealed UTF-8 source in bytes.
         bytes: u32,
     },
+    /// A registration transition for the client.
+    Registration(ServiceState),
     /// A structured clone for this endpoint's implicit message port.
     Message(Vec<u8>),
-    /// The worker has closed.
-    Closed,
-    /// The worker could not be started or stopped unexpectedly.
-    Failed,
+    /// Terminal event for this serial.
+    Exit(WorkerExit),
 }
 
 fn check_setup(url: &str, environment: &[u8], extra: usize) -> Result<(), Error> {
@@ -69,12 +113,12 @@ fn check_message(bytes: &[u8]) -> Result<(), Error> {
 impl WorkerAction {
     pub(super) fn check(&self) -> Result<(), Error> {
         match self {
-            Self::Start { reference, name, environment } => {
+            Self::Start { reference, kind, environment } => {
                 validate_relative_url(reference)?;
-                check_setup(reference, environment, name.len() + 4)
+                check_setup(reference, environment, kind.extra() + 2)
             }
             Self::Message(bytes) => check_message(bytes),
-            Self::Terminate => Ok(()),
+            Self::Terminate | Self::Registration(_) => Ok(()),
         }
     }
 }
@@ -82,12 +126,12 @@ impl WorkerAction {
 impl WorkerEvent {
     pub(super) fn attachment_len(&self) -> Result<Option<usize>, Error> {
         match self {
-            Self::Run { address, name, environment, bytes } => {
-                check_setup(address, environment, name.len() + 8)?;
+            Self::Run { address, kind, environment, bytes } => {
+                check_setup(address, environment, kind.extra() + 6)?;
                 attachment(*bytes, MAX_SCRIPT)
             }
             Self::Message(bytes) => check_message(bytes).map(|()| None),
-            Self::Closed | Self::Failed => Ok(None),
+            Self::Registration(_) | Self::Exit(_) => Ok(None),
         }
     }
 }

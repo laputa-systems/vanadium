@@ -751,12 +751,31 @@ successful startup and closure. The host owns the network,
 cancellation and response budget. The worker has no document,
 parser resources or rendering opportunities.
 
+For [a service worker](service.cpp), install `lb_install_service`
+on the document thread to handle a registration job. Initialize
+a fresh process with `lb_initialize_service` and the same limits.
+After `lb_run_service`, poll `lb_take_service_state` as the agent runs.
+The agent dispatches install and activate events, including promises
+passed to `waitUntil`. Report installation and then activation to
+the client with `lb_update_service`. An activation can claim the
+client. If a script response lacks a JavaScript media type, report
+`LB_SERVICE_BAD_TYPE` to reject the pending job with SecurityError.
+For other startup and installation failures report `LB_SERVICE_FAILED`.
+Discard the agent in both cases. A pending `ready` promise survives
+for the next registration in the document.
+
+Only an active agent can take a client message
+with `lb_service_message`. Its callback borrows the realm, client
+snapshot and origin for the call. A registration ends with its
+client. This path omits persistence, update jobs and fetch events.
+
 The [protocol](../../crates/web-protocol/src/worker.rs) uses tags
-58 through 61. A fresh serial identifies an agent on the document's
+58 through 64. A fresh serial identifies an agent on the document's
 channel. A separate command sequence controls the worker. The host
 relays one structured clone per message, up to 4,096 bytes, without
-attachments. The source is the only sealed body. A message port
-connected this way cannot transfer handles. The browser owns script
+attachments. The script source travels separately in a sealed file.
+The host can relay one transferred port by keeping an endpoint in
+each process. Neither channel accepts a serialized descriptor. The browser owns script
 loading, scheduling, the deadline and both channel lifetimes. The
 standalone page checks compile this entry point. Use Manganese's
 static browser to run the two roles together.

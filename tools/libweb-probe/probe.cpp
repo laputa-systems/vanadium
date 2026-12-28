@@ -31,6 +31,9 @@
 #endif
 #include <AK/ByteBuffer.h>
 #include <Tests/LibWeb/TestPageClient.h>
+#ifdef LB_MANUAL_TICK
+#    include "service.h"
+#endif
 #include <LibCore/EventLoop.h>
 #include <LibGC/HeapRegion.h>
 #include <LibGC/Root.h>
@@ -151,6 +154,22 @@ int lb_take_navigation(lb_page* page, uint32_t* mode, uint8_t* path, size_t capa
     return 0;
 }
 
+void TestPageClient::page_did_schedule_service_worker_job(Web::ServiceWorker::ServiceWorkerJobRequest const& request, JobReply reply)
+{
+    schedule_service(active.document.ptr(), request, move(reply));
+}
+
+void TestPageClient::page_did_request_service_worker_ready(Web::HTML::EnvironmentId const& client, URL::URL const& url, ReadyReply reply)
+{
+    if (active.document && active.document->relevant_settings_object().id() == client)
+        await_service(client, url, move(reply));
+}
+
+void TestPageClient::page_did_request_service_worker_claim(Function<void(IPC::ReplyOr<bool>)> reply)
+{
+    reply(claim_service_client());
+}
+
 void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target, URL::URL const& url, Utf16String id, Optional<Web::HTML::NavigationStartRequest> start)
 {
     if (start.has_value() && queue_navigation(target, url, id, *start))
@@ -217,12 +236,12 @@ static int initialize_process()
 }
 
 #ifdef LB_MANUAL_TICK
-int lb_initialize_dedicated()
+static int initialize_worker(Web::HTML::AgentType kind)
 {
     if (initialize_process())
         return 1;
     Web::Platform::EventLoopPlugin::install(*new Web::Platform::EventLoopPlugin);
-    Web::Bindings::initialize_agent(Web::HTML::AgentType::DedicatedWorker);
+    Web::Bindings::initialize_agent(kind);
     Web::ResourceLoader::initialize(GC::Heap::the());
     auto client = GC::Heap::the().allocate<TestPageClient>();
     auto page = Web::Page::create(client);
@@ -231,6 +250,16 @@ int lb_initialize_dedicated()
     dedicated_agent = true;
     install_requests();
     return 0;
+}
+
+int lb_initialize_dedicated()
+{
+    return initialize_worker(Web::HTML::AgentType::DedicatedWorker);
+}
+
+int lb_initialize_service()
+{
+    return initialize_worker(Web::HTML::AgentType::ServiceWorker);
 }
 #endif
 
@@ -944,6 +973,7 @@ void lb_close(lb_page* page)
 #endif
 #ifdef LB_MANUAL_TICK
     page_navigation.clear();
+    clear_service();
 #endif
     active.traversable->destroy_top_level_traversable();
     active.document = nullptr;

@@ -1,0 +1,328 @@
+/*
+ * Service worker setup and event delivery adapted from Ladybird
+ * Services/WebContent/Worker/ServiceWorkerHost.cpp and
+ * Libraries/LibWebView/ServiceWorkerRegistry.cpp.
+ * Copyright (c) 2026-present, the Ladybird developers.
+ * SPDX-License-Identifier: BSD-2-Clause
+ * See LICENSE.ladybird.
+ */
+
+#include "requests.h"
+#include "service.h"
+#include <AK/MemoryStream.h>
+#include <AK/NeverDestroyed.h>
+#include <LibGC/Heap.h>
+#include <LibGC/Root.h>
+#include <LibIPC/Decoder.h>
+#include <LibIPC/Encoder.h>
+#include <LibURL/Parser.h>
+#include <LibURL/RustIntegration.h>
+#include <LibWeb/Bindings/MainThreadVM.h>
+#include <LibWeb/DOM/Document.h>
+#include <LibWeb/HTML/MessagePort.h>
+#include <LibWeb/HTML/Scripting/ClassicScript.h>
+#include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/WorkerEnvironmentSettingsObject.h>
+#include <LibWeb/HighResolutionTime/TimeOrigin.h>
+#include <LibWeb/ServiceWorker/ServiceWorkerContainer.h>
+#include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
+#include <LibWebCommon/HTML/Scripting/SerializedEnvironmentSettingsObject.h>
+#include <LibWebCommon/SecureContexts/AbstractOperations.h>
+
+using namespace Web::ServiceWorker;
+using Slot = ServiceWorkerRegistrationSlot;
+using State = ServiceWorkerState;
+
+namespace {
+
+struct Client {
+    Web::HTML::EnvironmentId id;
+    GC::Root<Web::HTML::MessagePort> channel;
+    ServiceWorkerRegistrationSnapshot registration;
+    JobReply pending;
+    ReadyReply ready;
+};
+
+struct Agent {
+    Web::HTML::EnvironmentId client;
+    URL::URL url;
+    GC::Root<ServiceWorkerGlobalScope> scope;
+    ServiceWorkerDescriptor descriptor;
+    bool installing { false };
+    bool activating { false };
+    bool claimed { false };
+    bool failed { false };
+    int report { LB_SERVICE_IDLE };
+};
+
+NeverDestroyed<Client> client_state;
+NeverDestroyed<Agent> agent_state;
+auto& client = client_state.get();
+auto& agent = agent_state.get();
+lb_register_service launch;
+u64 next_registration;
+
+ServiceWorkerRegistrationSnapshot initial(URL::URL scope, URL::URL const& script, u64 id)
+{
+    ServiceWorkerRegistrationSnapshot registration;
+    registration.id = id;
+    registration.scope_url = move(scope);
+    registration.installing_worker = ServiceWorkerDescriptor { id, script, State::Installing };
+    return registration;
+}
+
+bool register_script(Web::DOM::Document& document, ServiceWorkerJobRequest const& job)
+{
+    if (!launch || client.channel || next_registration == UINT64_MAX || job.job_type != ServiceWorkerJobType::Register
+        || job.worker_type != Web::HTML::WorkerType::Classic || !job.script_url.has_value()
+        || job.update_via_cache != ServiceWorkerUpdateViaCache::Imports
+        || !job.client.global.has<Web::HTML::HostedEnvironmentSettings::Window>()
+        || job.client.id != document.relevant_settings_object().id())
+        return false;
+    auto const& script = *job.script_url;
+    auto scope = URL::Parser::basic_parse("./"sv, script);
+    if (!scope.has_value() || scope->serialize() != job.scope_url.serialize()
+        || !document.url().serialize().bytes_as_string_view().starts_with(scope->serialize().bytes_as_string_view())
+        || script.scheme() != "http"sv
+        || script.includes_credentials() || script.fragment().has_value() || script.query().has_value())
+        return false;
+    auto path = script.serialize_path();
+    if (path.contains("//"sv) || path.length() > 4096)
+        return false;
+    IPC::MessageBuffer settings;
+    IPC::Encoder encoder(settings);
+    auto id = ++next_registration;
+    if (encoder.encode(id).is_error() || encoder.encode(job.client.id).is_error() || encoder.encode(document.url()).is_error()
+        || !settings.attachments().is_empty() || settings.data().size() > 4096)
+        return false;
+    auto channel = Web::HTML::MessagePort::create(document.relevant_settings_object());
+    if (!launch(channel.ptr(), { path.bytes().data(), path.length() }, { settings.data().data(), settings.data().size() }))
+        return false;
+    client.channel = channel;
+    client.id = job.client.id;
+    client.registration = initial(scope.release_value(), script, id);
+    return true;
+}
+
+}
+
+void clear_service()
+{
+    client = {};
+}
+
+void lb_install_service(lb_register_service callback)
+{
+    launch = callback;
+}
+
+void schedule_service(Web::DOM::Document* document, ServiceWorkerJobRequest const& job, JobReply reply)
+{
+    if (document && job.job_type == ServiceWorkerJobType::Register && job.script_url.has_value()) {
+        auto origin = job.script_url->origin();
+        if (Web::SecureContexts::is_origin_potentially_trustworthy(origin) == Web::SecureContexts::Trustworthiness::NotTrustworthy
+            || !document->origin().is_same_origin(origin) || !document->origin().is_same_origin(job.scope_url.origin())) {
+            reply(ServiceWorkerJobResult { ServiceWorkerJobError::SecurityError });
+            return;
+        }
+    }
+    if (!document || !register_script(*document, job)) {
+        reply(ServiceWorkerJobResult { ServiceWorkerJobError::TypeError });
+        return;
+    }
+    client.pending = move(reply);
+}
+
+void await_service(Web::HTML::EnvironmentId const& id, URL::URL const&, ReadyReply reply)
+{
+    if (id == client.id && client.registration.active_worker.has_value())
+        reply(client.registration);
+    else if (client.id.is_empty() || client.id == id)
+        client.ready = move(reply);
+}
+
+void* lb_service_channel(uint64_t id)
+{
+    return client.channel && id == client.registration.id ? client.channel.ptr() : nullptr;
+}
+
+int lb_update_service(int state)
+{
+    auto& registration = client.registration;
+    if (!client.channel)
+        return 1;
+    if (state == LB_SERVICE_BAD_TYPE && !client.pending)
+        return 1;
+    if (state == LB_SERVICE_FAILED || state == LB_SERVICE_BAD_TYPE) {
+        if (client.pending) {
+            auto reply = move(client.pending);
+            auto error = state == LB_SERVICE_BAD_TYPE ? ServiceWorkerJobError::SecurityError : ServiceWorkerJobError::TypeError;
+            reply(ServiceWorkerJobResult { error });
+        } else if (registration.installing_worker.has_value()) {
+            auto descriptor = registration.installing_worker.release_value();
+            descriptor.state = State::Redundant;
+            service_worker_state_changed(descriptor);
+            service_worker_registration_state_changed(registration.id, Slot::Installing, {});
+        }
+        // ServiceWorkerContainer.ready belongs to the client and can outlive a failed registration.
+        client.channel = nullptr;
+        client.registration = {};
+        return 0;
+    }
+    if (state == LB_SERVICE_INSTALLING && client.pending) {
+        auto reply = move(client.pending);
+        reply(ServiceWorkerJobResult { registration });
+        service_worker_update_found(registration.id);
+        return 0;
+    }
+    if ((state != LB_SERVICE_ACTIVE && state != LB_SERVICE_CLAIMED)
+        || client.pending || !registration.installing_worker.has_value())
+        return 1;
+    auto descriptor = registration.installing_worker.release_value();
+    descriptor.state = State::Installed;
+    service_worker_state_changed(descriptor);
+    service_worker_registration_state_changed(registration.id, Slot::Installing, {});
+    descriptor.state = State::Activating;
+    service_worker_state_changed(descriptor);
+    service_worker_registration_state_changed(registration.id, Slot::Active, descriptor);
+    if (state == LB_SERVICE_CLAIMED)
+        service_worker_controller_changed(client.id, descriptor);
+    descriptor.state = State::Activated;
+    registration.active_worker = descriptor;
+    service_worker_state_changed(descriptor);
+    if (client.ready) {
+        auto reply = move(client.ready);
+        reply(registration);
+    }
+    return 0;
+}
+
+namespace {
+
+void activated(void*, bool failed)
+{
+    if (failed) {
+        agent.failed = true;
+        return;
+    }
+    agent.descriptor.state = State::Activated;
+    agent.scope->service_worker_state_changed(agent.descriptor);
+    agent.report = agent.claimed ? LB_SERVICE_CLAIMED : LB_SERVICE_ACTIVE;
+}
+
+void installed(void*, bool failed)
+{
+    if (failed) {
+        agent.failed = true;
+        return;
+    }
+    agent.descriptor.state = State::Installed;
+    agent.scope->service_worker_state_changed(agent.descriptor);
+    agent.scope->registration_state_changed(Slot::Installing, {});
+    agent.descriptor.state = State::Activating;
+    agent.scope->service_worker_state_changed(agent.descriptor);
+    agent.scope->registration_state_changed(Slot::Active, agent.descriptor);
+    agent.activating = true;
+}
+
+}
+
+bool claim_service_client()
+{
+    if (!agent.scope || agent.descriptor.state != State::Activating || agent.failed)
+        return false;
+    agent.claimed = true;
+    return true;
+}
+
+void* lb_run_service(lb_span address, lb_span environment, lb_span source)
+{
+    auto* page = agent_page();
+    if (!page || !address.data || !environment.data || !source.data || address.length > 4096
+        || environment.length > 4096 || source.length > (1u << 20))
+        return nullptr;
+    StringView input { address.data, address.length };
+    auto parsed = URL::Parser::basic_parse(input);
+    if (!parsed.has_value() || parsed->scheme() != "http"sv || parsed->includes_credentials()
+        || parsed->fragment().has_value() || parsed->query().has_value() || parsed->serialize() != input)
+        return nullptr;
+    auto const& url = *parsed;
+    FixedMemoryStream stream(ReadonlyBytes { environment.data, environment.length });
+    Queue<IPC::Attachment> attachments;
+    IPC::Decoder decoder(stream, attachments);
+    auto registration_id = decoder.decode<u64>();
+    auto id = decoder.decode<Web::HTML::EnvironmentId>();
+    auto owner = decoder.decode<URL::URL>();
+    auto scope = URL::Parser::basic_parse("./"sv, url);
+    auto text = String::from_utf8(StringView { source.data, source.length });
+    if (registration_id.is_error() || !registration_id.value() || id.is_error() || owner.is_error() || !stream.is_eof() || !scope.has_value() || text.is_error()
+        || !url.origin().is_same_origin(owner.value().origin())
+        || !owner.value().serialize().bytes_as_string_view().starts_with(scope->serialize().bytes_as_string_view()))
+        return nullptr;
+
+    auto registration = initial(scope.release_value(), url, registration_id.value());
+    agent.client = id.release_value();
+    agent.url = owner.release_value();
+    agent.descriptor = *registration.installing_worker;
+    auto global = GC::Heap::the().allocate<ServiceWorkerGlobalScope>(*page);
+    agent.scope = global;
+    auto realm = Web::Bindings::create_a_new_javascript_realm(Web::HTML::CrossOriginIsolationMode::None, global);
+    global->set_url(url);
+    auto settings = Web::HTML::WorkerEnvironmentSettingsObject::create_for_service_worker(
+        *page, move(realm), url.origin(), false, url.origin(),
+        Web::HighResolutionTime::unsafe_shared_current_time(), Web::HTML::EnvironmentId::generate());
+    global->set_service_worker(agent.descriptor);
+    global->set_registration(registration);
+    auto relay = Web::HTML::MessagePort::create(*settings);
+    bind_service_scope(*global, *relay);
+    allow_worker_requests(url);
+    auto script = Web::HTML::ClassicScript::create(url.serialize().to_byte_string(),
+        Utf16String::from_utf8(text.value()), *settings, url);
+    settings->set_execution_ready(true);
+    if (script->has_error_to_rethrow() || !script->run()) {
+        clear_requests();
+        return nullptr;
+    }
+    agent.report = LB_SERVICE_INSTALLING;
+    agent.installing = true;
+    return relay.ptr();
+}
+
+void dispatch_service_events()
+{
+    if (!agent.scope || agent.failed || agent.report != LB_SERVICE_IDLE)
+        return;
+    if (exchange(agent.installing, false)) {
+        dispatch_lifecycle_event(*agent.scope, ServiceWorkerLifecycleEvent::Install, &agent, installed);
+        pump_requests();
+    }
+    if (exchange(agent.activating, false)) {
+        dispatch_lifecycle_event(*agent.scope, ServiceWorkerLifecycleEvent::Activate, &agent, activated);
+        pump_requests();
+    }
+}
+
+int lb_take_service_state()
+{
+    if (!agent.scope || agent.failed)
+        return LB_SERVICE_FAILED;
+    return exchange(agent.report, LB_SERVICE_IDLE);
+}
+
+bool lb_service_message(void* channel, lb_span data, lb_service_receive receive)
+{
+    if (!agent.scope || agent.failed || agent.descriptor.state != State::Activated
+        || !data.data || !data.length || data.length > 4096 || !channel || !receive)
+        return false;
+    bool handled = false;
+    auto name = agent.client.to_string();
+    auto address = agent.url.serialize();
+    auto id = name.bytes();
+    auto url = address.bytes();
+    auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
+    auto& global = static_cast<Web::DOM::EventTarget&>(*agent.scope);
+    URL::RustIntegration::lend_origin_to_ffi(agent.url.origin(), [&](URL::FFI::FfiOrigin const& origin) {
+        handled = receive(&settings, &global, { id.data(), id.size() }, { url.data(), url.size() }, &origin, channel, data);
+    });
+    return handled;
+}
