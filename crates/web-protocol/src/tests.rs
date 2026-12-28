@@ -378,6 +378,32 @@ fn extension_messages_bind_the_world_and_serial_to_the_current_turn() {
 }
 
 #[test]
+fn worker_dispatch_has_a_browser_supplied_tab_number_or_a_popup() {
+    let command = |tab, json| ToPage::DispatchExtension { id: ID, serial: NonZeroU32::MAX, tab, json };
+    for tab in [None, NonZeroU32::new(1), NonZeroU32::new(i32::MAX as u32)] {
+        let largest = command(tab, "1".repeat(MAX_WORKER_MESSAGE));
+        let mut full = largest.encode().unwrap();
+        assert_eq!(ToPage::decode(&full).as_ref(), Ok(&largest));
+        full.push(0);
+        assert_eq!(ToPage::decode(&full), Err(Error::PacketTooLarge));
+        let call = command(tab, "1".repeat(MAX_WORKER_MESSAGE - 1));
+        let mut packet = call.encode().unwrap();
+        assert_eq!(packet[4], 89);
+        assert_eq!(ToPage::decode(&packet).as_ref(), Ok(&call));
+        assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&call), Ok(()));
+        corruptions(&packet, ToPage::decode);
+        packet[17..21].fill(255);
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWorker));
+        packet[13..17].fill(0);
+        assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+    }
+    assert_eq!(command(None, String::new()).encode(), Err(Error::InvalidWorker));
+    assert_eq!(command(Some(NonZeroU32::MAX), "0".into()).encode(), Err(Error::InvalidWorker));
+    assert_eq!(command(None, "1".repeat(MAX_WORKER_MESSAGE + 1)).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn only_the_browser_can_bootstrap_a_packaged_worker() {
     let command = |address: &str, preload_bytes, bytes| ToPage::Worker {
         id: ID, serial: NonZeroU64::MIN,
@@ -769,6 +795,8 @@ fn a_wake_hint_requires_a_positive_delay_and_an_outstanding_poll() {
 fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut request = ToPage::Stop { id: ID }.encode().unwrap();
     let mut reply = FromPage::Stopped { id: ID }.encode().unwrap();
+    request[4] = 89;
+    assert_eq!(ToPage::decode(&request), Err(Error::Truncated));
     request[4] = 81;
     reply[4] = 81;
     assert_eq!(ToPage::decode(&request), Err(Error::Truncated));
@@ -778,7 +806,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }

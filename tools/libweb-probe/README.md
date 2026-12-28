@@ -425,7 +425,11 @@ module as a service worker, under its installed origin. The module
 map accepts the supplied entry once. Imports, client registration
 from a page and network loads are unavailable in this role.
 `navigation --extension-worker` checks startup, activation, two
-messages and receiver teardown. In both directions the relay
+messages and receiver teardown. The browser supplies a tab number
+for a top-level content script or options page and zero for a popup.
+Only the worker dispatch command carries that number. The callback
+gets a positive integer or `undefined`. The JSON payload cannot
+select the sender or grant access to a tab. In both directions the relay
 passes UTF-8 JSON as data. A zero-length reply closes a channel.
 `lb_take_extension` takes one of at most 16 messages of up to 4096
 bytes each. Reset the output serial to zero before every call.

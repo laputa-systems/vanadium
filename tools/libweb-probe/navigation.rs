@@ -422,9 +422,10 @@ mod host_navigation {
     /// or a zero-length close notification until the callback returns.
     // SAFETY: This overlay owns this symbol and service.h declares the same ABI.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn lb_dispatch_extension(slot: u8, serial: u32, data: *const u8, length: usize) -> bool {
+    unsafe extern "C" fn lb_dispatch_extension(slot: u8, serial: u32, tab: u32, data: *const u8, length: usize) -> bool {
         use libjs_rust::api::PrimitiveString;
 
+        if tab > i32::MAX as u32 || (slot != 0 && tab != 0) { return false; }
         if serial == 0 || data.is_null() || length > 4096 { return false; }
         // SAFETY: the host keeps this bounded slice readable for the call.
         let Ok(json) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
@@ -435,7 +436,8 @@ mod host_navigation {
         let settings = current_settings_object(vm);
         prepare_to_run_script(vm, &settings);
         let text = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(json)));
-        let result = call(vm, callback, Value::UNDEFINED, &[Value::from_f64(serial as f64), text]);
+        let sender = if tab == 0 { Value::UNDEFINED } else { Value::from_f64(tab as f64) };
+        let result = call(vm, callback, Value::UNDEFINED, &[Value::from_f64(serial as f64), text, sender]);
         clean_up_after_running_script(vm, &settings);
         result.is_ok()
     }

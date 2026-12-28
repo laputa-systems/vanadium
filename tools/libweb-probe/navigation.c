@@ -419,8 +419,9 @@ static int extension_route(void)
 static int extension_worker(void)
 {
     CHECK(lb_initialize_service() == 0);
-    struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json) => globalThis.answer(serial, json, post)") };
-    struct lb_span module = { INPUT("let count = 0; globalThis.answer = (serial, json, send) => {"
+    struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab) => globalThis.answer(serial, json, post, tab)") };
+    struct lb_span module = { INPUT("let count = 0; globalThis.answer = (serial, json, send, tab) => {"
+        "if (tab !== (serial === 7 ? 123 : undefined)) throw new Error('bad sender');"
         "if (self instanceof ServiceWorkerGlobalScope) send(0, serial, JSON.stringify(++count * JSON.parse(json))); };") };
     CHECK(!lb_run_extension((struct lb_span) { INPUT("http://localhost/app.js") }, bootstrap, module));
     CHECK(!lb_run_extension((struct lb_span) { INPUT("chrome-extension://short/app.js") }, bootstrap, module));
@@ -428,7 +429,7 @@ static int extension_worker(void)
     CHECK(lb_run_extension(url, bootstrap, module));
     CHECK(!lb_run_extension(url, bootstrap, module));
     struct lb_span input = { INPUT("21") };
-    CHECK(!lb_extension_request(1, input));
+    CHECK(!lb_extension_request(1, 0, input));
     enum lb_registration state = LB_SERVICE_IDLE;
     for (int i = 0; i < 32 && state != LB_SERVICE_ACTIVE; ++i) {
         uint32_t delay = 0;
@@ -437,16 +438,17 @@ static int extension_worker(void)
         CHECK(state >= LB_SERVICE_IDLE);
     }
     CHECK(state == LB_SERVICE_ACTIVE);
-    CHECK(!lb_extension_request(0, input));
-    CHECK(lb_extension_request(7, input));
-    CHECK(lb_extension_request(8, input));
+    CHECK(!lb_extension_request(0, 0, input));
+    CHECK(!lb_extension_request(7, UINT32_MAX, input));
+    CHECK(lb_extension_request(7, 123, input));
+    CHECK(lb_extension_request(8, 0, input));
     uint8_t slot = 1;
     uint32_t serial = 0;
     uint8_t result[4096];
     CHECK(lb_take_extension(&slot, &serial, result) == 2 && !slot && serial == 7 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, result) == 2 && !slot && serial == 8 && !memcmp(result, "42", 2));
     lb_clear_extension();
-    CHECK(!lb_extension_request(9, input));
+    CHECK(!lb_extension_request(9, 0, input));
     puts("PASS installed module service worker");
     return 0;
 }

@@ -71,6 +71,8 @@
 //! Two u32 lengths (total, preload) and the installed URL describe one sealed
 //! script attachment. ExtensionMessage (87) has a slot byte (zero for a
 //! package page or worker), nonzero u32 serial and u16-sized UTF-8 JSON.
+//! DispatchExtension (89) sends a nonzero u32 serial, browser-assigned
+//! u32 tab number (zero for a popup) and u16-sized UTF-8 JSON to the worker.
 //! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
 //! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
 //! u32 key then value byte counts. Length and Text results add a u32 key
@@ -256,6 +258,7 @@ const OPEN_EXTENSION_OPTIONS: u8 = 85;
 const RUN_EXTENSION: u8 = 86;
 const EXTENSION_MESSAGE: u8 = 87;
 const FRAME_INPUT: u8 = 88;
+const DISPATCH_EXTENSION: u8 = 89;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -832,6 +835,13 @@ impl ToPage {
                 FrameEvent::Loaded => header(Direction::To, FRAME_LOADED, *id, 0),
                 FrameEvent::BeforeUnload => header(Direction::To, FRAME_BEFORE_UNLOAD, *id, 0),
             },
+            Self::DispatchExtension { id, serial, tab, json } => {
+                let mut out = header(Direction::To, DISPATCH_EXTENSION, *id, 10 + json.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.extend_from_slice(&tab.map_or(0, NonZeroU32::get).to_le_bytes());
+                append_text(&mut out, json)?;
+                out
+            }
             Self::ExtensionMessage { id, message } => extension_packet(Direction::To, *id, message)?,
             Self::Worker { id, serial, event } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::To, *id, *serial, tag, body);
@@ -1047,6 +1057,9 @@ impl ToPage {
             },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
+            DISPATCH_EXTENSION => Self::DispatchExtension {
+                id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), json: reader.text()?,
+            },
             EXTENSION_MESSAGE => Self::ExtensionMessage { id, message: reader.extension_message()? },
             WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START | REGISTER_MODULE | RUN_EXTENSION => Self::Worker {
                 id, serial: reader.request_serial()?,

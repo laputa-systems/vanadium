@@ -524,7 +524,15 @@ pub enum ToPage {
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
     Socket { id: NonZeroU64, serial: NonZeroU64, event: SocketEvent },
-    /// Deliver an installed extension's message or its reply. Expects [FromPage::Completed].
+    /// Dispatch to an installed worker. Only the browser can supply the
+    /// top-level sender's tab number. A popup has no tab. Expects [FromPage::Completed].
+    DispatchExtension {
+        id: NonZeroU64,
+        serial: NonZeroU32,
+        tab: Option<NonZeroU32>,
+        json: String,
+    },
+    /// Deliver a worker's reply to a document. Expects [FromPage::Completed].
     ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
     /// Start a worker or deliver one event. Expects [FromPage::Completed].
     Worker { id: NonZeroU64, serial: NonZeroU64, event: WorkerEvent },
@@ -752,7 +760,8 @@ impl ToPage {
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
-            | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::RemoteFrame { .. })
+            | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::DispatchExtension { .. }
+            | Self::RemoteFrame { .. })
     }
 
     /// Return the request identifier.
@@ -769,7 +778,8 @@ impl ToPage {
             | Self::Emulate { id, .. }
             | Self::SetAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
             | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
-            | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
+            | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::DispatchExtension { id, .. }
+            | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
@@ -879,6 +889,11 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::RemoteFrame { .. } => Ok(None),
+            Self::DispatchExtension { json, tab, .. } => {
+                if json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+                if json.is_empty() || tab.is_some_and(|n| n.get() > i32::MAX as u32) { return Err(Error::InvalidWorker); }
+                Ok(None)
+            }
             Self::ExtensionMessage { message, .. } => message.check().map(|()| None),
             Self::Worker { event, .. } => event.attachment_len(),
             Self::Socket { event, .. } => event.check().map(|()| None),
@@ -1106,7 +1121,8 @@ impl FromPage {
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
-                | ToPage::ExtensionMessage { .. } | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
+                | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. }
+                | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })

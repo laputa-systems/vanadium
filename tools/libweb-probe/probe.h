@@ -241,7 +241,8 @@ enum lb_registration lb_take_service_state(void);
 
 // Only the browser supplies the installed module and its private API preload.
 void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source);
-bool lb_extension_request(uint32_t serial, struct lb_span json);
+// The browser supplies a top-level tab number, or zero for a popup.
+bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span json);
 bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span json);
 // The caller initializes *serial to zero and supplies 4096 writable bytes.
 // A nonzero serial with zero bytes closes the channel without a reply value.

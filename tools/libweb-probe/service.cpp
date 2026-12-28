@@ -34,7 +34,7 @@
 #include <LibWebCommon/SecureContexts/AbstractOperations.h>
 
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
-extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint8_t const*, size_t);
+extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t);
 
 using namespace Web::ServiceWorker;
 using Slot = ServiceWorkerRegistrationSlot;
@@ -361,14 +361,14 @@ void* lb_run_extension(lb_span address, lb_span preload, lb_span source)
     return start_service(*page, *url, initial(scope.release_value(), *url, 1), text.release_value(), true, api.release_value());
 }
 
-bool lb_extension_request(uint32_t serial, lb_span json)
+bool lb_extension_request(uint32_t serial, uint32_t tab, lb_span json)
 {
     if (!agent.scope || agent.failed || agent.descriptor.state != State::Activated || !installed_origin(agent.url)
         || !json.data || !json.length || json.length > 4096)
         return false;
     auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
     Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-    return lb_dispatch_extension(0, serial, json.data, json.length);
+    return lb_dispatch_extension(0, serial, tab, json.data, json.length);
 }
 
 
