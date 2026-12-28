@@ -43,6 +43,16 @@ and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
+**P1 document navigation.** Hydrogen and direct Ladybird both
+reached the second page of the SDK's document lifecycle fixture.
+The embedded page stayed on the first. The static [page
+client](../tools/libweb-probe/requests.md) now offers a bounded
+same-origin path and query to the browser for a top-level GET.
+Reply tags 47 and 48 distinguish push and replacement. Use the
+matching experimental host to exercise new documents, history,
+cancellation and origin checks. Prompt handling and cross-origin
+navigation remain open.
+
 **P1 live resources.** A timer-inserted stylesheet loaded on both
 reference hosts. On the embedded page it stopped at the commit-only
 callback. Styles and scripts inserted after opening now use the

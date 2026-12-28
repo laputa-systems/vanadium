@@ -86,8 +86,74 @@ static bool address_configured;
 #ifdef LB_MANUAL_TICK
 #    include "local-child.h"
 
+namespace {
+
+struct PageNavigation {
+    Utf16String id;
+    String reference;
+    lb_navigation_mode mode;
+};
+
+Optional<PageNavigation> page_navigation;
+
+bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest const& start)
+{
+    using Policy = Web::ReferrerPolicy::ReferrerPolicy;
+    if (!active.document || !active.traversable || &target != active.traversable.ptr()
+        || target.has_been_destroyed() || target.active_document().ptr() != active.document.ptr()
+        || !target.has_navigation_parked_for_population(id) || !start.checked_if_unloading_is_canceled
+        || !start.document_resource.has<Empty>() || start.user_involvement != UserNavigationInvolvement::None
+        || start.csp_navigation_type != Web::ContentSecurityPolicy::Directives::NavigationType::Other
+        || start.source_snapshot_params.sandboxing_flags != SandboxingFlagSet {}
+        || start.target_snapshot_params.sandboxing_flags != SandboxingFlagSet {}
+        || !start.source_snapshot_params.source_policy_container.csp_list.is_empty()
+        || start.source_snapshot_params.source_policy_container.referrer_policy != Policy::StrictOriginWhenCrossOrigin
+        || (start.request_referrer_policy != Policy::EmptyString && start.request_referrer_policy != Policy::StrictOriginWhenCrossOrigin)
+        || active.document->url().scheme() != "http"sv || url.scheme() != "http"sv
+        || !start.initiator_origin.is_same_origin(active.document->origin())
+        || !url.origin().is_same_origin(active.document->origin()) || url.includes_credentials() || url.fragment().has_value())
+        return false;
+    auto path = url.serialize_path();
+    auto query = url.query();
+    if (!path.starts_with('/') || path.contains("//"sv) || path.length() > 4096 || (query.has_value() && query->length() >= 4096 - path.length()))
+        return false;
+    auto reference = query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
+    if (reference.is_error())
+        return false;
+    auto mode = start.history_handling == HistoryHandlingBehavior::Replace ? LB_NAVIGATION_REPLACE : LB_NAVIGATION_PUSH;
+    page_navigation = PageNavigation { id, reference.release_value(), mode };
+    return true;
+}
+
+}
+
+int lb_take_navigation(lb_page* page, uint32_t* mode, uint8_t* path, size_t capacity, size_t* written)
+{
+    if (!is_open_page(page) || !mode || !path || !written)
+        return 1;
+    *mode = LB_NAVIGATION_NONE;
+    *written = 0;
+    if (!page_navigation.has_value())
+        return 0;
+    auto& target = *page->traversable;
+    if (!target.has_navigation_parked_for_population(page_navigation->id) || target.ongoing_navigation() != page_navigation->id) {
+        page_navigation.clear();
+        return 0;
+    }
+    *written = page_navigation->reference.bytes().size();
+    if (*written > capacity)
+        return 3;
+    auto request = page_navigation.release_value();
+    memcpy(path, request.reference.bytes().data(), *written);
+    *mode = request.mode;
+    target.navigation_ended(request.id);
+    return 0;
+}
+
 void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target, URL::URL const& url, Utf16String id, Optional<Web::HTML::NavigationStartRequest> start)
 {
+    if (start.has_value() && queue_navigation(target, url, id, *start))
+        return;
     if (start.has_value() && start_child(*this, target, url, id, start.release_value()))
         return;
     navigation_rejected = true;
@@ -782,6 +848,7 @@ int lb_navigate_fragment(lb_page* page, uint8_t const* address, size_t length)
     auto& document = *page->document;
     auto& navigable = *page->traversable;
     auto previous = navigable.active_session_history_entry();
+    auto prior_url = document.url();
     StringView input { address, length };
     auto url = URL::Parser::basic_parse(input);
     if (!previous || !url.has_value() || url->includes_credentials() || url->serialize() != input
@@ -797,7 +864,9 @@ int lb_navigate_fragment(lb_page* page, uint8_t const* address, size_t length)
     }
     pump_requests();
     document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
-    return navigable.active_session_history_entry() != previous && document.url().equals(*url) ? 0 : 2;
+    if (navigable.active_session_history_entry() == previous)
+        return document.url().equals(prior_url) ? 2 : 3;
+    return document.url().equals(*url) ? 0 : 3;
 }
 #endif
 
@@ -846,6 +915,9 @@ void lb_close(lb_page* page)
 #endif
 #ifdef LB_REQUESTS
     clear_requests();
+#endif
+#ifdef LB_MANUAL_TICK
+    page_navigation.clear();
 #endif
     active.traversable->destroy_top_level_traversable();
     active.document = nullptr;

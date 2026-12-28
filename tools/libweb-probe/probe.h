@@ -187,8 +187,15 @@ int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_s
 // Copy one set of viewport and regional settings on the page thread.
 // Borrow both ASCII spans until return. Return 1 without changes on invalid input.
 int lb_emulate(uint32_t width, uint32_t height, struct lb_span locale, struct lb_span time_zone);
+// Take the latest pending same-origin top-level navigation once. Copy
+// the path and optional query (up to 4096 bytes) without a terminator.
+// Return 0 with mode NONE and zero length if idle, 1 on bad arguments
+// or 3 with required length and mode NONE if the buffer is short.
+enum lb_navigation_mode { LB_NAVIGATION_NONE, LB_NAVIGATION_PUSH, LB_NAVIGATION_REPLACE };
+int lb_take_navigation(struct lb_page*, uint32_t* mode, uint8_t* path, size_t capacity, size_t* written);
 // Only a canonical same-document fragment on the live page may push an
-// entry. Return 1 for invalid input, 2 if the destination did not commit.
+// entry. Return 1 for invalid input, 2 for unchanged URL and entry,
+// or 3 if the page moved elsewhere and cannot be reused by this host.
 int lb_navigate_fragment(struct lb_page*, const uint8_t* address, size_t length);
 #endif
 int lb_address(const uint8_t* address, size_t length);

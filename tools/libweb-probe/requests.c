@@ -56,7 +56,7 @@ static int overlap(bool named)
 {
     uint8_t result[4096];
     uint64_t ids[4], serial;
-    uint32_t destination;
+    uint32_t destination = UINT32_MAX;
     size_t n;
     int active;
     CHECK(lb_initialize() == 0 && lb_install_resources(reject_resource));
@@ -100,6 +100,7 @@ static int overlap(bool named)
         "for (let i=0; i<4; i++) start(i, '/api/items/' + i);"
         "for (let i=20; i<22; i++) start(i, '/queued/' + i); 'sent'", "sent");
     CHECK(lb_take_request(page, &destination, &serial, result, 1, &n) == 3 && !serial && n == 12);
+    CHECK(destination == UINT32_MAX);
     for (unsigned i = 0; i < 4; ++i) {
         CHECK(lb_take_request(page, &destination, &ids[i], result, sizeof(result), &n) == 0);
         CHECK(destination == LB_REQUEST_FETCH && ids[i] && (!i || ids[i] > ids[i-1]));
@@ -169,15 +170,32 @@ static int overlap(bool named)
     CHECK(destination == LB_REQUEST_STYLE && n == 12 && !memcmp(result, "/app.css?v=1", n));
     CHECK(lb_response(page, serial, 200, LB_RESPONSE_WASM, INPUT("body{}")) == 1);
     CHECK(lb_response(page, serial, 404, LB_RESPONSE_TEXT, INPUT("body{}")) == 1);
-    CHECK(lb_response(page, serial, 200, LB_RESPONSE_TEXT, INPUT("p { color: red }")) == 0);
+    CHECK(lb_response(page, serial, 203, LB_RESPONSE_TEXT, INPUT("p { color: red }")) == 0);
     EVAL("link.sheet.cssRules[0].selectorText", "p");
     EVAL("var script = document.createElement('script'); script.src='/app.js';"
         "document.head.append(script); 'script'", "script");
     CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial);
     CHECK(destination == LB_REQUEST_SCRIPT && n == 7 && !memcmp(result, "/app.js", n));
     CHECK(lb_response(page, serial, 206, LB_RESPONSE_TEXT, INPUT("window.ran=1")) == 1);
-    CHECK(lb_response(page, serial, 200, LB_RESPONSE_TEXT, INPUT("window.ran='loaded'")) == 0);
+    CHECK(lb_response(page, serial, 299, LB_RESPONSE_TEXT, INPUT("window.ran='loaded'")) == 0);
     EVAL("ran", "loaded");
+    destination = UINT32_MAX;
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
+    CHECK(destination == UINT32_MAX);
+#ifdef LB_MANUAL_TICK
+    uint32_t mode;
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+    EVAL("location.replace('/done?q=1'); 'sent'", "sent");
+    CHECK(lb_take_navigation(page, &mode, result, 2, &n) == 3 && mode == LB_NAVIGATION_NONE && n == 9);
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_REPLACE);
+    CHECK(n == 9 && !memcmp(result, "/done?q=1", n));
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+    EVAL("location.replace('/stale'); location.assign('/more'); 'sent'", "sent");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_PUSH);
+    CHECK(n == 5 && !memcmp(result, "/more", n));
+    EVAL("location.replace('http://127.0.0.1:8001/other'); 'blocked'", "blocked");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+#endif
     lb_close(page);
     puts("PASS overlapping GETs");
     return 0;

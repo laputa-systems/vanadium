@@ -175,6 +175,8 @@ fn version_one_page_packets() {
             &[45, 1, 2, 3, 4, 5, 6, 7, 8, 2, 0, b'/', b'a'][..], None),
         (FromPage::Request { id, serial, kind: RequestKind::Script, reference: "/b".into() },
             &[46, 1, 2, 3, 4, 5, 6, 7, 8, 2, 0, b'/', b'b'][..], None),
+        (FromPage::Navigate { id, mode: NavigationMode::Push, reference: "/x".into() }, &[47, 2, 0, b'/', b'x'][..], None),
+        (FromPage::Navigate { id, mode: NavigationMode::Replace, reference: "/".into() }, &[48, 1, 0, b'/'][..], None),
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::WakeAfter { id, milliseconds: NonZeroU32::new(0x0403_0201).unwrap() }, &[39, 1, 2, 3, 4][..], None),
         (FromPage::Completed { id }, &[18][..], None),
@@ -277,7 +279,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=46).contains(&tag) {
+        if !(1..=48).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -595,6 +597,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Request { kind: RequestKind::Fetch, id, serial: ID, reference: "x".into() }, 13),
         (FromPage::Request { id, serial: ID, kind: RequestKind::Style, reference: "s".into() }, 13),
         (FromPage::Request { id, serial: ID, kind: RequestKind::Script, reference: "j".into() }, 13),
+        (FromPage::Navigate { id, mode: NavigationMode::Push, reference: "/new".into() }, 13),
+        (FromPage::Navigate { id, mode: NavigationMode::Replace, reference: "/replace".into() }, 13),
         (FromPage::Idle { id }, 13),
         (FromPage::WakeAfter { id, milliseconds: NonZeroU32::MAX }, 13),
         (FromPage::Completed { id }, 14),
@@ -1282,15 +1286,36 @@ fn queued_references_share_parser_limits_but_use_page_serials() {
 }
 
 #[test]
+fn page_navigation_accepts_only_a_bounded_path_and_query() {
+    for mode in [NavigationMode::Push, NavigationMode::Replace] {
+        let navigation = |reference: &str| FromPage::Navigate { id: ID, mode, reference: reference.into() };
+        let full = format!("/?{}", "x".repeat(MAX_REFERENCE - 2));
+        let packet = navigation(&full).encode().unwrap();
+        assert_eq!(FromPage::decode(&packet), Ok(navigation(&full)));
+        for reference in ["", "relative", "http://localhost/", "//elsewhere", "/x#y", "/x\n", "/\\a", &(full.clone() + "x")] {
+            assert_eq!(navigation(reference).encode(), Err(Error::InvalidReference));
+            let mut raw = packet[..13].to_vec();
+            raw.extend_from_slice(&(reference.len() as u16).to_le_bytes());
+            raw.extend_from_slice(reference.as_bytes());
+            assert_eq!(FromPage::decode(&raw), Err(Error::InvalidReference));
+        }
+        let error = ToPage::NetworkError { id: ID, serial: ID };
+        assert_eq!(error.validate_completion(&navigation("/")), Err(Error::UnexpectedReply));
+    }
+}
+
+#[test]
 fn queued_styles_and_scripts_require_successful_text() {
     let serial = NonZeroU64::MAX;
     for kind in [RequestKind::Style, RequestKind::Script] {
         let pending = FromPage::Request { id: ID, serial, kind, reference: "/a".into() };
         let reply = |status, format| ToPage::Response { id: ID, serial, status, format, bytes: 0 };
-        assert_eq!(reply(200, ResponseFormat::Text).validate_completion(&pending), Ok(()));
+        for status in [200, 203, 207, 299] {
+            assert_eq!(reply(status, ResponseFormat::Text).validate_completion(&pending), Ok(()));
+        }
         assert_eq!(ToPage::NetworkError { id: ID, serial }.validate_completion(&pending), Ok(()));
         assert_eq!(reply(200, ResponseFormat::Wasm).validate_completion(&pending), Err(Error::UnexpectedReply));
-        for status in [204, 205, 206, 301, 304, 404, 500] {
+        for status in [204, 205, 206, 300, 301, 304, 404, 500] {
             assert_eq!(reply(status, ResponseFormat::Text).validate_completion(&pending), Err(Error::UnexpectedReply));
         }
     }

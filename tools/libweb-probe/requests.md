@@ -52,6 +52,18 @@ storage and execution limits. The fixture itself provides no confinement.
    Use [fragment navigation](README.md#same-document-history)
    for an existing document. This does not grant a new origin or
    permit a fetch to a different address.
+   The static page also accepts a top-level GET from the current
+   document when LibWeb has checked unloading without a prompt and
+   the default referrer policy applies. Forms, other origins, URL
+   credentials and fragments stay outside this path. `lb_take_navigation`
+   copies the latest still-parked path and optional query exactly once.
+   A short buffer preserves the request. The page never supplies a
+   target ID, origin, headers or method. Check before taking a transfer
+   and again on idle because a take can run timers. Return `Navigate`
+   on the browser's `TakeRequest` turn. The browser must validate the
+   reference, current document, target lifetime and each redirect
+   before loading into a fresh renderer. The overlap checks cover
+   replacement, supersession, a push and a refused origin.
 2. The page can start asynchronous XHR from script.
    The inline executor forwards commands to the pinned FetchEngine,
    replacing its network loader on StartFetch. It assigns the nonzero

@@ -1,5 +1,15 @@
 use crate::{Error, ToPage};
 
+/// History operation requested by the current document for a new document.
+/// The browser chooses the target and validates the destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NavigationMode {
+    /// Append a new entry after the current one.
+    Push,
+    /// Replace just the current entry.
+    Replace,
+}
+
 /// Maximum UTF-8 bytes in a serialized document URL, including query and fragment.
 /// Allows a percent-escaped HTML data URL with room for the media type.
 pub const MAX_ADDRESS: usize = 4 << 20;

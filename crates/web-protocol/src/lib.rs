@@ -120,7 +120,7 @@ mod wire;
 mod world;
 
 #[doc(inline)]
-pub use address::MAX_ADDRESS;
+pub use address::{MAX_ADDRESS, NavigationMode};
 #[doc(inline)]
 pub use boxes::{
     BoxModel, MAX_BOX_BYTES, MAX_BOX_COORDINATE, MAX_RECT_BYTES, MAX_RECTS, Rect,
@@ -466,7 +466,7 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued GET. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Navigate], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Check a taken GET without completing it or authorizing any transfer.
     CheckRequest { id: NonZeroU64, serial: NonZeroU64 },
@@ -559,6 +559,11 @@ pub enum FromPage {
     /// enforces origin, response type and status policy for the given kind.
     /// The serial is scoped to this page.
     Request { id: NonZeroU64, serial: NonZeroU64, kind: RequestKind, reference: String },
+    /// Top-level GET from the current document. The reference is a path
+    /// and optional query. Resolve against the browser's committed document,
+    /// verify the same origin at each hop and recheck the target lifetime.
+    /// No attachment or transfer serial. A new page replaces the old one.
+    Navigate { id: NonZeroU64, mode: NavigationMode, reference: String },
     /// No queued GET or scheduled work. Cancel any previous wake for this page.
     Idle { id: NonZeroU64 },
     /// No queued GET. Ask the browser to send [ToPage::TakeRequest] again after
@@ -779,7 +784,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
-            | Self::Request { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::Request { id, .. } | Self::Navigate { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
@@ -858,7 +863,9 @@ impl FromPage {
             Self::LocalStorage { request, .. } => request.attachment_len(),
             Self::ReadCookie { .. } => Ok(None),
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
-            Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
+            Self::Navigate { reference, .. } if !reference.starts_with('/') || reference.starts_with("//")
+                || reference.contains(['#', '\\']) => Err(Error::InvalidReference),
+            Self::Fetch { reference, .. } | Self::Request { reference, .. } | Self::Navigate { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
                 }
@@ -929,7 +936,8 @@ impl FromPage {
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
-            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. }
+                | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })

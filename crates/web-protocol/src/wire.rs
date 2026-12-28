@@ -37,6 +37,8 @@
 //! and 46 (script) have the same payload layout. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
 //! Tags 17 (UTF-8) and 46 (application/wasm) have the same payload layout.
+//! Navigate is a u16-length UTF-8 path with optional query. Reply tags
+//! 47 and 48 select push and replace respectively.
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
@@ -62,7 +64,7 @@
 
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
-    KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
+    KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
@@ -172,6 +174,8 @@ const EVALUATION_CANCELED: u8 = 43;
 const FRAGMENT_NAVIGATED: u8 = 44;
 const STYLE_REQUEST: u8 = 45;
 const SCRIPT_REQUEST: u8 = 46;
+const NAVIGATION_PUSH: u8 = 47;
+const NAVIGATION_REPLACE: u8 = 48;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -888,6 +892,15 @@ impl FromPage {
                 out
             }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
+            Self::Navigate { id, mode, ref reference } => {
+                let tag = match mode {
+                    NavigationMode::Push => NAVIGATION_PUSH,
+                    NavigationMode::Replace => NAVIGATION_REPLACE,
+                };
+                let mut out = header(Direction::From, tag, id, 2 + reference.len());
+                append_text(&mut out, reference)?;
+                out
+            }
             Self::Request { id, serial, kind, ref reference } => {
                 let tag = match kind {
                     RequestKind::Fetch => REQUEST,
@@ -948,6 +961,10 @@ impl FromPage {
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
+            NAVIGATION_PUSH | NAVIGATION_REPLACE => {
+                let mode = if tag == NAVIGATION_PUSH { NavigationMode::Push } else { NavigationMode::Replace };
+                Self::Navigate { id, mode, reference: reader.text()? }
+            }
             REQUEST | STYLE_REQUEST | SCRIPT_REQUEST => {
                 let kind = match tag {
                     STYLE_REQUEST => RequestKind::Style,
