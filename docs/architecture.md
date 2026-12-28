@@ -371,6 +371,17 @@ messages and bytes, match each acknowledgement to a pending send, and
 retire the connection on termination or document replacement. A late
 event cannot address a new document.
 
+For a cross-site child the browser binds one confined process to
+each document. A parent can request a URL, never a process or origin
+assignment. The browser supplies both origins. Keep child markup,
+pixels and storage out of the parent process. Route messages only
+between the two live endpoints. Require a checked structured record
+in both directions and reject transferables, shared state and
+unrecognized tags. Derive the message origin and sender window from
+the receiving graph. A reload may replace only the child at the
+bound address. Detach, tab closure and document replacement retire
+its pending loads, messages and renderer.
+
 For a dedicated worker the browser binds the owner's serial to its
 document and a separate confined process. Resolve the script against
 the committed origin and apply normal script fetch checks. Install

@@ -68,6 +68,11 @@
 //! SetAddress and NavigateFragment carry the u32 byte count of the UTF-8
 //! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP
 //! referrer after that count. AddressSet and FragmentNavigated are empty.
+//! RemoteFrame post (68) carries a u16-prefixed checked IPC record in
+//! either direction. Loaded (69), remove (71), reload (72) and the child
+//! beforeunload check (75) have no payload. Open (70) carries u32 viewport
+//! width and height, then a u16-prefixed absolute URL. Remote frame
+//! messages carry no routing fields or file descriptors.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
@@ -78,7 +83,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
-    SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
+    FrameAction, FrameEvent, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -141,6 +146,12 @@ const POLL_EVALUATION: u8 = 49;
 const CANCEL_EVALUATION: u8 = 50;
 const NAVIGATE_FRAGMENT: u8 = 51;
 const SET_ADDRESS_WITH_REFERRER: u8 = 67;
+const FRAME_POST: u8 = 68;
+const FRAME_LOADED: u8 = 69;
+const FRAME_OPEN: u8 = 70;
+const FRAME_REMOVE: u8 = 71;
+const FRAME_RELOAD: u8 = 72;
+const FRAME_BEFORE_UNLOAD: u8 = 75;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -507,6 +518,14 @@ fn header(direction: Direction, tag: u8, id: NonZeroU64, payload: usize) -> Vec<
     out
 }
 
+fn frame_post(direction: Direction, id: NonZeroU64, message: &FrameMessage) -> Vec<u8> {
+    let bytes = message.bytes();
+    let mut out = header(direction, FRAME_POST, id, 2 + bytes.len());
+    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(bytes);
+    out
+}
+
 fn serial_packet(direction: Direction, id: NonZeroU64, serial: NonZeroU64, tag: u8, data: &[u8]) -> Vec<u8> {
     let mut out = header(direction, tag, id, 10 + data.len());
     out.extend_from_slice(&serial.get().to_le_bytes());
@@ -744,6 +763,11 @@ impl ToPage {
                 out
             }
             Self::CollectGarbage { id } => header(Direction::To, COLLECT_GARBAGE, *id, 0),
+            Self::RemoteFrame { id, event } => match event {
+                FrameEvent::Post(message) => frame_post(Direction::To, *id, message),
+                FrameEvent::Loaded => header(Direction::To, FRAME_LOADED, *id, 0),
+                FrameEvent::BeforeUnload => header(Direction::To, FRAME_BEFORE_UNLOAD, *id, 0),
+            },
             Self::Worker { id, serial, event } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::To, *id, *serial, tag, body);
                 match event {
@@ -912,6 +936,9 @@ impl ToPage {
             SET_ADDRESS_WITH_REFERRER => Self::SetAddressWithReferrer {
                 id, bytes: reader.number()?, referrer: reader.text()?,
             },
+            FRAME_POST => Self::RemoteFrame { id, event: FrameEvent::Post(FrameMessage::parse(reader.payload()?)?) },
+            FRAME_LOADED => Self::RemoteFrame { id, event: FrameEvent::Loaded },
+            FRAME_BEFORE_UNLOAD => Self::RemoteFrame { id, event: FrameEvent::BeforeUnload },
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
             EMULATE => Self::Emulate {
                 id, width: reader.number()?, height: reader.number()?, locale: reader.text()?, time_zone: reader.text()?,
@@ -1056,6 +1083,18 @@ impl FromPage {
                 out
             }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
+            Self::RemoteFrame { id, ref action } => match action {
+                FrameAction::Open { address, viewport } => {
+                    let mut out = header(Direction::From, FRAME_OPEN, id, 10 + address.len());
+                    out.extend_from_slice(&viewport.width().to_le_bytes());
+                    out.extend_from_slice(&viewport.height().to_le_bytes());
+                    append_text(&mut out, address)?;
+                    out
+                }
+                FrameAction::Remove => header(Direction::From, FRAME_REMOVE, id, 0),
+                FrameAction::Reload => header(Direction::From, FRAME_RELOAD, id, 0),
+                FrameAction::Post(message) => frame_post(Direction::From, id, message),
+            },
             Self::Worker { id, serial, ref action } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::From, id, serial, tag, body);
                 match action {
@@ -1152,6 +1191,13 @@ impl FromPage {
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
+            FRAME_POST => Self::RemoteFrame { id, action: FrameAction::Post(FrameMessage::parse(reader.payload()?)?) },
+            FRAME_OPEN => Self::RemoteFrame { id, action: FrameAction::Open {
+                viewport: FrameViewport::new(reader.number()?, reader.number()?)?,
+                address: reader.text()?,
+            } },
+            FRAME_REMOVE => Self::RemoteFrame { id, action: FrameAction::Remove },
+            FRAME_RELOAD => Self::RemoteFrame { id, action: FrameAction::Reload },
             NAVIGATION_URL_PUSH | NAVIGATION_URL_REPLACE => {
                 let mode = if tag == NAVIGATION_URL_PUSH { NavigationMode::Push } else { NavigationMode::Replace };
                 Self::NavigateUrl { id, mode, address: reader.text()? }

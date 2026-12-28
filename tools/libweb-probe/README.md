@@ -462,8 +462,8 @@ an inline `srcdoc` or a [host response](requests.md#child-html)
 to LibWeb's navigation population and history executor. The queued
 operations capture a traced client and value IDs. They look up the
 target again and require the entry to match before applying it.
-Unsupported navigations still prevent capture. There is no separate
-frame process or cross-origin document access in this experiment.
+Unsupported navigations still prevent capture. Local frame content
+never crosses an origin boundary.
 
 [Replay](local-raster.cpp) paints same-origin local viewports before
 their parent. The parent borrows the surfaces for one synchronous
@@ -474,6 +474,48 @@ or an unsupported context fails the capture. Keyboard input follows
 LibWeb's focused navigable after checking that its document is still
 local to the page origin. A click can therefore focus an input inside
 a frame without changing the top-level evaluation context.
+
+### Remote child documents
+
+The [remote navigation adapter](remote.h) admits one direct child
+between the two different HTTP loopback hostnames. It refuses a named
+target, non-default referrer policy, sandbox flags, a fragment and a
+second child. The parent uses LibWeb's remote navigable after unloading
+the initial blank. Its display list never receives a child surface.
+
+Initialize the parent normally and the child with `lb_initialize_frame`.
+The latter starts with an opaque parent in LibWeb's remote graph.
+Call `lb_frame_address` with the browser-validated destination and
+the parent's serialized origin with a trailing slash. Only then open
+the child's document. Both processes install `lb_install_frame_sink`
+before opening. The open callback carries the parent's measured
+content box. Check both axes and area, then set the child's viewport
+before its parser runs. Keep that size over reload. Resizing a live
+child is not supported yet. The browser issues `lb_frame_loaded` in the parent
+after a successful child commit, including after a reload. Check
+`lb_has_remote_frame` on each turn to retire a detached child.
+
+LibWeb checks the sending realm and target origin. The sender passes
+a record to the sink without buffers, transferables or side tables.
+Parse [the restricted record](../../crates/web-protocol/src/frame.rs)
+before forwarding and on receipt. Only call `lb_deliver_frame` with
+the live peer's validated bytes. The receiver gets its source origin
+and window proxy from the replicated graph. The browser must discard
+the old process and pending deliveries when the document changes.
+
+LibWeb defers a parent navigation to the host when the tree includes
+a remote frame. The parent handles its local `beforeunload` and
+rechecks that the navigation is still parked. Before acting on
+the parent request or a child reload, the browser must send
+`FrameEvent::BeforeUnload` to the active child. Its page thread calls
+`lb_frame_beforeunload` and acknowledges success. Do not start a
+request on failure. Only a tree with one direct remote child and no
+other descendants can use this path. A document with sticky user
+activation could need a prompt and remains unsupported.
+
+Run `lifetime --frame-owner` and `lifetime --frame-root` in fresh
+processes with the static build. The browser checks the two processes
+together with `journey.py --case remote-frame` and the pool test.
 
 ## Binary Wasm responses
 

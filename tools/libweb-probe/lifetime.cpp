@@ -153,10 +153,96 @@ static int check_canvas_bounds()
     return 0;
 }
 
+static int check_frame_owner()
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8000/private")) == 0);
+    static unsigned opens;
+    static unsigned posts;
+    lb_install_frame_sink([](lb_frame_action kind, lb_span data, uint32_t width, uint32_t height) {
+        if (kind == LB_FRAME_POST && data.length && !width && !height) {
+            ++posts;
+            return true;
+        }
+        constexpr char expected[] = "http://localhost:8501/child";
+        if (kind != LB_FRAME_OPEN || width != 160 || height != 80 || data.length != sizeof(expected) - 1 || memcmp(data.data, expected, data.length))
+            return false;
+        ++opens;
+        return true;
+    });
+    auto* page = lb_open(INPUT("<!doctype html><title>Checkout</title><body>"
+        "<iframe width=160 height=80 src='http://localhost:8501/child'></iframe>"));
+    CHECK(page);
+    pump_requests();
+    CHECK(opens == 1 && lb_has_remote_frame());
+    GC::Heap::the().collect_garbage_and_return_memory_to_system();
+    CHECK(lb_frame_loaded());
+    uint8_t result[512];
+    size_t n = 0;
+    EVAL("[frames.length,document.querySelector('iframe').contentDocument===null].join('|')", "1|true");
+    EVAL("(()=>{try{return frames[0].document.title}catch(e){return e.name}})()", "SecurityError");
+    EVAL("frames[0].postMessage('wrong',location.origin); 'ignored'", "ignored");
+    pump_requests();
+    CHECK(!posts);
+    EVAL("frames[0].postMessage({kind:'tea'},'http://localhost:8501'); 'sent'", "sent");
+    pump_requests();
+    CHECK(posts == 1);
+    CHECK(!lb_frame_beforeunload());
+    EVAL("window.calls = 0; onbeforeunload = () => { calls++; }; location.assign('/other'); 'leaving'", "leaving");
+    pump_requests();
+    EVAL("String(calls)", "1");
+    uint32_t mode = 0;
+    CHECK(!lb_take_navigation(page, &mode, result, sizeof(result), &n));
+    CHECK(mode == LB_NAVIGATION_PUSH && n == 6 && !memcmp(result, "/other", 6));
+    EVAL("document.querySelector('iframe').remove(); 'removed'", "removed");
+    pump_requests();
+    CHECK(!lb_has_remote_frame() && !lb_frame_loaded());
+    lb_close(page);
+    puts("PASS remote frame ownership and target origin");
+    return 0;
+}
+
+static int check_cross_site_frame()
+{
+    CHECK(lb_initialize_frame() == 0);
+    static unsigned reloads;
+    lb_install_frame_sink([](lb_frame_action kind, lb_span data, uint32_t width, uint32_t height) {
+        if (kind != LB_FRAME_RELOAD || data.length || width || height)
+            return false;
+        ++reloads;
+        return true;
+    });
+    CHECK(lb_frame_address({ INPUT("http://localhost:8501/child") }, { INPUT("http://127.0.0.1:8000/") }) == 0);
+    auto* page = lb_open(INPUT("<!doctype html><title>Order</title><script>window.parents = [top === parent, parent !== window].join('|')</script>"));
+    CHECK(page);
+    uint8_t result[512];
+    size_t n = 0;
+    EVAL("parents", "true|true");
+    EVAL("document.referrer", "http://127.0.0.1:8000/");
+    EVAL("location.href", "http://localhost:8501/child");
+    EVAL("(() => { try { return parent.document.title; } catch (e) { return e.name; } })()", "SecurityError");
+    GC::Heap::the().collect_garbage_and_return_memory_to_system();
+    EVAL("document.title", "Order");
+    EVAL("parent === top && self !== parent ? 'remote' : 'local'", "remote");
+    EVAL("location.reload(); 'scheduled'", "scheduled");
+    pump_requests();
+    CHECK(reloads == 1);
+    EVAL("window.calls = 0; onbeforeunload = () => { calls++; }; 'listening'", "listening");
+    CHECK(lb_frame_beforeunload());
+    EVAL("String(calls)", "1");
+    lb_close(page);
+    puts("PASS remote frame parent isolation and reload");
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--frame-owner"))
+        return check_frame_owner();
+    if (argc == 2 && !strcmp(argv[1], "--frame-root"))
+        return check_cross_site_frame();
     if (argc != 1 && (argc != 2 || (strcmp(argv[1], "--nonpage") && strcmp(argv[1], "--stop-before-open") && strcmp(argv[1], "--hsts")))) {
-        fputs("usage: lifetime [--nonpage|--stop-before-open|--hsts]\n", stderr);
+        fputs("usage: lifetime [--nonpage|--stop-before-open|--hsts|--frame-root|--frame-owner]\n", stderr);
         return 2;
     }
     if (argc == 2 && !strcmp(argv[1], "--nonpage")) {

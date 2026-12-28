@@ -73,7 +73,7 @@ extern "C" bool lb_release_awaited(uint64_t);
 #endif
 
 struct lb_page {
-    GC::Root<Web::HTML::LocalTraversableNavigable> traversable;
+    GC::Root<Web::HTML::LocalNavigable> root_navigable;
     GC::Root<Web::DOM::Document> document;
     bool primary_down { false };
     unsigned width { LB_WIDTH };
@@ -89,6 +89,7 @@ static bool address_configured;
 #endif
 
 #ifdef LB_MANUAL_TICK
+#    include "remote.h"
 #    include "local-child.h"
 
 namespace {
@@ -104,9 +105,10 @@ Optional<PageNavigation> page_navigation;
 bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest const& start)
 {
     using Policy = Web::ReferrerPolicy::ReferrerPolicy;
-    if (!active.document || !active.traversable || &target != active.traversable.ptr()
+    if (!active.document || !active.root_navigable || !active.root_navigable->is_top_level_traversable()
+        || &target != active.root_navigable.ptr()
         || target.has_been_destroyed() || target.active_document().ptr() != active.document.ptr()
-        || !target.has_navigation_parked_for_population(id) || !start.checked_if_unloading_is_canceled
+        || !target.has_navigation_parked_for_population(id)
         || !start.document_resource.has<Empty>() || start.user_involvement != UserNavigationInvolvement::None
         || start.csp_navigation_type != Web::ContentSecurityPolicy::Directives::NavigationType::Other
         || start.source_snapshot_params.sandboxing_flags != SandboxingFlagSet {}
@@ -121,6 +123,9 @@ bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String c
     auto path = url.serialize_path();
     auto query = url.query();
     if (!path.starts_with('/') || path.contains("//"sv) || path.length() > 4096 || (query.has_value() && query->length() >= 4096 - path.length()))
+        return false;
+    if (!start.checked_if_unloading_is_canceled
+        && (!beforeunload_in_frame_tree(target) || target.ongoing_navigation() != id || !target.has_navigation_parked_for_population(id)))
         return false;
     auto replace = start.history_handling == HistoryHandlingBehavior::Replace;
     if (!url.origin().is_same_origin(active.document->origin())) {
@@ -147,7 +152,7 @@ int lb_take_navigation(lb_page* page, uint32_t* mode, uint8_t* path, size_t capa
     *written = 0;
     if (!page_navigation.has_value())
         return 0;
-    auto& target = *page->traversable;
+    auto& target = *page->root_navigable;
     if (!target.has_navigation_parked_for_population(page_navigation->id) || target.ongoing_navigation() != page_navigation->id) {
         page_navigation.clear();
         return 0;
@@ -190,12 +195,20 @@ void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target,
 
 void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessId id, Web::HistoryOperationParameters parameters)
 {
+    if (auto* reload = parameters.get_pointer<Web::ReloadHistoryOperationParameters>()) {
+        if (!frame_sink || !active.root_navigable || active.root_navigable->is_top_level_traversable()
+            || active.root_navigable->has_been_destroyed() || active.root_navigable->id() != reload->navigable_id
+            || reload->navigation_api_state.has_value() || reload->user_involvement != Web::HTML::UserNavigationInvolvement::None
+            || !frame_sink(LB_FRAME_RELOAD, {}, 0, 0))
+            navigation_rejected = true;
+        return;
+    }
     if (auto* child = parameters.get_pointer<Web::FinalizeCrossDocumentNavigationHistoryOperationParameters>()) {
         finish_child(*this, id, *child);
         return;
     }
     auto* update = parameters.get_pointer<Web::FinalizeSameDocumentNavigationHistoryOperationParameters>();
-    if (!update || !active.traversable || !active.document) {
+    if (!update || !active.root_navigable || !active.document) {
         navigation_rejected = true;
         return;
     }
@@ -203,7 +216,7 @@ void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessI
     auto navigable = page().navigable_with_id(update->navigable_id);
     auto* local = as_if<Web::HTML::LocalNavigable>(navigable.ptr());
     auto document = local ? local->active_document() : nullptr;
-    bool const top = local == active.traversable.ptr();
+    bool const top = local && local->is_top_level_traversable() && local == active.root_navigable.ptr();
     if (!document || document->id() != update->document_id
         || (top && document.ptr() != active.document.ptr())
         || (!top && (update->history_handling != Web::HTML::HistoryHandlingBehavior::Replace
@@ -221,7 +234,7 @@ void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessI
         entry->set_step(static_cast<int>(history->index()));
         local->set_current_session_history_entry(entry);
         if (top)
-            active.traversable->set_session_history_entry_count(history->length());
+            as<Web::HTML::LocalTraversableNavigable>(*active.root_navigable).set_session_history_entry_count(history->length());
     }
     page().history_executor().complete_ui_history_operation(id, Empty {}, {});
 }
@@ -271,7 +284,7 @@ int lb_initialize_service()
 }
 #endif
 
-int lb_initialize()
+static int initialize_page(bool subframe)
 {
     if (initialize_process())
         return 1;
@@ -293,12 +306,16 @@ int lb_initialize()
 #ifdef LB_MANUAL_TICK
     page->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
     page->set_is_webdriver_active(true);
+    if (subframe)
+        active.root_navigable = begin_frame(page);
 #endif
-    auto traversable = Web::HTML::LocalTraversableNavigable::create_a_new_top_level_traversable(page, nullptr, {});
-    page->set_top_level_traversable(traversable);
-    traversable->set_viewport_size({ LB_WIDTH, LB_HEIGHT });
-    active.traversable = traversable;
-    auto document = traversable->active_document();
+    if (!subframe) {
+        auto traversable = Web::HTML::LocalTraversableNavigable::create_a_new_top_level_traversable(page, nullptr, {});
+        page->set_top_level_traversable(traversable);
+        active.root_navigable = *traversable;
+    }
+    active.root_navigable->set_viewport_size({ LB_WIDTH, LB_HEIGHT });
+    auto document = active.root_navigable->active_document();
     if (!document)
         return 1;
 
@@ -327,6 +344,18 @@ int lb_initialize()
     active.document = document;
     return 0;
 }
+
+int lb_initialize()
+{
+    return initialize_page(false);
+}
+
+#ifdef LB_MANUAL_TICK
+int lb_initialize_frame()
+{
+    return initialize_page(true);
+}
+#endif
 
 static constexpr size_t max_script_units = 1u << 19;
 static constexpr size_t max_preloads = 128;
@@ -380,7 +409,7 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
         preloads.append(source.release_value());
     }
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    auto entry = active.traversable->active_session_history_entry();
+    auto entry = active.root_navigable->active_session_history_entry();
     if (address_configured && (!entry || !entry->document_state()))
         return nullptr;
 #endif
@@ -392,7 +421,8 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
         entry->document_state()->set_origin(active.document->origin());
         active.document->set_latest_entry(entry);
         active.document->set_is_initial_about_blank(false);
-        active.traversable->reset_session_history_for_testing();
+        if (active.root_navigable->is_top_level_traversable())
+            as<Web::HTML::LocalTraversableNavigable>(*active.root_navigable).reset_session_history_for_testing();
         lb_begin_loading(*active.document);
     }
 #endif
@@ -491,7 +521,7 @@ int lb_viewport(lb_page* page, uint32_t width, uint32_t height, lb_metrics* metr
     if (!is_open_page(page) || !metrics || !width || !height || static_cast<uint64_t>(width) * height > 2097152)
         return 1;
     auto& document = *page->document;
-    auto& view = *page->traversable;
+    auto& view = *page->root_navigable;
     auto previous_size = view.viewport_size();
     auto previous_offset = view.viewport_scroll_offset();
     ArmedScopeGuard restore = [&] {
@@ -628,7 +658,7 @@ int lb_scroll(lb_page* page, uint32_t x, uint32_t y)
         return 2;
     x = min(x, metrics.content_width - metrics.client_width);
     y = min(y, metrics.content_height - metrics.client_height);
-    page->traversable->store_viewport_scroll_offset(*page->document, { static_cast<int>(x), static_cast<int>(y) });
+    page->root_navigable->store_viewport_scroll_offset(*page->document, { static_cast<int>(x), static_cast<int>(y) });
     return 0;
 }
 
@@ -636,7 +666,7 @@ int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y)
 {
     if (!is_open_page(page) || !isfinite(delta_x) || !isfinite(delta_y) || fabs(delta_x) > 16000000 || fabs(delta_y) > 16000000)
         return 1;
-    auto size = page->traversable->viewport_size();
+    auto size = page->root_navigable->viewport_size();
     if (!(x >= 0 && x < size.width().to_double() && y >= 0 && y < size.height().to_double()))
         return 1;
     Web::DevicePixelPoint point { static_cast<int>(x), static_cast<int>(y) };
@@ -648,7 +678,7 @@ int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y)
         .wheel_delta_y = delta_y,
         .wheel_delta_precision = Web::WheelDeltaPrecision::Precise,
     };
-    auto& view = *page->traversable;
+    auto& view = *page->root_navigable;
     auto result = page->document->page().handle_mousewheel(view, event, nullptr, nullptr);
     // Bindings/Rust/src/page/pointers/wheel.rs leaves the default action
     // to the host when the document has no compositor. Listeners may have
@@ -745,7 +775,7 @@ int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_
 {
     if (page != &active || !opened || !active.document || click_count > 255)
         return 1;
-    auto size = page->traversable->viewport_size();
+    auto size = page->root_navigable->viewport_size();
     if (!(x >= 0 && x < size.width().to_double() && y >= 0 && y < size.height().to_double()))
         return 1;
 
@@ -840,7 +870,7 @@ static void apply_locale()
 
 int lb_emulate(uint32_t width, uint32_t height, lb_span locale, lb_span time_zone)
 {
-    if (!active.document || !active.traversable || !width || !height || static_cast<uint64_t>(width) * height > 2097152
+    if (!active.document || !active.root_navigable || !width || !height || static_cast<uint64_t>(width) * height > 2097152
         || !locale.data || !locale.length || locale.length > 128 || !time_zone.data || !time_zone.length || time_zone.length > 128)
         return 1;
     auto name = StringView(locale.data, locale.length);
@@ -854,7 +884,7 @@ int lb_emulate(uint32_t width, uint32_t height, lb_span locale, lb_span time_zon
     emulated_locale = selected.release_value();
     apply_locale();
     if (active.width != width || active.height != height) {
-        active.traversable->set_viewport_size({ static_cast<int>(width), static_cast<int>(height) });
+        active.root_navigable->set_viewport_size({ static_cast<int>(width), static_cast<int>(height) });
         active.width = width;
         active.height = height;
     }
@@ -916,7 +946,7 @@ int lb_navigate_fragment(lb_page* page, uint8_t const* address, size_t length)
     if (!is_open_page(page) || !address || !length || length > (1u << 20))
         return 1;
     auto& document = *page->document;
-    auto& navigable = *page->traversable;
+    auto& navigable = *page->root_navigable;
     auto previous = navigable.active_session_history_entry();
     auto prior_url = document.url();
     StringView input { address, length };
@@ -978,7 +1008,7 @@ bool is_open_page(lb_page* page)
 
 void lb_close(lb_page* page)
 {
-    if ((page && page != &active) || !active.traversable)
+    if ((page && page != &active) || !active.root_navigable)
         return;
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     lb_release_awaited(0);
@@ -988,11 +1018,16 @@ void lb_close(lb_page* page)
 #endif
 #ifdef LB_MANUAL_TICK
     page_navigation.clear();
+    remote_child.clear();
+    frame_sink = nullptr;
     clear_service();
 #endif
-    active.traversable->destroy_top_level_traversable();
+    if (active.root_navigable->is_top_level_traversable())
+        as<Web::HTML::LocalTraversableNavigable>(*active.root_navigable).destroy_top_level_traversable();
+    else
+        active.root_navigable->page().discard();
     active.document = nullptr;
-    active.traversable = nullptr;
+    active.root_navigable = nullptr;
 #ifdef LB_MANUAL_TICK
     Web::ResourceLoader::shut_down();
 #endif

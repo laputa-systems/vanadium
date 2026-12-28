@@ -60,6 +60,86 @@ fn corruptions<T: fmt::Debug + PartialEq>(packet: &[u8], decode: fn(&[u8]) -> Re
 }
 
 #[test]
+fn frame_records_are_directional_and_bound_to_their_turn() {
+    let payload = FrameMessage::parse(&[3, 1]).unwrap();
+    let viewport = FrameViewport::new(160, 80).unwrap();
+    let open = FrameAction::Open { address: "http://localhost:8001/child".into(), viewport };
+    let mut packet = FromPage::RemoteFrame { id: ID, action: open.clone() }.encode().unwrap();
+    for (width, height) in [(0_u32, 1_u32), (1, 0), (1, 8193), (8193, 1), (2048, 1025), (u32::MAX, u32::MAX)] {
+        packet[13..17].copy_from_slice(&width.to_le_bytes());
+        packet[17..21].copy_from_slice(&height.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidDimensions));
+    }
+    assert!(FrameViewport::new(8192, 256).is_ok());
+    let take = ToPage::TakeRequest { id: ID };
+    for action in [open, FrameAction::Post(payload.clone()), FrameAction::Remove, FrameAction::Reload] {
+        let reply = FromPage::RemoteFrame { id: ID, action };
+        let bytes = reply.encode().unwrap();
+        assert_eq!(FromPage::decode(&bytes), Ok(reply.clone()));
+        corruptions(&bytes, FromPage::decode);
+        assert_eq!(reply.validate_reply(&take), Ok(()));
+        assert_eq!(reply.validate_reply(&ToPage::Stop { id: ID }), Err(Error::UnexpectedReply));
+    }
+    for (tag, event) in [(69, FrameEvent::Loaded), (75, FrameEvent::BeforeUnload), (68, FrameEvent::Post(payload))] {
+        let request = ToPage::RemoteFrame { id: ID, event };
+        let bytes = request.encode().unwrap();
+        assert_eq!(bytes[4], tag);
+        assert_eq!(ToPage::decode(&bytes), Ok(request.clone()));
+        corruptions(&bytes, ToPage::decode);
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&request), Ok(()));
+        assert_eq!(FromPage::Idle { id: ID }.validate_reply(&request), Err(Error::UnexpectedReply));
+    }
+    let bad = FrameAction::Open { address: "http://user@localhost/child".into(), viewport };
+    assert_eq!(FromPage::RemoteFrame { id: ID, action: bad }.encode(), Err(Error::InvalidReference));
+    let message = FrameMessage::parse(&[1]).unwrap();
+    let mut bytes = FromPage::RemoteFrame { id: ID, action: FrameAction::Post(message) }.encode().unwrap();
+    *bytes.last_mut().unwrap() = 18;
+    assert_eq!(FromPage::decode(&bytes), Err(Error::InvalidFrame));
+    bytes[3] = take.encode().unwrap()[3];
+    assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidFrame));
+}
+
+#[test]
+fn frame_messages_validate_libweb_records_before_relay() {
+    let key = [1, 1, 0, 0, 0, b'x'];
+    let index = [1, 1, 0, 0, 0, b'0'];
+    let value = [5, 0, 1, 0, 0, 0, 0x34, 0x12];
+    let list = [15, 1, 0, 0, 0, 0, 0, 0, 0];
+    let record = [&[17][..], &list, &value, &index, &[255], &key, &[255]].concat();
+    assert_eq!(FrameMessage::parse(&record).unwrap().bytes(), record);
+    for end in 0..record.len() {
+        assert_eq!(FrameMessage::parse(&record[..end]), Err(Error::InvalidFrame));
+    }
+    for bad in [
+        vec![1, 1], vec![3, 2], vec![5, 2, 0, 0, 0, 0], vec![5, 1, 255, 255, 255, 255],
+        vec![18, 0, 0, 0, 0], vec![22, 0, 0, 0, 0], vec![24], vec![17, 255, 255],
+        [&[4][..], &f64::NAN.to_ne_bytes()].concat(),
+        [&list[..], &[255]].concat(),
+        [&list[..], &[2], &key, &[255]].concat(),
+        [&[17, 1][..], &key, &[2, 0, 1, 0, 0, 0, b'x', 0, 255]].concat(),
+    ] {
+        assert_eq!(FrameMessage::parse(&bad), Err(Error::InvalidFrame), "{bad:?}");
+    }
+    let mut nested = vec![2];
+    for levels in 1..=17 {
+        nested = [&list[..], &nested, &index, &[255]].concat();
+        assert_eq!(FrameMessage::parse(&nested).is_ok(), levels <= 16);
+    }
+    for size in [MAX_FRAME_MESSAGE, MAX_FRAME_MESSAGE + 1] {
+        let mut text = vec![5, 1];
+        text.extend_from_slice(&((size - 6) as u32).to_ne_bytes());
+        text.resize(size, 0);
+        assert_eq!(FrameMessage::parse(&text).is_ok(), size == MAX_FRAME_MESSAGE);
+    }
+    for fields in [127, 128] {
+        let mut object = vec![17];
+        for key in 0..fields { object.extend_from_slice(&[2, 1, 1, 0, 0, 0, key]); }
+        object.push(255);
+        assert_eq!(FrameMessage::parse(&object).is_ok(), fields == 127);
+    }
+}
+
+#[test]
 fn workers_keep_the_script_out_of_the_control_packet() {
     let id = ID;
     let serial = NonZeroU64::MAX;
@@ -430,11 +510,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67) {
+        if !matches!(tag, 1..=64 | 67..=69 | 75) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=72) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

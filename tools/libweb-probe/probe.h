@@ -225,6 +225,26 @@ int lb_execute(struct lb_page*, struct lb_span source);
 // accepts changes between turns. A rejected update preserves all fields.
 int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_span* languages, size_t count);
 #ifdef LB_MANUAL_TICK
+// Set up one direct remote frame. Before opening the document set
+// the synchronous sink for a frame URL or a postMessage record. The
+// receiver copies its borrowed bytes before returning. Only an open
+// carries the content width and height. A reload has an empty span.
+// A false return rejects the pending navigation.
+enum lb_frame_action { LB_FRAME_OPEN = 1, LB_FRAME_POST = 2, LB_FRAME_RELOAD = 3 };
+typedef bool (*lb_frame_sink)(enum lb_frame_action, struct lb_span, uint32_t width, uint32_t height);
+void lb_install_frame_sink(lb_frame_sink);
+int lb_initialize_frame(void);
+int lb_frame_address(struct lb_span frame, struct lb_span parent);
+// The parent must still host the original container when its child
+// finishes loading. Both endpoints may receive a checked IPC record.
+// Calls which deliver messages or finish a load may run script.
+bool lb_has_remote_frame(void);
+bool lb_frame_loaded(void);
+// Run the isolated child's beforeunload event on its page thread. Reject
+// a top-level document or a check that might need to show a prompt.
+bool lb_frame_beforeunload(void);
+bool lb_deliver_frame(struct lb_span);
+
 // Copy one set of viewport and regional settings on the page thread.
 // Borrow both ASCII spans until return. Return 1 without changes on invalid input.
 int lb_emulate(uint32_t width, uint32_t height, struct lb_span locale, struct lb_span time_zone);

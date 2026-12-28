@@ -20,8 +20,9 @@ Optional<NavigationPopulationRequest> child_request;
 bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest start)
 {
     auto document = target.active_document();
-    if (child_request.has_value() || !active.document || !active.traversable
-        || target.parent().ptr() != active.traversable.ptr() || target.has_been_destroyed()
+    if (child_request.has_value() || !active.document || !active.root_navigable
+        || !active.root_navigable->is_top_level_traversable()
+        || target.parent().ptr() != active.root_navigable.ptr() || target.has_been_destroyed()
         || !document || !document->is_initial_about_blank()
         || !document->origin().is_same_origin(active.document->origin())
         || !start.initiator_origin.is_same_origin(active.document->origin())
@@ -46,6 +47,8 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
         if (copy.is_error())
             return false;
         body = copy.release_value();
+    } else if (start.document_resource.has<Empty>() && !url.origin().is_same_origin(active.document->origin())) {
+        return start_remote_frame(target, url, id, start);
     } else if (!start.document_resource.has<Empty>() || !fetch_child_html(url, body)) {
         return false;
     }
