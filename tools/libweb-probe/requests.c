@@ -205,6 +205,7 @@ int main(int argc, char** argv)
     EVAL("navigator.userAgent + ':' + navigator.platform + ':' + navigator.languages.join(',')",
         "Browser/1:Linux x86_64:fr-CA,en");
 #ifdef LB_MANUAL_TICK
+    EVAL("String(navigator.webdriver)", "true");
     EVAL("[innerWidth, innerHeight, new Date(0).getTimezoneOffset()].join(',')", "1920,947,0");
     CHECK(lb_emulate(640, 480, languages[0], pacific) == 0);
     CHECK(lb_emulate(0, 480, us, utc) == 1);

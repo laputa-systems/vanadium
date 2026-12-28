@@ -45,10 +45,13 @@ The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6
 
 **P1 awaited scripts.** The [page binding](../tools/libweb-probe/README.md#awaiting-promises)
 can retain up to sixteen LibJS Promises through collection and
-check their results after normal page turns. Keep the browser and
-page protocol pinned together. The browser owns cancellation on
-detach and replacement. Verify the SDK's real render hooks with
-the combined browser. Remote handles and nested results stay open.
+check their results after normal page turns. An already rejected
+Promise needs a current realm while the host marks it handled.
+Keep the browser and page protocol pinned together. The browser owns cancellation on
+detach and replacement. The static browser now passes the SDK's
+four-tab render pool. Keep checking rejection, teardown and
+capacity in both the facade and the browser. Remote handles and
+nested results stay open.
 
 **P1 desktop settings.** Pair the browser with the
 [static navigator binding](../tools/libweb-probe/README.md#desktop-settings)

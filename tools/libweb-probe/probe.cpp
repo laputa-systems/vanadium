@@ -50,6 +50,7 @@
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
 #    include <LibWeb/DOM/Element.h>
 #    include <LibWeb/DOM/RustFFI.h>
+#    include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
 #    include <LibWeb/Layout/Node.h>
 #    include <LibWeb/Layout/NodeArena.h>
 #    include <LibWeb/Layout/RenderDocument.h>
@@ -157,6 +158,7 @@ int lb_initialize()
     client->m_page = page.ptr();
 #ifdef LB_MANUAL_TICK
     page->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+    page->set_is_webdriver_active(true);
 #endif
     auto traversable = Web::HTML::LocalTraversableNavigable::create_a_new_top_level_traversable(page, nullptr, {});
     page->set_top_level_traversable(traversable);
@@ -313,7 +315,16 @@ static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, siz
     auto& document = *page->document;
     auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, input.release_value(),
         document.relevant_settings_object(), document.url());
-    int status = lb_read_script(*script, id, context, emit);
+    int status;
+    if (id) {
+        // LibJS needs a current realm when the host handles an already rejected Promise.
+        Web::HTML::TemporaryExecutionContext execution { document.relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+        status = lb_read_script(*script, id, context, emit);
+        if (status == 6)
+            return status;
+    } else {
+        status = lb_read_script(*script, id, context, emit);
+    }
     pump_requests();
     document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return status;

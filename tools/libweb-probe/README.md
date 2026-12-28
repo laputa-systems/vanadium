@@ -629,7 +629,10 @@ Use the static page with the browser's navigator binding. The host
 supplies the user agent, UTF-8 platform and preferred languages
 through `lb_identity`. The navigator reads the platform synchronously.
 The receiver copies the bytes before returning. The default is the
-donor's platform until the first update.
+donor's platform until the first update. The static headless host
+sets the page's WebDriver flag before running document scripts.
+The request fixture checks `navigator.webdriver` independently of
+the override values.
 
 The browser sends a complete desktop viewport, locale and time zone
 in [`Emulate`](../../crates/web-protocol/src/lib.rs). The page replies
@@ -655,7 +658,9 @@ Use the matching browser and [protocol](../../crates/web-protocol/src/lib.rs).
 `AwaitValue` runs one classic script. Immediate results follow the
 same rules as `lb_inspect`. A LibJS Promise gets a collector root
 and a rejection handler mark, following LibWeb's WebDriver binding.
-The facade checks the state without invoking user code or reading a
+Keep the page's execution context active until the mark is set.
+The rejection tracker needs a current realm even if the classic
+script has already returned. The facade checks the state without invoking user code or reading a
 `then` property. It releases the root on a terminal result. A pending
 reply keeps the root under the original request ID. Source, callback
 and output pointers are borrowed for one call only. The limit is
@@ -679,11 +684,18 @@ object registry in this interface.
 
 Run [lifetime](lifetime.cpp) in the static browser replay. It keeps
 a Promise across young and full collections, resolves a data object,
-polls the final result once and rejects stale operations. It fills
-all slots, checks that a refused script has no side effects, reuses
-a canceled slot and closes the page with all slots occupied.
+polls the final result once and rejects stale operations. It checks
+immediate and microtask rejections, including an object reason, then
+runs another script. It fills all slots, checks that a refused script
+never sets its global, reuses a canceled slot and closes the page with
+all slots occupied.
 See [host turns](requests.md#waiting-for-a-script-result) for the
 browser side.
+
+For `CollectGarbage`, call `lb_collect_garbage` between script calls
+on the open page's thread. It runs LibGC's full collection and
+memory return. The fixture exercises this entry point before polling
+a fulfilled Promise and checks that a closed page refuses it.
 
 ### Viewport and interaction
 

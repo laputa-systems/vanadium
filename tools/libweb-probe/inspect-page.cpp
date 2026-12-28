@@ -29,6 +29,14 @@ int lb_heap(lb_page* page, size_t* used, size_t* allocated)
     return 0;
 }
 
+int lb_collect_garbage(lb_page* page)
+{
+    if (!is_open_page(page))
+        return 1;
+    GC::Heap::the().collect_garbage_and_return_memory_to_system();
+    return 0;
+}
+
 int lb_versions(lb_page* page, uint64_t* tree, uint64_t* text)
 {
     auto* document = open_document(page);

@@ -212,6 +212,8 @@ int lb_versions(struct lb_page*, uint64_t* tree, uint64_t* text);
 int lb_counters(struct lb_page*, size_t* nodes, size_t* listeners);
 // Cell bytes allocated from blocks including local runs, and total block bytes.
 int lb_heap(struct lb_page*, size_t* used, size_t* allocated);
+// Collect the open page's heap on its owning thread, between script calls.
+int lb_collect_garbage(struct lb_page*);
 
 // --requests or --local-page. With the browser resource service, take up
 // to four concurrent same-origin GETs in serial order. Report a path and

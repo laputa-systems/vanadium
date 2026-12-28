@@ -293,6 +293,19 @@ int main(int argc, char** argv)
     EVAL("[!!seen.deref(),!!tokenSeen.deref(),delivered.sort().join(',')].join('|')", "false|false|plain,token");
     EVAL("for (const live of tokens) registry.register(key,'second',live);"
         "String(tokens.reverse().every(t=>registry.unregister(t)&&!registry.unregister(t)))", "true");
+    auto reject = [](void* state, uint16_t const* name, size_t, lb_field const* field) {
+        auto& count = *static_cast<unsigned*>(state);
+        return !count++ && !name && field->kind == LB_NUMBER && field->number == 42;
+    };
+    unsigned rejections = 0;
+    CHECK(lb_await(page, 21, INPUT("Promise.reject(42)"), &rejections, reject) == 5 && rejections == 1);
+    rejections = 0;
+    int status = lb_await(page, 22, INPUT("Promise.resolve().then(() => { throw 42 })"), &rejections, reject);
+    if (status == 3)
+        status = lb_poll_awaited(page, 22, &rejections, reject);
+    CHECK(status == 5 && rejections == 1);
+    CHECK(lb_await(page, 23, INPUT("Promise.reject({})"), &rejections, reject) == 4 && rejections == 1);
+    EVAL("'still live'", "still live");
     unsigned fields = 0;
     CHECK(lb_await(page, 0, INPUT("1"), &fields, inspect) == 1);
     CHECK(lb_inspect(page, INPUT("Promise.resolve(1)"), &fields, inspect) == 2 && fields == 0);
@@ -303,7 +316,8 @@ int main(int argc, char** argv)
     CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 3 && fields == 0);
     heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
     EVAL("finishProbe({x:42,y:'a'});delete window.finishProbe;'settled'", "settled");
-    heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_collect_garbage(nullptr) == 1);
+    CHECK(lb_collect_garbage(page) == 0);
     CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 0 && fields == 3);
     CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 1);
     CHECK(!lb_cancel_awaited(page, 2));
@@ -318,6 +332,7 @@ int main(int argc, char** argv)
     CHECK(lb_await(page, 20, INPUT("new Promise(() => {})"), &fields, inspect) == 3 && fields == 0);
     CHECK(pending_request_count() == 2);
     lb_close(page);
+    CHECK(lb_collect_garbage(page) == 1);
     CHECK(lb_poll_awaited(page, 20, &fields, inspect) == 1 && !lb_cancel_awaited(page, 20));
     CHECK(pending_request_count() == 0);
     heap.collect_garbage_and_return_memory_to_system();
