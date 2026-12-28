@@ -12,12 +12,45 @@ mod local {
     use libcompositing_rust::display_list::commands::CanvasId;
     use libcompositing_rust::display_list::raster_caches::RasterCaches;
     use libcompositing_rust::display_list::replay::{
-        ReplayCanvas, ReplayFrame, ReplaySelection, replay_display_list,
+        CompositedContexts, ReplayCanvas, ReplayFrame, ReplaySelection, ResolvedCompositedContext,
+        replay_display_list,
     };
     use libcompositing_rust::display_list::storage::DisplayListStorage;
     use libcompositing_rust::host::replay::FfiRasterPainter;
+    use libgfx_rust::{FloatMatrix4x4, FloatRect, IntRect};
     use libgfx_rust::font::FontHandle;
     use libgfx_rust::image_frame::ImageFrameHandle;
+
+    #[repr(C)]
+    pub struct ChildFrame {
+        id: u64,
+        surface: *mut c_void,
+        width: i32,
+        height: i32,
+    }
+
+    struct Children<'a>(&'a [ChildFrame]);
+
+    impl Children<'_> {
+        fn frame(&self, id: u64) -> Option<ResolvedCompositedContext> {
+            let child = self.0.iter().find(|frame| frame.id == id)?;
+            if child.surface.is_null() || child.width <= 0 || child.height <= 0 {
+                return None;
+            }
+            let rect = FloatRect::new(0., 0., child.width as f32, child.height as f32);
+            Some(ResolvedCompositedContext {
+                surface: child.surface,
+                content_rect: rect,
+                held_content_rect: rect,
+            })
+        }
+    }
+
+    impl CompositedContexts for Children<'_> {
+        fn resolve(&self, id: u64, _: FloatRect, _: &FloatMatrix4x4, _: IntRect) -> Option<ResolvedCompositedContext> {
+            self.frame(id)
+        }
+    }
 
     /// Replays a recording with its fonts and images synchronously. A whole-document
     /// capture starts at the origin. A viewport frame uses live scroll offsets.
@@ -29,7 +62,9 @@ mod local {
     /// scope. The caller exclusively lends a CPU painter with valid callbacks,
     /// context and target for this call. Register each borrowed Gfx::Font
     /// or Gfx::DecodedImageFrame under its ID with the painter or return
-    /// false. Callbacks must not reenter the document.
+    /// false. For every local frame, lend its live, flushed CPU
+    /// PaintingSurface and dimensions under its navigable ID until
+    /// replay returns. Callbacks must not reenter the document.
     // SAFETY: The probe owns this symbol and declares the same ABI in local-raster.cpp.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lb_local_raster_frame(
@@ -37,11 +72,13 @@ mod local {
         read: &BegunRead,
         painter: &mut FfiRasterPainter,
         whole_document: bool,
+        children: ak::Span<'_, ChildFrame>,
         resources: *mut c_void,
         add_font: unsafe extern "C" fn(*mut c_void, u64, *const c_void) -> bool,
         add_frame: unsafe extern "C" fn(*mut c_void, u64, *const c_void) -> bool,
     ) -> bool {
-        replay(host, read, painter, whole_document, |id, font| {
+        let children = Children(children.as_slice());
+        replay(host, read, painter, whole_document, &children, |id, font| {
             // SAFETY: The recording keeps the font live across the callback,
             // and the caller supplies the registration context for this call.
             unsafe { add_font(resources, id, font.as_raw()) }
@@ -56,6 +93,7 @@ mod local {
         read: &BegunRead,
         painter: &mut FfiRasterPainter,
         whole_document: bool,
+        children: &Children<'_>,
         mut register_font: impl FnMut(u64, &FontHandle) -> bool,
         mut register_frame: impl FnMut(u64, &ImageFrameHandle) -> bool,
     ) -> bool {
@@ -76,7 +114,7 @@ mod local {
             || !resources.vector_image_ids.is_empty()
             || !resources.video_sink_handles.is_empty()
             || resources.canvas_ids.iter().any(|id| local_canvas::surface(CanvasId(*id)).is_none())
-            || !resources.composited_context_ids.is_empty()
+            || resources.composited_context_ids.iter().any(|&id| children.frame(id).is_none())
         {
             return false;
         }
@@ -102,6 +140,7 @@ mod local {
         let scroll = host.scroll_state();
         let mut frame = ReplayFrame::unscrolled(0);
         frame.current_canvas_surface = &local_canvas::surface;
+        frame.composited_contexts = children;
         if !whole_document {
             frame.scroll_offsets = scroll.device_offsets();
         }

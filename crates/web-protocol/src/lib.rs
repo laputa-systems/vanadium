@@ -79,7 +79,8 @@
 //! commit. Only a final [FromPage::Loaded] or [FromPage::Failed] consumes it.
 //!
 //! The pending [Destination] determines how to consume the sealed body.
-//! A stylesheet or classic script carries UTF-8. An image carries encoded
+//! A stylesheet, classic script or child HTML document carries UTF-8.
+//! Child documents share the [MAX_HTML] limit. An image carries encoded
 //! bytes. The browser checks the response type before transferring them.
 //!
 //! The validators check pairs of messages. The embedder owns the pending
@@ -336,6 +337,8 @@ pub enum Destination {
     ClassicScript,
     /// A binary resource using the original document's loading authority.
     Image,
+    /// A child HTML document, bounded by the same limit as its parent.
+    ChildDocument,
 }
 
 /// A resource load cannot report a script exception or page cancellation.
@@ -702,11 +705,14 @@ impl ToPage {
     /// Match a browser resource response to the parser's pending [FromPage::Fetch].
     ///
     /// # Errors
-    /// Rejects invalid messages, wrong operations and mismatched commit IDs or serials.
+    /// Rejects invalid messages, oversized child documents, wrong operations and mismatched IDs or serials.
     pub fn validate_fetch_reply(&self, fetch: &FromPage) -> Result<(), Error> {
         self.attachment_len()?;
         fetch.attachment_len()?;
-        let FromPage::Fetch { id, serial, .. } = fetch else { return Err(Error::UnexpectedReply) };
+        let FromPage::Fetch { id, serial, destination, .. } = fetch else { return Err(Error::UnexpectedReply) };
+        if let (Destination::ChildDocument, Self::Fetched { bytes, .. }) = (destination, self) {
+            attachment(*bytes, MAX_HTML)?;
+        }
         match self {
             Self::Fetched { id: owner, serial: number, .. }
             | Self::FetchFailed { id: owner, serial: number, .. }

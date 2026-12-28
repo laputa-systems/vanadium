@@ -64,9 +64,12 @@ storage and execution limits. The fixture itself provides no confinement.
    supplies exactly one `lb_response` or `lb_network_error` for that serial.
    The loader discards a late answer after abort. A successful HTTP
    answer passes headers, a whole body (even if empty) and completion
-   to Fetch. The response has UTF-8 plain text and disables caching.
+   to Fetch. Text uses strict UTF-8. The static browser can also
+   return [binary Wasm](README.md#binary-wasm-responses). Both
+   formats disable caching.
 4. Take and live completions advance queued Core events and HTML tasks for
-   up to 32 turns per batch. Draining Core events alone left the XHR
+   up to 32 turns per batch outside initial loading. Draining Core
+   events alone left the XHR
    at ready state 1 after delivery. Explicit HTML turns run the load
    handler and the queued microtask. In the static build a take can run
    abort handlers. Check all taken serials after the last take and
@@ -140,6 +143,22 @@ filter, the first stylesheet tried to create a thread. Its test patch
 runs the work on the page thread and delivers the result through the
 existing deferred callback. The ten-tab Shadowdriver test exercises
 both resources through the browser's network service.
+
+## Child HTML
+
+The static host may answer `LB_CHILD_DOCUMENT` through the same
+callback while the page is committing. Wire destination 4 requires
+a matching commit ID and serial. Its attachment is bounded by
+`MAX_HTML` (1 MiB). The host checks the destination before returning
+HTML. The loader accepts only same-origin HTTP without credentials,
+query or fragment. A direct `srcdoc` uses the same byte limit without
+contacting the host.
+
+Only while opening the document does a successful synchronous
+resource fetch restart the 32-turn drain. Otherwise a run of
+parser-blocking scripts can leave an accepted child in its initial
+blank state. The host bounds fetches per commit. Tasks that make no
+progress fetching resources cannot extend this allowance.
 
 ## Resources observed
 

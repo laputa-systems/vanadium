@@ -382,8 +382,9 @@ journeys. Only the HTTP branch needs a host.
 
 The static navigation test must reject missing tables. Run
 `navigation --frame` and `navigation --missing-image` in separate
-processes with the page environment. The test client ends a child
-navigation it cannot serve and reports the document as unsupported.
+processes with the page environment. The client rejects a sandboxed
+`srcdoc` navigation and reports the document as unsupported. The
+positive script run reads the body and URL of an unsandboxed child.
 LibWeb needs an initialized resource loader even to reject a CSS
 image. The host installs no request client. A failed image still
 allows DOM reads. Neither test may publish a viewport or full-page
@@ -439,7 +440,29 @@ object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
 
-### Binary Wasm responses
+### Local child documents
+
+The static facade accepts the first replacement of a direct child's
+initial blank document under an HTTP parent. [Local navigation](local-child.h)
+checks the parent, initiator, active origin and sandbox flags. It passes
+an inline `srcdoc` or a [host response](requests.md#child-html)
+to LibWeb's navigation population and history executor. The queued
+operations capture a traced client and value IDs. They look up the
+target again and require the entry to match before applying it.
+Unsupported navigations still prevent capture. There is no separate
+frame process or cross-origin document access in this experiment.
+
+[Replay](local-raster.cpp) paints same-origin local viewports before
+their parent. The parent borrows the surfaces for one synchronous
+display list replay using the in-process navigable IDs. One capture
+admits up to 16 nonempty child surfaces, 8192 pixels per axis and
+2,097,152 child pixels in total across the tree. A missing surface
+or an unsupported context fails the capture. Keyboard input follows
+LibWeb's focused navigable after checking that its document is still
+local to the page origin. A click can therefore focus an input inside
+a frame without changing the top-level evaluation context.
+
+## Binary Wasm responses
 
 The asynchronous GET completion takes a response format. Match the
 browser's final MIME type before sending any bytes. Only an exact

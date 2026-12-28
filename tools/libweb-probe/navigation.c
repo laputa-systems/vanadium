@@ -75,7 +75,7 @@ static int incomplete_document(bool frame)
     CHECK(lb_initialize() == 0);
     CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
     struct lb_page* page = frame
-        ? lb_open(INPUT("<!doctype html><title>open</title><iframe srcdoc='example'></iframe>"))
+        ? lb_open(INPUT("<!doctype html><title>open</title><iframe sandbox srcdoc='example'></iframe>"))
         : lb_open(INPUT("<!doctype html><title>open</title><style>body{background:url(/unavailable.png)}</style><p>live</p>"));
     CHECK(page);
     static uint8_t result[LB_WIDTH * LB_HEIGHT * 4];
@@ -533,7 +533,14 @@ int main(int argc, char** argv)
     CHECK(size == 4 && !memcmp(result, "math", size));
 #ifdef LB_MANUAL_TICK
     static uint8_t markup[1 << 20];
-    CHECK(lb_eval(page, INPUT("let child=document.createElement('iframe');document.body.appendChild(child);"
+    CHECK(lb_eval(page, INPUT("let embedded=document.createElement('iframe');embedded.srcdoc='example';"
+        "document.body.appendChild(embedded);embedded.contentDocument.URL"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("about:blank") && !memcmp(result, "about:blank", size));
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_eval(page, INPUT("embedded.contentDocument.body.textContent+'|'+embedded.contentDocument.URL"),
+        result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("example|about:srcdoc") && !memcmp(result, "example|about:srcdoc", size));
+    CHECK(lb_eval(page, INPUT("embedded.remove();let child=document.createElement('iframe');document.body.appendChild(child);"
         "child.contentDocument.open();child.contentDocument.close();String(history.length)"), result, sizeof(result), &size) == 0);
     CHECK(size == 1 && *result == '1');
     CHECK(lb_serialize(page, markup, sizeof(markup), &size) == 0 && size > 0);

@@ -74,14 +74,22 @@ static bool initialized;
 static bool opened;
 
 #ifdef LB_MANUAL_TICK
-void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target, URL::URL const&, Utf16String id, Optional<Web::HTML::NavigationStartRequest>)
+#    include "local-child.h"
+
+void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target, URL::URL const& url, Utf16String id, Optional<Web::HTML::NavigationStartRequest> start)
 {
+    if (start.has_value() && start_child(*this, target, url, id, start.release_value()))
+        return;
     navigation_rejected = true;
     target.navigation_ended(id);
 }
 
 void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessId id, Web::HistoryOperationParameters parameters)
 {
+    if (auto* child = parameters.get_pointer<Web::FinalizeCrossDocumentNavigationHistoryOperationParameters>()) {
+        finish_child(*this, id, *child);
+        return;
+    }
     auto* update = parameters.get_pointer<Web::FinalizeSameDocumentNavigationHistoryOperationParameters>();
     if (!update || !active.traversable || !active.document) {
         navigation_rejected = true;
@@ -253,7 +261,7 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
         execute_script(*active.document, move(source));
     active.document->parse_html_from_a_string(input.value());
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    pump_requests();
+    pump_requests(true);
 #endif
     active.document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return &active;
@@ -523,6 +531,13 @@ int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units
     } else if (units || length || !((key >= 'a' && key <= 'z') || (key >= '0' && key <= '9') || key == ' ' || key == '\r')) {
         return 1;
     }
+    auto& target = page->document->page();
+    auto focused = target.hosted_focused_navigable();
+    if (!focused)
+        return 2;
+    GC::Root<Web::DOM::Document> document = focused->active_document();
+    if (!document || (document != page->document && !document->origin().is_same_origin(page->document->origin())))
+        return 2;
     int result;
     if (phase == LB_KEY_DOWN || phase == LB_KEY_UP) {
         auto code = static_cast<Web::UIEvents::KeyCode>(key >= 'a' && key <= 'z' ? key - 'a' + 'A' : key);
@@ -534,13 +549,12 @@ int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units
             .physical_key = code,
             .unmodified_key = code,
         };
-        auto& target = page->document->page();
         auto handled = phase == LB_KEY_DOWN ? target.handle_keydown(event) : target.handle_keyup(event);
         result = handled == Web::EventResult::Dropped ? 2 : 0;
     } else {
         if (phase == LB_KEY_RAW_DOWN)
-            Web::DOM::RustFFI::rust_html_note_keyboard_interaction(page->document.ptr());
-        result = lb_handle_keyboard(*page->document, phase, key, units, length);
+            Web::DOM::RustFFI::rust_html_note_keyboard_interaction(document.ptr());
+        result = lb_handle_keyboard(*document, phase, key, units, length);
     }
     pump_requests();
     return result;

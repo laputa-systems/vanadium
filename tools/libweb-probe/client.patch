@@ -11,7 +11,8 @@ See LICENSE.ladybird.
 -    virtual Queue<Web::QueuedInputEvent>& input_event_queue() override { VERIFY_NOT_REACHED(); }
 +    virtual Queue<Web::QueuedInputEvent>& input_event_queue() override { return m_input; }
      virtual void report_finished_handling_input_event(Web::PageId, u64, Web::EventResult) override { }
-     virtual Web::HTML::CrossProcessId allocate_cross_process_id() override { return { 1, m_next_cross_process_id++ }; }
+-    virtual Web::HTML::CrossProcessId allocate_cross_process_id() override { return { 1, m_next_cross_process_id++ }; }
++    virtual Web::HTML::CrossProcessId allocate_cross_process_id() override { return { Web::HTML::CrossProcessId::in_process_namespace_id, m_next_cross_process_id++ }; }
 -    virtual void request_frame() override { }
 +    virtual void request_frame() override { frame_requested = true; }
 +    virtual void request_navigation_start(Web::HTML::LocalNavigable&, URL::URL const&, Utf16String, Optional<Web::HTML::NavigationStartRequest>) override;

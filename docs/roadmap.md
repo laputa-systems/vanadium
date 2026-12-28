@@ -43,6 +43,14 @@ and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
+**C1 child documents.** The [page facade](../tools/libweb-probe/README.md#local-child-documents)
+now handles local child painting and focused keyboard input. The
+browser can supply a direct same-origin HTML child during commit
+using destination 4. Pair the page and browser revisions for this
+wire change. Keep sandboxed children, cross-origin frames and
+later network navigations outside this trial. The default engine
+and protected conformance ledgers are unchanged.
+
 **C1 software canvas.** The [static facade](../tools/libweb-probe/README.md#canvas-replay)
 can replay LibWeb's 2D commands on the page thread. The host supplies
 zeroed storage for snapshots and the JPEG encoder. The confined

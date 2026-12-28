@@ -657,7 +657,10 @@ fn fetch(serial: NonZeroU32, reference: &str) -> FromPage {
 fn parser_exchange_packets_and_closed_codes() {
     let id = ID;
     let serial = NonZeroU32::new(0xfedc_ba98).unwrap();
-    for (destination, code) in [(Destination::Style, 1), (Destination::ClassicScript, 2), (Destination::Image, 3)] {
+    for (destination, code) in [
+        (Destination::Style, 1), (Destination::ClassicScript, 2),
+        (Destination::Image, 3), (Destination::ChildDocument, 4),
+    ] {
         let request = FromPage::Fetch { id, serial, destination, reference: "é".into() };
         let mut packet = b"VP\x01\x02\x09\x01\0\0\0\0\0\0\0\x98\xba\xdc\xfe".to_vec();
         packet.extend([code, 2, 0, 0xc3, 0xa9]);
@@ -667,7 +670,7 @@ fn parser_exchange_packets_and_closed_codes() {
         assert_eq!(FromPage::decode(&packet), Ok(request));
         assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
         corruptions(&packet, FromPage::decode);
-        for invalid in [0, 4, 255] {
+        for invalid in [0, 5, 255] {
             packet[17] = invalid;
             assert_eq!(FromPage::decode(&packet), Err(Error::UnknownDestination(invalid)));
         }
@@ -772,6 +775,24 @@ fn binary_images_use_the_commit_serial_and_cannot_fetch_during_paint() {
     assert_eq!(response(serial).validate_fetch_reply(&fetch), Ok(()));
     assert_eq!(response(next).validate_fetch_reply(&fetch), wrong);
     assert_eq!(ToPage::FetchFailed { id, serial: next, reason: FetchFailure::Resource }.validate_fetch_reply(&fetch), wrong);
+}
+
+#[test]
+fn child_documents_must_fit_the_html_budget_and_belong_to_the_commit() {
+    let id = ID;
+    let serial = NonZeroU32::MIN;
+    let next = serial.checked_add(1).unwrap();
+    let child = FromPage::Fetch { id, serial, destination: Destination::ChildDocument, reference: "/frame".into() };
+    let parent = commit("/doc", 44);
+    assert_eq!(child.validate_fetch(&parent, serial), Ok(()));
+    assert_eq!(child.validate_fetch(&parent, next), Err(Error::UnexpectedReply));
+    assert_eq!(child.validate_fetch(&ToPage::Render { id, width: 20, height: 20 }, serial), Err(Error::UnexpectedReply));
+    let reply = |serial, bytes| ToPage::Fetched { id, serial, path: "/frame".into(), bytes };
+    assert_eq!(reply(serial, MAX_HTML as u32).validate_fetch_reply(&child), Ok(()));
+    let large = reply(serial, MAX_HTML as u32 + 1);
+    assert_eq!(large.validate_fetch_reply(&child), Err(Error::AttachmentTooLarge));
+    assert_eq!(large.validate_fetch_reply(&fetch(serial, "script.js")), Ok(()));
+    assert_eq!(reply(next, 0).validate_fetch_reply(&child), Err(Error::UnexpectedReply));
 }
 
 #[test]

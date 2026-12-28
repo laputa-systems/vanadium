@@ -2,17 +2,23 @@
 
 #include "probe.h"
 
+#ifdef LB_MANUAL_TICK
+#    include <AK/ByteBuffer.h>
+#    include <LibURL/Forward.h>
+#endif
+
 namespace Web::DOM {
 class Document;
 }
 
 void install_requests();
-void pump_requests();
+void pump_requests(bool loading = false);
 bool set_address(Web::DOM::Document&, const uint8_t*, size_t);
 bool is_open_page(lb_page*);
 Web::DOM::Document* open_document(lb_page*);
 void clear_requests();
 #ifdef LB_MANUAL_TICK
+bool fetch_child_html(URL::URL const&, ByteBuffer&);
 size_t pending_request_count();
 bool& frame_requested(Web::DOM::Document&);
 bool missing_image();

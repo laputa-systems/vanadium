@@ -54,6 +54,7 @@ Array<Optional<Pending>, 4> pending;
 Optional<URL::Origin> allowed_origin;
 constexpr auto loopback_name = "localhost"sv;
 lb_fetch fetch_resource;
+bool fetched_resource;
 #ifdef LB_MANUAL_TICK
 bool image_unavailable;
 lb_decode_png decode_png;
@@ -124,6 +125,7 @@ public:
                 complete(false, {}, "resource unavailable"sv, {});
                 return nullptr;
             }
+            fetched_resource = true;
             auto fields = HTTP::HeaderList::create();
             if (image)
                 fields->append({ "Content-Type", "image/png" });
@@ -219,15 +221,19 @@ bool ready(Web::HTML::EventLoop& loop)
 #endif
 }
 
-void pump()
+void pump(bool loading = false)
 {
     auto& loop = Web::HTML::main_thread_event_loop();
-    for (unsigned i = 0; i < 32; ++i) {
+    unsigned quiet = 0;
+    while (quiet < 32) {
+        fetched_resource = false;
         auto dispatched = Core::ThreadEventQueue::current().process();
         if (ready(loop))
             loop.process();
         else if (!dispatched)
             break;
+        // Only Commit can spend the browser's finite parser resource budget.
+        quiet = loading && fetched_resource ? 0 : quiet + 1;
     }
 }
 
@@ -308,9 +314,28 @@ void install_requests()
     pump();
 }
 
-void pump_requests()
+#ifdef LB_MANUAL_TICK
+bool fetch_child_html(URL::URL const& url, ByteBuffer& result)
 {
-    pump();
+    if (!fetch_resource || !allowed_origin.has_value()
+        || url.scheme() != "http"sv || !url.origin().is_same_origin(*allowed_origin)
+        || url.includes_credentials() || url.query().has_value() || url.fragment().has_value())
+        return false;
+    auto path = url.serialize_path();
+    Optional<ByteBuffer> body;
+    if (path.starts_with("//"sv)
+        || !fetch_resource(LB_CHILD_DOCUMENT, path.bytes().data(), path.length(), &body, copy_resource)
+        || !body.has_value() || body->size() > (1u << 20))
+        return false;
+    result = body.release_value();
+    fetched_resource = true;
+    return true;
+}
+#endif
+
+void pump_requests(bool loading)
+{
+    pump(loading);
 }
 
 void clear_requests()
