@@ -633,6 +633,11 @@ scroll offset before returning unsupported. The test rejects a 1×1
 viewport at row 400, accepts a short wide one, rejects a narrow tall
 one and checks that the original viewport can still be used. It also
 checks the render buffer size and rejects a click outside the client.
+On a live resize, keep the current client size while its gutters still
+have overflow. If a gutter becomes unnecessary, try the outer dimensions
+once before reserving gutters again. After removing tall content and
+shrinking a scrolled 8,192 pixel block the test requires the full client
+size, a zero horizontal offset and the original blank pixels.
 
 [scroll.c](scroll.c) compares the selected element with the light DOM
 snapshot and checks its bounds before and after scrolling. On a page

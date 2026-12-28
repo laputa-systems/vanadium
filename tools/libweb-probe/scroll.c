@@ -138,6 +138,17 @@ int main(void)
     lines.count = 0;
     CHECK(lb_fragments(page, text, &lines, append_line) == 0 && !lines.count);
     CHECK(lb_fragments(page, target.index, &lines, append_line) == 0 && !lines.count);
+    CHECK(lb_eval(page, INPUT("document.body.replaceChildren();'empty'"), result, sizeof(result), &n) == 0);
+    CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.client_width == 800 && m.client_height == 600);
+    CHECK(lb_render(page, viewport, sizeof(viewport), &n) == 0 && n == sizeof(viewport));
+    CHECK(lb_eval(page, INPUT("document.body.style.cssText='margin:0;width:8192px;height:1px';'wide'"), result, sizeof(result), &n) == 0);
+    CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.client_width == 800 && m.client_height == 585);
+    CHECK(lb_scroll(page, 400, 0) == 0);
+    CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.x == 400);
+    CHECK(lb_eval(page, INPUT("document.body.style.width='1px';'narrow'"), result, sizeof(result), &n) == 0);
+    CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.client_width == 800 && m.client_height == 600 && !m.x);
+    CHECK(lb_render(page, again, sizeof(again), &n) == 0 && n == sizeof(viewport));
+    CHECK(!memcmp(again, viewport, n));
     lb_close(page);
     puts("PASS scroll");
     return 0;

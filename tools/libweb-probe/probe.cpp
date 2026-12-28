@@ -330,13 +330,14 @@ int lb_viewport(lb_page* page, uint32_t width, uint32_t height, lb_metrics* metr
     };
     unsigned client_width = width;
     unsigned client_height = height;
-    if (width == page->width && height == page->height) {
-        client_width = view.viewport_size().width().to_int();
-        client_height = view.viewport_size().height().to_int();
+    bool reuse_gutters = width == page->width && height == page->height;
+    if (reuse_gutters) {
+        client_width = previous_size.width().to_int();
+        client_height = previous_size.height().to_int();
     }
 
-    // web-protocol reserves classic gutters. Reflow at most once for each
-    // axis. Keep a gutter until the outer viewport changes.
+    // web-protocol reserves classic gutters. Retry from the outer size
+    // once if a previous gutter no longer has overflow to accommodate.
     for (;;) {
         if (!client_width || !client_height)
             return 2;
@@ -352,6 +353,14 @@ int lb_viewport(lb_page* page, uint32_t width, uint32_t height, lb_metrics* metr
         auto rect = document.page().enclosing_device_rect(*overflow);
         auto content_width = max(client_width, static_cast<unsigned>(rect.width().value()));
         auto content_height = max(client_height, static_cast<unsigned>(rect.height().value()));
+        if (reuse_gutters && ((client_width < width && content_height == client_height)
+            || (client_height < height && content_width == client_width))) {
+            reuse_gutters = false;
+            client_width = width;
+            client_height = height;
+            continue;
+        }
+        reuse_gutters = false;
         if (content_height > client_height && client_width == width) {
             client_width = width > 15 ? width - 15 : 0;
             continue;
