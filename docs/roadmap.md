@@ -43,6 +43,17 @@ and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
+**P1 WebSocket protocol.** Direct Ladybird and Hydrogen agreed on a
+loopback upgrade, masked UTF-8 and binary frames, ping and pong,
+buffered bytes and close code 3000 with a reason. At Manganese
+`7bbe80a9` the page closed with 1006 before reaching the server.
+[Socket actions and events](../crates/web-protocol/src/socket.rs)
+now carry a document-local serial and up to 4,096 bytes in either
+direction inside the existing packet limit. Test with
+`cargo test -p web-protocol` inside both CPU and memory limits.
+The browser must check state and authority separately. Qualify
+the connected worker, rejection and teardown in the paired host.
+
 **P1 image policy.** The [static page](../tools/libweb-probe/README.md#static-page-experiment)
 reports a denied off-origin parser image to the browser without
 accepting bytes for it. Direct Ladybird loaded a second loopback

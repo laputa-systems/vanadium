@@ -60,6 +60,73 @@ fn corruptions<T: fmt::Debug + PartialEq>(packet: &[u8], decode: fn(&[u8]) -> Re
 }
 
 #[test]
+fn socket_turns_are_framed_and_directional() {
+    let id = ID;
+    let serial = NonZeroU64::MAX;
+    let take = ToPage::TakeRequest { id };
+    let close = || Some(SocketClose { code: 3000, reason: "bye".into() });
+    for action in [
+        SocketAction::Open("/room?x=//".into()), SocketAction::Text("é\0".into()), SocketAction::Binary(vec![0, 255]),
+        SocketAction::Close(None), SocketAction::Close(close()), SocketAction::Abort,
+    ] {
+        let message = FromPage::Socket { id, serial, action };
+        let mut bytes = message.encode().unwrap();
+        assert_eq!(FromPage::decode(&bytes).as_ref(), Ok(&message));
+        corruptions(&bytes, FromPage::decode);
+        assert_eq!(message.validate_reply(&take), Ok(()));
+        assert_eq!(message.validate_reply(&ToPage::Title { id }), Err(Error::UnexpectedReply));
+        bytes[13..21].fill(0);
+        assert_eq!(FromPage::decode(&bytes), Err(Error::ZeroSerial));
+    }
+    for event in [
+        SocketEvent::Opened, SocketEvent::Sent(0), SocketEvent::Text(String::new()), SocketEvent::Binary(vec![0, 255]),
+        SocketEvent::Closed(None), SocketEvent::Closed(close()), SocketEvent::Failed,
+    ] {
+        let message = ToPage::Socket { id, serial, event };
+        let mut bytes = message.encode().unwrap();
+        assert_eq!(ToPage::decode(&bytes).as_ref(), Ok(&message));
+        corruptions(&bytes, ToPage::decode);
+        assert_eq!(FromPage::Completed { id }.validate_reply(&message), Ok(()));
+        assert_eq!(FromPage::Completed { id: serial }.validate_reply(&message), Err(Error::UnexpectedReply));
+        bytes[13..21].fill(0);
+        assert_eq!(ToPage::decode(&bytes), Err(Error::ZeroSerial));
+    }
+}
+
+#[test]
+fn socket_data_and_close_limits_apply_in_both_directions() {
+    let action = |action| FromPage::Socket { id: ID, serial: ID, action };
+    let event = |event| ToPage::Socket { id: ID, serial: ID, event };
+    for path in ["", "//host", "/x//y", "ws://host/x", "/a#b", "/\\host", "/\n"] {
+        assert_eq!(action(SocketAction::Open(path.into())).encode(), Err(Error::InvalidReference));
+    }
+    let open = action(SocketAction::Open(format!("/{}", "x".repeat(MAX_REFERENCE - 1))));
+    assert_eq!(FromPage::decode(&open.encode().unwrap()), Ok(open));
+    let full = action(SocketAction::Binary(vec![255; MAX_SOCKET_MESSAGE]));
+    assert_eq!(FromPage::decode(&full.encode().unwrap()), Ok(full));
+    let text = event(SocketEvent::Text("é".repeat(MAX_SOCKET_MESSAGE / 2)));
+    assert_eq!(ToPage::decode(&text.encode().unwrap()), Ok(text));
+    assert_eq!(action(SocketAction::Text("x".repeat(MAX_SOCKET_MESSAGE + 1))).encode(), Err(Error::InvalidSocket));
+    assert_eq!(event(SocketEvent::Binary(vec![0; MAX_SOCKET_MESSAGE + 1])).encode(), Err(Error::InvalidSocket));
+    assert_eq!(event(SocketEvent::Sent(MAX_SOCKET_MESSAGE as u32 + 1)).encode(), Err(Error::InvalidSocket));
+    let close = |code, bytes| Some(SocketClose { code, reason: "x".repeat(bytes) });
+    assert!(event(SocketEvent::Closed(close(1001, 123))).encode().is_ok());
+    assert!(action(SocketAction::Close(close(4999, 123))).encode().is_ok());
+    assert_eq!(action(SocketAction::Close(close(1001, 0))).encode(), Err(Error::InvalidSocket));
+    assert_eq!(event(SocketEvent::Closed(close(1006, 0))).encode(), Err(Error::InvalidSocket));
+    assert_eq!(event(SocketEvent::Closed(close(1000, 124))).encode(), Err(Error::InvalidSocket));
+    let mut packet = action(SocketAction::Text("a".into())).encode().unwrap();
+    *packet.last_mut().unwrap() = 0xff;
+    assert_eq!(FromPage::decode(&packet), Err(Error::InvalidUtf8));
+    let mut packet = event(SocketEvent::Closed(close(3000, 0))).encode().unwrap();
+    packet[23..25].copy_from_slice(&1005u16.to_le_bytes());
+    assert_eq!(ToPage::decode(&packet), Err(Error::InvalidSocket));
+    let mut packet = event(SocketEvent::Sent(0)).encode().unwrap();
+    packet[3] = 2;
+    assert_eq!(FromPage::decode(&packet), Err(Error::UnknownTag(57)));
+}
+
+#[test]
 fn version_one_browser_packets() {
     let slot = WorldSlot::new(32).unwrap();
     let id = NonZeroU64::new(0x0807_0605_0403_0201).unwrap();
@@ -275,11 +342,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=51).contains(&tag) {
+        if !(1..=57).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=48).contains(&tag) {
+        if !matches!(tag, 1..=48 | 52..=56) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -564,6 +631,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         emulation(id),
         ToPage::AwaitValue { id, bytes: 0 },
         ToPage::NavigateFragment { id, bytes: 12 },
+        ToPage::Socket { id, serial: ID, event: SocketEvent::Opened },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
@@ -571,7 +639,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
             | ToPage::EvaluateByValue { .. } | ToPage::AwaitValue { .. } | ToPage::NavigateFragment { .. }
             | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. }
             | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Keyboard { .. } | ToPage::TakeRequest { .. }
-            | ToPage::Response { .. } | ToPage::NetworkError { .. });
+            | ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. });
         let expected = if can_run { Ok(()) } else { Err(Error::UnexpectedReply) };
         let storage = FromPage::LocalStorage { id, serial, request: StorageRequest::Length };
         assert_eq!(storage.validate_storage(parent, serial), expected, "{parent:?}");
@@ -599,6 +667,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Request { id, serial: ID, kind: RequestKind::Script, reference: "j".into() }, 13),
         (FromPage::Navigate { id, mode: NavigationMode::Push, reference: "/new".into() }, 13),
         (FromPage::Navigate { id, mode: NavigationMode::Replace, reference: "/replace".into() }, 13),
+        (FromPage::Socket { id, serial: ID, action: SocketAction::Open("/".into()) }, 13),
         (FromPage::Idle { id }, 13),
         (FromPage::WakeAfter { id, milliseconds: NonZeroU32::MAX }, 13),
         (FromPage::Completed { id }, 14),
@@ -631,7 +700,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     ] {
         for (i, request) in requests.iter().enumerate() {
             let outer = matches!((request, &reply), (ToPage::OuterHtml { .. }, FromPage::Serialized { .. }));
-            let completed_get = matches!((request, &reply), (ToPage::Response { .. } | ToPage::NetworkError { .. },
+            let completed = matches!((request, &reply), (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. },
                 FromPage::Completed { .. }));
             let scroll = matches!((request, &reply),
                 (ToPage::Scroll { .. } | ToPage::Reveal { .. }, FromPage::Viewport { .. }));
@@ -643,7 +712,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                 (ToPage::AwaitValue { .. } | ToPage::EvaluateWorldByValue { .. },
                     FromPage::ByValue { .. } | FromPage::ValueError { .. }));
             let baseline = matches!((request, &reply), (ToPage::ObserveChanges { .. }, FromPage::Snapshot { .. }));
-            let expected = if i == request_index || outer || completed_get || scroll || primitive || copied || baseline {
+            let expected = if i == request_index || outer || completed || scroll || primitive || copied || baseline {
                 Ok(())
             } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");

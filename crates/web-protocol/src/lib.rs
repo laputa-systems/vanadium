@@ -114,6 +114,7 @@ mod request;
 mod result;
 mod scroll;
 mod snapshot;
+mod socket;
 mod storage;
 mod utf16;
 mod wire;
@@ -144,6 +145,8 @@ pub use result::{
 #[doc(inline)]
 pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
+#[doc(inline)]
+pub use socket::{MAX_SOCKET_MESSAGE, SocketAction, SocketClose, SocketEvent};
 #[doc(inline)]
 pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -182,6 +185,7 @@ pub const MAX_PIXELS: usize = 2_097_152;
 pub const MAX_PACKET: usize = wire::HEADER + identity::MAX_PAYLOAD;
 const MAX_RESOURCE_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
 const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
+const _: () = assert!(wire::HEADER + 8 + 2 + MAX_SOCKET_MESSAGE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 
 const _: () = assert!(wire::HEADER + 1 + 2 + MAX_INSERT_TEXT <= MAX_RESOURCE_PACKET);
@@ -204,6 +208,7 @@ pub enum Error {
     UnknownStorageResult(u8),
     InvalidStorageLength,
     InvalidReference,
+    InvalidSocket,
     InvalidStatus,
     ZeroWakeDelay,
     InvalidCounters,
@@ -253,6 +258,7 @@ impl fmt::Display for Error {
             Self::UnknownStorageResult(code) => return write!(f, "unknown storage result {code}"),
             Self::InvalidStorageLength => "storage key count exceeds the limit",
             Self::InvalidReference => "invalid resource reference",
+            Self::InvalidSocket => "invalid WebSocket action or event",
             Self::InvalidStatus => "invalid response status",
             Self::ZeroWakeDelay => "zero page wake delay",
             Self::InvalidCounters => "invalid document counters",
@@ -464,10 +470,13 @@ pub enum ToPage {
     CookieFailed { id: NonZeroU64, serial: NonZeroU32, reason: CookieFailure },
     /// Complete the page's synchronous localStorage operation.
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
-    /// Advance page tasks and take one queued GET. Timer and frame callbacks
+    /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Navigate], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Navigate], [FromPage::Socket], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
+    /// Deliver one event to the named socket. The serial belongs to this
+    /// document and is independent of GET serials and command IDs.
+    Socket { id: NonZeroU64, serial: NonZeroU64, event: SocketEvent },
     /// Check a taken GET without completing it or authorizing any transfer.
     CheckRequest { id: NonZeroU64, serial: NonZeroU64 },
     /// Read the document node and listener counts without running script.
@@ -565,13 +574,16 @@ pub enum FromPage {
     /// recheck the target lifetime.
     /// No attachment or transfer serial. A new page replaces the old one.
     Navigate { id: NonZeroU64, mode: NavigationMode, reference: String },
-    /// No queued GET or scheduled work. Cancel any previous wake for this page.
+    /// Take a WebSocket action. Opening requires a fresh serial. Later
+    /// actions must match the same document and live socket.
+    Socket { id: NonZeroU64, serial: NonZeroU64, action: SocketAction },
+    /// No queued action or scheduled work. Cancel any previous wake for this page.
     Idle { id: NonZeroU64 },
-    /// No queued GET. Ask the browser to send [ToPage::TakeRequest] again after
+    /// No queued action. Ask the browser to send [ToPage::TakeRequest] again after
     /// a relative delay. This replaces any earlier hint for this document.
     /// The browser owns the clock, coalesces hints and may defer background work.
     WakeAfter { id: NonZeroU64, milliseconds: NonZeroU32 },
-    /// Acknowledge [ToPage::Response] or [ToPage::NetworkError].
+    /// Acknowledge [ToPage::Response], [ToPage::NetworkError] or [ToPage::Socket].
     Completed { id: NonZeroU64 },
     /// Echo the serial from [`ToPage::CheckRequest`] with the current state.
     RequestState { id: NonZeroU64, serial: NonZeroU64, state: RequestState },
@@ -615,6 +627,15 @@ fn frame_bytes(width: u32, height: u32) -> Result<usize, Error> {
     usize::try_from(area * 4).map_err(|_| Error::InvalidDimensions)
 }
 
+fn validate_relative_url(reference: &str) -> Result<(), Error> {
+    let path = reference.split_once('?').map_or(reference, |(path, _)| path);
+    if !path.starts_with('/') || path.contains("//") || reference.contains(['#', '\\'])
+        || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
+        return Err(Error::InvalidReference);
+    }
+    Ok(())
+}
+
 fn validate_path(path: &str) -> Result<(), Error> {
     if path.len() > MAX_PATH || !path.starts_with('/') || path.contains("//")
         || path.contains(['\\', '?', '#']) || path.chars().any(char::is_control)
@@ -630,7 +651,7 @@ impl ToPage {
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
-            | Self::Response { .. } | Self::NetworkError { .. })
+            | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. })
     }
 
     /// Return the request identifier.
@@ -646,7 +667,7 @@ impl ToPage {
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Emulate { id, .. }
             | Self::SetAddress { id, .. } | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
-            | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
+            | Self::Response { id, .. } | Self::Socket { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
@@ -741,6 +762,7 @@ impl ToPage {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
             }
+            Self::Socket { event, .. } => event.check().map(|()| None),
             Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
             | Self::Counters { .. } | Self::CheckRequest { .. }
             | Self::HeapUsage { .. } | Self::CollectGarbage { .. } | Self::SetIdentity { .. } => Ok(None),
@@ -785,7 +807,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
-            | Self::Request { id, .. } | Self::Navigate { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Navigate { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
@@ -864,10 +886,9 @@ impl FromPage {
             Self::LocalStorage { request, .. } => request.attachment_len(),
             Self::ReadCookie { .. } => Ok(None),
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
-            Self::Navigate { reference, .. } if !reference.starts_with('/')
-                || reference.split_once('?').map_or(reference.as_str(), |(path, _)| path).contains("//")
-                || reference.contains(['#', '\\']) => Err(Error::InvalidReference),
-            Self::Fetch { reference, .. } | Self::Request { reference, .. } | Self::Navigate { reference, .. } => {
+            Self::Socket { action, .. } => action.check().map(|()| None),
+            Self::Navigate { reference, .. } => validate_relative_url(reference).map(|()| None),
+            Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
                 }
@@ -938,9 +959,9 @@ impl FromPage {
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
-            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. }
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. } | Self::Socket { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
-            | (ToPage::Response { .. } | ToPage::NetworkError { .. }, Self::Completed { .. } | Self::Failed { .. })
+            | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })
             | (ToPage::DrainChanges { .. }, Self::Changes { .. } | Self::Failed { .. })
