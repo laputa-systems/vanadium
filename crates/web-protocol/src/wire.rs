@@ -21,6 +21,7 @@
 //! EvaluationPending and EvaluationCanceled have no payload.
 //! CreateWorld and WorldCreated carry a single slot byte. EvaluateWorld
 //! and EvaluateWorldByValue carry a slot byte and a u32 script byte count.
+//! PreloadWorld uses the same encoding before document commit.
 //! ValueError carries a single value failure code.
 //! Nested messages begin with a nonzero u32 serial. Fetch adds a destination
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
@@ -171,6 +172,7 @@ const LOCAL_FRAMES: u8 = 76;
 const RETAIN: u8 = 77;
 const CALL_FUNCTION: u8 = 78;
 const RELEASE_OBJECT: u8 = 79;
+const PRELOAD_WORLD: u8 = 80;
 const LAYER: u8 = 73;
 
 const LOADED: u8 = 1;
@@ -740,6 +742,7 @@ impl ToPage {
             Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
             Self::OuterHtml { id, node } => word(Direction::To, OUTER_HTML, *id, *node),
             Self::Execute { id, bytes } => word(Direction::To, EXECUTE, *id, *bytes),
+            Self::PreloadWorld { id, slot, bytes } => world_evaluation(PRELOAD_WORLD, *id, *slot, *bytes),
             Self::Preload { id, bytes } => word(Direction::To, PRELOAD, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
@@ -965,6 +968,9 @@ impl ToPage {
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
             OUTER_HTML => Self::OuterHtml { id, node: reader.number()? },
             EXECUTE => Self::Execute { id, bytes: reader.number()? },
+            PRELOAD_WORLD => Self::PreloadWorld {
+                id, slot: WorldSlot::new(reader.byte()?)?, bytes: reader.number()?,
+            },
             PRELOAD => Self::Preload { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },

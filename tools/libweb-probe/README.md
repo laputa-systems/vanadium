@@ -367,6 +367,16 @@ extra script and an extra code unit. It then opens at both limits.
 LibWeb runs the scripts before parsing and preserves a microtask
 and the next script after an exception.
 
+The static facade takes a world number with each source span. Zero
+selects the page. Slots 1 through 32 use LibWeb's wrapper worlds as
+in [the donor's content script loader](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Libraries/LibWeb/WebExtensions/ContentScripts.cpp).
+The browser assigns one slot per isolated extension and matches the
+committed URL. The page gets neither a filesystem path nor extension
+permissions. The script test shares a document event across two
+isolated worlds, checks that scripts in one world share globals and
+wrapper properties and verifies that the page and the other world
+cannot see them. Slot 33 invalidates the whole batch.
+
 The facade installs each document in a fresh page. Before any
 preload can run it puts the document URL and origin on that page's
 active history entry and initializes the Navigation API from this

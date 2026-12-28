@@ -109,31 +109,44 @@ static int document_scripts(void)
 {
     CHECK(lb_initialize() == 0);
     CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
-    const struct lb_span malformed[] = {
-        { INPUT("var leaked = true") }, { INPUT("\xff") },
+    const struct lb_preload malformed[] = {
+        { { INPUT("var leaked = true") }, 0 }, { { INPUT("\xff") }, 0 },
     };
     CHECK(!lb_open_with_scripts(INPUT("empty"), NULL, 1));
     CHECK(!lb_open_with_scripts(INPUT("empty"), malformed, 2));
-    struct lb_span scripts[129] = {
-        { INPUT("var entry = navigation.currentEntry;"
+    struct lb_preload scripts[129] = {
+        { { INPUT("var entry = navigation.currentEntry;"
             "var firstURL = entry && entry.index === 0 && navigation.entries().length === 1"
             " && entry === navigation.entries()[0] && history.length === 1 && entry.url;"
-            "var seen = document.documentElement ? 'wrong' : 'empty'; queueMicrotask(()=>seen+='M')") },
-        { INPUT("seen += 'B'; throw 2") },
-        { INPUT("") },
-        { INPUT("seen += 'C'") },
+            "var seen = document.documentElement ? 'wrong' : 'empty'; queueMicrotask(()=>seen+='M')") }, 0 },
+        { { INPUT("seen += 'B'; throw 2") }, 0 },
+        { { INPUT("") }, 0 },
+        { { INPUT("seen += 'C'") }, 0 },
+#ifdef LB_MANUAL_TICK
+        { { INPUT("document.marker = 'a'; self.localValue = 'i'") }, 1 },
+        { { INPUT("document.addEventListener('probe', () => document.body.id = [document.marker, localValue, typeof seen].join('/'))") }, 1 },
+        { { INPUT("document.addEventListener('probe', () => document.body.className = [typeof document.marker, typeof localValue].join('/'))") }, 32 },
+#endif
     };
+#ifdef LB_MANUAL_TICK
+    size_t first_empty = 7;
+    scripts[5].world = 33;
+    CHECK(!lb_open_with_scripts(INPUT("empty"), scripts, first_empty));
+    scripts[5].world = 1;
+#else
+    size_t first_empty = 4;
+#endif
     static uint8_t padding[(1u << 19) + 1];
     memset(padding, ' ', sizeof(padding));
-    for (size_t i = 4; i < 129; ++i)
-        scripts[i] = (struct lb_span) { INPUT("") };
+    for (size_t i = first_empty; i < 129; ++i)
+        scripts[i] = (struct lb_preload) { { INPUT("") }, 0 };
     CHECK(!lb_open_with_scripts(INPUT("empty"), scripts, 129));
     size_t available = sizeof(padding) - 1;
-    for (size_t i = 0; i < 4; ++i)
-        available -= scripts[i].length;
-    scripts[4] = (struct lb_span) { padding, available + 1 };
+    for (size_t i = 0; i < first_empty; ++i)
+        available -= scripts[i].source.length;
+    scripts[first_empty] = (struct lb_preload) { { padding, available + 1 }, 0 };
     CHECK(!lb_open_with_scripts(INPUT("empty"), scripts, 128));
-    scripts[4].length = available;
+    scripts[first_empty].source.length = available;
     struct lb_page* page = lb_open_with_scripts(INPUT("<!doctype html><script>seen += 'P'</script>"), scripts, 128);
     CHECK(page);
     uint8_t url[96];
@@ -153,6 +166,10 @@ static int document_scripts(void)
     CHECK(lb_eval(page, INPUT("typeof leaked === 'undefined' ? seen : 'leak'"), result, sizeof(result), &n) == 0);
     CHECK(n == strlen("emptyMBCPAD") && !memcmp(result, "emptyMBCPAD", n));
 #ifdef LB_MANUAL_TICK
+    CHECK(lb_eval(page, INPUT("document.dispatchEvent(new Event('probe'));"
+        "String(document.body.id === 'a/i/undefined' && document.body.className === 'undefined/undefined'"
+        " && !document.marker && !self.localValue)"), result, sizeof(result), &n) == 0);
+    CHECK(n == 4 && !memcmp(result, "true", 4));
     CHECK(lb_eval(page, INPUT("var link = document.createElement('a'), changes = [];"
         "addEventListener('hashchange', e => changes.push(e.newURL));"
         "link.href = '#review'; document.body.appendChild(link); link.click(); location.hash"),
@@ -196,7 +213,7 @@ static int document_scripts(void)
     CHECK(lb_capture(page, LB_WIDTH, LB_HEIGHT, pixels, sizeof(pixels), &length) == 2 && !length);
 #endif
     lb_close(page);
-    CHECK(lb_execute(page, scripts[0]) == 1);
+    CHECK(lb_execute(page, scripts[0].source) == 1);
     puts("PASS document-start scripts");
     return 0;
 }

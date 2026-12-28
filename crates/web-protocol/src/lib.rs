@@ -53,7 +53,8 @@
 //!
 //! # Isolated worlds
 //!
-//! After commit the browser selects unused [WorldSlot] numbers. The receiver
+//! The browser may reserve a [WorldSlot] at commit with [ToPage::PreloadWorld].
+//! After commit it selects unused numbers for [ToPage::CreateWorld]. The receiver
 //! tracks creation for the live document, rejects duplicate creation and
 //! evaluation in absent slots, and discards slots with the document. The
 //! codec only checks the number and request pairing. Use a distinct request
@@ -496,6 +497,10 @@ pub enum ToPage {
     /// Install one main-world initialization script before commit. Supply
     /// a sealed UTF-16LE attachment, even if the script is empty.
     Preload { id: NonZeroU64, bytes: u32 },
+    /// Queue one initialization script in a browser-selected isolated world.
+    /// Equal slots within the batch share one world. The attachment and
+    /// aggregate limits are the same as for [ToPage::Preload].
+    PreloadWorld { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
     /// Reply with a decoded origin-relative path and one sealed body.
     Fetched { id: NonZeroU64, serial: NonZeroU32, path: String, bytes: u32 },
     /// Reply without an attachment. The commit remains pending.
@@ -613,7 +618,7 @@ pub enum FromPage {
     KeyboardProcessed { id: NonZeroU64 },
     /// A matching element number or no match. No attachment in either case.
     Selected { id: NonZeroU64, node: Option<NonZeroU32> },
-    /// Acknowledge [ToPage::Preload] without an attachment or execution result.
+    /// Acknowledge [ToPage::Preload] or [ToPage::PreloadWorld] without an attachment or execution result.
     Prepared { id: NonZeroU64 },
     /// A nonempty UTF-8 reference without control characters. The page
     /// supplies neither an origin nor a base URL. The ID names the commit.
@@ -750,7 +755,8 @@ impl ToPage {
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
             | Self::Snapshot { id } | Self::LocalFrames { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
-            | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
+            | Self::Preload { id, .. } | Self::PreloadWorld { id, .. }
+            | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
         }
     }
 
@@ -832,7 +838,7 @@ impl ToPage {
             Self::Retain { bytes, .. }
             | Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. } | Self::AwaitValue { bytes, .. }
             | Self::EvaluateWorld { bytes, .. } | Self::EvaluateWorldByValue { bytes, .. }
-            | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
+            | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } | Self::PreloadWorld { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
             Self::SetAddressWithReferrer { bytes: 0, .. }
@@ -1091,7 +1097,7 @@ impl FromPage {
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
-            | (ToPage::Preload { .. }, Self::Prepared { .. } | Self::Failed { .. })
+            | (ToPage::Preload { .. } | ToPage::PreloadWorld { .. }, Self::Prepared { .. } | Self::Failed { .. })
             | (ToPage::Title { .. }, Self::Title { .. } | Self::Failed { .. })
             | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Render { .. } | ToPage::Capture { .. }, Self::Failed { .. })

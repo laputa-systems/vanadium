@@ -33,6 +33,9 @@
 #include <Tests/LibWeb/TestPageClient.h>
 #ifdef LB_MANUAL_TICK
 #    include "service.h"
+#    include <LibURL/RustIntegration.h>
+#    include <LibWeb/Bindings/WrapperWorld.h>
+#    include <LibWeb/HTML/Window.h>
 #endif
 #include <LibCore/EventLoop.h>
 #include <LibGC/HeapRegion.h>
@@ -371,10 +374,31 @@ static Optional<Utf16String> script_source(lb_span source, size_t remaining)
     return input;
 }
 
-static bool execute_script(Web::DOM::Document& document, Utf16String source)
+#ifdef LB_MANUAL_TICK
+// LibWeb/WebExtensions/ContentScripts.cpp selects an extension's world
+// through the Rust bindings. Content scripts use the page's origin here.
+extern "C" GC::Cell* web_bindings_realm_of_wrapper_world_for_window(Web::Bindings::Wrappable*, GC::ForeignCell&);
+extern "C" bool web_bindings_wrapper_world_origin_is_decided(GC::ForeignCell&);
+extern "C" void web_bindings_decide_wrapper_world_origin(GC::ForeignCell&, URL::FFI::FfiOrigin const*);
+#endif
+
+static bool execute_script(Web::DOM::Document& document, Utf16String source, uint8_t slot = 0)
 {
+    GC::Ptr<GC::Cell> realm;
+#ifdef LB_MANUAL_TICK
+    if (slot) {
+        auto& world = Web::Bindings::extension_world(Utf16String::formatted("extension/{}", slot));
+        if (!web_bindings_wrapper_world_origin_is_decided(world))
+            web_bindings_decide_wrapper_world_origin(world, nullptr);
+        realm = web_bindings_realm_of_wrapper_world_for_window(document.window().ptr(), world);
+        VERIFY(realm);
+    }
+#else
+    VERIFY(!slot);
+#endif
     auto script = Web::HTML::ClassicScript::create("injected.js"sv, move(source),
-        document.relevant_settings_object(), document.url());
+        document.relevant_settings_object(), document.url(), 1, Web::HTML::ClassicScript::MutedErrors::No,
+        Web::HTML::ScriptRegistry::IsInlineSource::No, realm);
     return script->run();
 }
 
@@ -393,7 +417,7 @@ lb_page* lb_open(uint8_t const* html, size_t length)
     return lb_open_with_scripts(html, length, nullptr, 0);
 }
 
-lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const* scripts, size_t count)
+lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload const* scripts, size_t count)
 {
     if (!active.document || opened || !html || length > (1u << 20) || count > max_preloads || (count && !scripts))
         return nullptr;
@@ -403,7 +427,13 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
     Vector<Utf16String, max_preloads> preloads;
     auto remaining = max_script_units;
     for (size_t i = 0; i < count; ++i) {
-        auto source = script_source(scripts[i], remaining);
+#ifdef LB_MANUAL_TICK
+        if (scripts[i].world > 32)
+#else
+        if (scripts[i].world)
+#endif
+            return nullptr;
+        auto source = script_source(scripts[i].source, remaining);
         if (!source.has_value())
             return nullptr;
         remaining -= source->length_in_code_units();
@@ -427,8 +457,8 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_span const*
         lb_begin_loading(*active.document);
     }
 #endif
-    for (auto& source : preloads)
-        execute_script(*active.document, move(source));
+    for (size_t i = 0; i < count; ++i)
+        execute_script(*active.document, move(preloads[i]), scripts[i].world);
     active.document->parse_html_from_a_string(input.value());
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     pump_requests(true);

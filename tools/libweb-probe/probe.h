@@ -237,11 +237,17 @@ int lb_inspect_dedicated(const uint8_t* source, size_t length, void* context, lb
 // A zero delay means idle.
 int lb_step_dedicated(uint32_t* delay);
 
+// Slot zero runs in the page. Slots 1..32 select document-local wrapper
+// worlds on the static page. No slot conveys a browser permission.
+struct lb_preload {
+    struct lb_span source;
+    uint8_t world;
+};
 // As lb_open, but run the ordered UTF-8 scripts on the empty document
 // before parsing. Validate up to 128 scripts and a combined 524288
 // UTF-16 code units before changing the document. Borrow the spans
 // only until return. A throw does not prevent later scripts or parsing.
-struct lb_page* lb_open_with_scripts(const uint8_t* html, size_t length, const struct lb_span* scripts, size_t count);
+struct lb_page* lb_open_with_scripts(const uint8_t* html, size_t length, const struct lb_preload* scripts, size_t count);
 // Run UTF-8 source (at most 524288 UTF-16 code units) on the live
 // document, discarding its value. Borrow the span only during this call.
 // Return 0 on success, 1 on invalid input and 2 on a script exception.

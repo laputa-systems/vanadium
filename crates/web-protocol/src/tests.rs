@@ -556,6 +556,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x32\x01\x02\x03\x04\x05\x06\x07\x08\x01\0\0\0\0\0\0\0"[..], None),
         (ToPage::Execute { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x0a\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::PreloadWorld { id, slot, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x50\x01\x02\x03\x04\x05\x06\x07\x08\x20\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Preload { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x09\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::ObserveChanges { id }, &b"VP\x01\x01\x2a\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
@@ -698,7 +700,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=79) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=80) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
@@ -1401,6 +1403,9 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
 fn preloads_require_one_bounded_utf16_script_and_matching_acknowledgement() {
     assert_eq!((MAX_PRELOADS, MAX_SCRIPT), (128, 1 << 20));
     check_script_ack(|id, bytes| ToPage::Preload { id, bytes }, FromPage::Prepared { id: ID });
+    check_script_ack(|id, bytes| ToPage::PreloadWorld {
+        id, slot: WorldSlot::new(MAX_WORLDS).unwrap(), bytes,
+    }, FromPage::Prepared { id: ID });
 }
 
 #[test]
@@ -1442,7 +1447,8 @@ fn check_script_ack(request: fn(NonZeroU64, u32) -> ToPage, ack: FromPage) {
         assert_eq!(script(size).encode(), Err(error));
         assert_eq!(ack.validate_reply(&script(size)), Err(error));
         let mut packet = script(0).encode().unwrap();
-        packet[13..].copy_from_slice(&size.to_le_bytes());
+        let offset = packet.len() - 4;
+        packet[offset..].copy_from_slice(&size.to_le_bytes());
         assert_eq!(ToPage::decode(&packet), Err(error));
     }
     let wrong = Err(Error::UnexpectedReply);
@@ -3028,6 +3034,7 @@ fn isolated_slot_range_and_exact_creation_echo_apply_in_both_directions() {
             assert_eq!(FromPage::decode(&reply), Err(Error::InvalidWorldSlot), "slot {number}");
             for request in [
                 ToPage::CreateWorld { id, slot: first },
+                ToPage::PreloadWorld { id, slot: first, bytes: 0 },
                 ToPage::EvaluateWorld { id, slot: first, bytes: 0 },
                 ToPage::EvaluateWorldByValue { id, slot: first, bytes: 0 },
             ] {
