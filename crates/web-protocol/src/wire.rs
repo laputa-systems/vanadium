@@ -78,7 +78,8 @@
 //! nonzero u32 serial, nonzero u32 tab and u16-sized UTF-8 name or source.
 //! ExtensionResult (94) echoes the serial followed by u16-sized UTF-8 JSON.
 //! Get and set title (105/106), badge text (107/108) and background
-//! (109/110) carry a nonzero u32 serial and positive signed-range u32 tab.
+//! (109/110), and tab lookup (111) carry a nonzero u32 serial and
+//! positive signed-range u32 tab.
 //! Only setters append data. Text uses u16-sized UTF-8 and color is four
 //! straight RGBA bytes.
 //! All-frames file (95) and main-world file (96) use the same fields as
@@ -296,6 +297,7 @@ const GET_BADGE_TEXT: u8 = 107;
 const SET_BADGE_TEXT: u8 = 108;
 const GET_BADGE_BACKGROUND: u8 = 109;
 const SET_BADGE_BACKGROUND: u8 = 110;
+const GET_EXTENSION_TAB: u8 = 111;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1380,6 +1382,7 @@ impl FromPage {
             Self::TabAction { id, serial, tab, ref action } => {
                 use ExtensionAction::*;
                 let tag = match action {
+                    GetTab => GET_EXTENSION_TAB,
                     GetTitle => GET_ACTION_TITLE,
                     SetTitle(_) => SET_TITLE,
                     GetBadgeText => GET_BADGE_TEXT,
@@ -1393,7 +1396,7 @@ impl FromPage {
                 match action {
                     SetTitle(text) | SetBadgeText(text) => append_text(&mut out, text)?,
                     SetBadgeBackground(color) => out.extend_from_slice(color),
-                    GetTitle | GetBadgeText | GetBadgeBackground => {}
+                    GetTab | GetTitle | GetBadgeText | GetBadgeBackground => {}
                 }
                 out
             }
@@ -1559,10 +1562,11 @@ impl FromPage {
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
-            GET_ACTION_TITLE..=SET_BADGE_BACKGROUND => {
+            GET_ACTION_TITLE..=GET_EXTENSION_TAB => {
                 let serial = reader.serial()?;
                 let tab = NonZeroU32::new(reader.number()?).ok_or(Error::InvalidWorker)?;
                 let action = match tag {
+                    GET_EXTENSION_TAB => ExtensionAction::GetTab,
                     GET_ACTION_TITLE => ExtensionAction::GetTitle,
                     SET_TITLE => ExtensionAction::SetTitle(reader.text()?),
                     GET_BADGE_TEXT => ExtensionAction::GetBadgeText,

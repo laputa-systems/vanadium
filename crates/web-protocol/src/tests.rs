@@ -463,7 +463,7 @@ fn extension_actions_use_live_tab_numbers_and_bounded_values() {
     for (tag, action) in [
         (105, GetTitle), (106, SetTitle("π".into())), (107, GetBadgeText),
         (108, SetBadgeText(String::new())), (109, GetBadgeBackground),
-        (110, SetBadgeBackground([255, 35, 0, 255])),
+        (110, SetBadgeBackground([255, 35, 0, 255])), (111, GetTab),
     ] {
         let message = request(tab, action);
         let mut bytes = message.encode().unwrap();
@@ -996,7 +996,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=110) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=111) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

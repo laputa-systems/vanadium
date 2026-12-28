@@ -370,6 +370,7 @@ mod host_navigation {
         SetBadgeText = 8,
         GetBadgeBackground = 9,
         SetBadgeBackground = 10,
+        GetTab = 11,
     }
 
     enum ExtensionRoute {
@@ -403,6 +404,7 @@ mod host_navigation {
                         8 => TabCall::SetBadgeText,
                         9 if length == 0 => TabCall::GetBadgeBackground,
                         10 if length == 8 => TabCall::SetBadgeBackground,
+                        11 if length == 0 => TabCall::GetTab,
                         _ => return None,
                     };
                     Some(Self::Tab(tab, call))

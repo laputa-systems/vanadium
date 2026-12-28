@@ -689,7 +689,7 @@ pub enum FromPage {
     /// An installed worker requests execution in a tab. The browser checks
     /// permission, resolves the target and assigns the package's isolated world.
     InjectScript { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, script: ExtensionScript },
-    /// Access the extension's own per-tab state. Only the browser can identify the package.
+    /// Query a tab or its action. The browser identifies the package and filters visible fields.
     TabAction { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, action: ExtensionAction },
     /// Take a dedicated worker action. Only the owner may request a new worker.
     Worker { id: NonZeroU64, serial: NonZeroU64, action: WorkerAction },

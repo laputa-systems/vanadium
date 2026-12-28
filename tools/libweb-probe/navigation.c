@@ -445,7 +445,7 @@ static int extension_worker(void)
         " [0,7,'abc',tab,10], [1,7,'ON',tab,8], [0,7,'',tab,256]]) {"
         " try { post(...args); } catch (error) { if (error instanceof TypeError) continue; throw error; }"
         " throw new Error('accepted invalid extension route'); }"
-        "if (serial === 11) { post(0, 3, 'ON', tab, 8); post(0, 4, '', tab, 7); return; }"
+        "if (serial === 11) { post(0, 3, 'ON', tab, 8); post(0, 4, '', tab, 7); post(0, 5, '', tab, 11); return; }"
         "if (serial === 9) return post(0, 1, 'a.js', tab, 2);"
         "if (serial === 10) return post(0, 2, '() => 42', tab, 1);"
         "globalThis.answer(serial, json, post, tab); }") };
@@ -503,6 +503,7 @@ static int extension_worker(void)
     CHECK(lb_extension_request(11, 43, input, LB_MESSAGE));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 3 && tab == 43 && kind == 8 && !memcmp(result, "ON", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 4 && tab == 43 && kind == 7);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 5 && tab == 43 && kind == 11);
     CHECK(lb_extension_result(1, input) && lb_extension_result(2, (struct lb_span){ INPUT("") }));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 2);

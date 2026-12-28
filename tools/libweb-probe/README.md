@@ -480,6 +480,9 @@ getter or setter and its value. An eight-digit hex color at the
 facade becomes four RGBA bytes on the wire. The host checks the live
 tab and installed action. A successful setter receives JSON null, a
 getter receives a JSON string or color tuple, and denial is empty.
+Tab lookup uses kind 11 with an empty argument. The browser resolves
+the tab independently of any popup and filters the returned object
+using the caller's current grant. A missing tab rejects the request.
 
 When a packaged document calls `window.close()`, the facade reports
 a closing root once via `lb_take_popup_close`. Only the host can

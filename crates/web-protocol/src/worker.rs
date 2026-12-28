@@ -19,9 +19,10 @@ pub enum ExtensionScript {
     Function(String),
 }
 
-/// A worker request for the installed action on one browser tab.
+/// An installed worker operation on one browser tab.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExtensionAction {
+    GetTab,
     GetTitle,
     SetTitle(String),
     GetBadgeText,
