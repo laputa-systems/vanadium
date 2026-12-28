@@ -254,6 +254,15 @@ document commit can issue this request. The host checks the URL,
 status and MIME type. Resource paths still disallow queries. A binary
 body travels in the same sealed attachment as other resources.
 
+An absolute HTTP or HTTPS image URL from the parser reports a
+refused cross-origin request. The host can then tell the debugger
+which request was blocked. The hook strips the fragment, keeps
+the query and skips credentials. It cannot accept a body. The page
+always fails the image and the browser must independently enforce
+the origin boundary before preparing headers or contacting a peer.
+The two static `requests` runs send a URL with a query and fragment,
+try to supply bytes and check the failed image in the DOM.
+
 For a single PNG the page calls the installed Rust decoder synchronously
 and lends it the encoded bytes. A successful call transfers a local,
 size-sealed pixel file. The facade maps it as straight RGBA and hands

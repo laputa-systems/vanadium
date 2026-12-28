@@ -43,6 +43,14 @@ and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
+**P1 image policy.** The [static page](../tools/libweb-probe/README.md#static-page-experiment)
+reports a denied off-origin parser image to the browser without
+accepting bytes for it. Direct Ladybird loaded a second loopback
+origin. Its adapter rejected `Fetch.enable`. Hydrogen exposed the
+pause and honored the refusal. The paired Manganese trial blocked
+the transfer even on continue or fulfill. Shadowdriver's real
+unapproved-image test passed. Worker requests remain open.
+
 **P1 document navigation.** Hydrogen and direct Ladybird both
 reached the second page of the SDK's document lifecycle fixture.
 The embedded page stayed on the first. The static [page

@@ -14,13 +14,27 @@
     CHECK(n == sizeof(expected) - 1 && !memcmp(result, expected, n)); \
 } while (0)
 
+#ifdef LB_MANUAL_TICK
+static unsigned observed_images;
+static bool refused_bytes;
+#endif
+
 static bool reject_resource(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
 {
+#ifdef LB_MANUAL_TICK
+    static const char expected[] = "https://outside.example.invalid/image.png?q=1";
+    if (kind == LB_IMAGE) {
+        ++observed_images;
+        if (size == sizeof(expected) - 1 && !memcmp(path, expected, size))
+            refused_bytes = !emit(context, INPUT("not an image"));
+    }
+#else
     (void)kind;
     (void)path;
     (void)size;
     (void)context;
     (void)emit;
+#endif
     return false;
 }
 
@@ -85,8 +99,15 @@ static int overlap(bool named)
     } else {
         CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
     }
+#ifdef LB_MANUAL_TICK
+    struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"
+        "<img id=peer src='https://outside.example.invalid/image.png?q=1#section'>"));
+    CHECK(page && observed_images == 1 && refused_bytes);
+    EVAL("String(peer.complete && !peer.naturalWidth)", "true");
+#else
     struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"));
     CHECK(page);
+#endif
     EVAL("let replies = [], transfers = [];"
         "function start(i, url, method = 'GET') {"
         "  const req = transfers[i] = new XMLHttpRequest();"

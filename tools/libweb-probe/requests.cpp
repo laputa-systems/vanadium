@@ -113,12 +113,22 @@ public:
 #endif
         if (request.is_navigation_request() || request.method() != "GET"sv
             || !request.body().is_empty() || !request.url().has_value()
-            || !allowed_origin.has_value() || request.url()->includes_credentials()
-            || request.url()->scheme() != "http"sv || !request.url()->origin().is_same_origin(*allowed_origin)) {
+            || !allowed_origin.has_value() || request.url()->includes_credentials()) {
             complete(false, {}, "unsupported request"sv, {});
             return nullptr;
         }
-        auto path = request.url()->serialize_path();
+        auto const& url = *request.url();
+        if (url.scheme() != "http"sv || !url.origin().is_same_origin(*allowed_origin)) {
+            if (image && fetch_resource && !parser_finished && (url.scheme() == "http"sv || url.scheme() == "https"sv)) {
+                auto address = url.serialize(URL::ExcludeFragment::Yes);
+                auto bytes = address.bytes();
+                if (bytes.size() <= 4096)
+                    fetch_resource(LB_IMAGE, bytes.data(), bytes.size(), nullptr, [](void*, uint8_t const*, size_t) { return false; });
+            }
+            complete(false, {}, "unsupported request"sv, {});
+            return nullptr;
+        }
+        auto path = url.serialize_path();
         auto query = request.url()->query();
         auto live = LB_REQUEST_FETCH;
         if (fetch_resource && parser_finished) {
