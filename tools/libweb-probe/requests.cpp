@@ -50,7 +50,8 @@ struct Pending {
     bool aborted { false };
 };
 
-Array<Optional<Pending>, 4> pending;
+constexpr size_t max_in_flight = 4;
+Array<Optional<Pending>, 2 * max_in_flight> pending;
 Optional<URL::Origin> allowed_origin;
 constexpr auto loopback_name = "localhost"sv;
 lb_fetch fetch_resource;
@@ -369,11 +370,16 @@ int lb_take_request(lb_page* page, uint64_t* serial, uint8_t* path, size_t capac
 #endif
     pump();
     Pending* next = nullptr;
+    size_t in_flight = 0;
     for (auto& slot : pending) {
-        if (slot.has_value() && !slot->taken && (!next || slot->serial < next->serial))
+        if (!slot.has_value())
+            continue;
+        if (slot->taken)
+            ++in_flight;
+        else if (!next || slot->serial < next->serial)
             next = &slot.value();
     }
-    if (!next)
+    if (!next || in_flight >= max_in_flight)
         return 0;
     *written = next->path.bytes().size();
     if (*written > capacity)

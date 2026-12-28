@@ -96,7 +96,9 @@ static int overlap(bool named)
         "    if (i === 2) start(5, '/api/reload?item=tea'); };"
         "  req.send();"
         "}"
-        "for (let i=0; i<5; i++) start(i, '/api/items/' + i); 'sent'", "sent");
+        "for (let i=0; i<4; i++) start(i, '/api/items/' + i);"
+        "for (let i=20; i<24; i++) start(i, '/queued/' + i);"
+        "start(4, '/api/items/4'); 'sent'", "sent");
     CHECK(lb_take_request(page, &serial, result, 1, &n) == 3 && !serial && n == 12);
     for (unsigned i = 0; i < 4; ++i) {
         CHECK(lb_take_request(page, &ids[i], result, sizeof(result), &n) == 0);
@@ -109,11 +111,21 @@ static int overlap(bool named)
         "transfers[0].abort(); replies.join()", "4:error,0:abort");
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
     EVAL("replies.pop()", "13:error");
+    EVAL("transfers[21].abort(); transfers[23].abort(); replies.splice(-2).join()", "21:abort,23:abort");
     CHECK(lb_check_request(page, ids[0], &active) == 0 && !active);
     CHECK(lb_check_request(page, ids[1], &active) == 0 && active);
     CHECK(lb_response(page, ids[2], 200, LB_RESPONSE_TEXT, INPUT("tea")) == 0);
     CHECK(lb_response(page, ids[2], 200, LB_RESPONSE_TEXT, INPUT("duplicate")) == 1);
     CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial > ids[3]);
+    CHECK(n == strlen("/queued/20") && !memcmp(result, "/queued/20", n));
+    uint64_t waiting;
+    CHECK(lb_take_request(page, &waiting, result, sizeof(result), &n) == 0 && !waiting && !n);
+    CHECK(lb_network_error(page, serial) == 0);
+    CHECK(lb_take_request(page, &waiting, result, sizeof(result), &n) == 0 && waiting > serial);
+    CHECK(n == strlen("/queued/22") && !memcmp(result, "/queued/22", n));
+    CHECK(lb_response(page, waiting, 200, LB_RESPONSE_TEXT, INPUT("queued")) == 0);
+    EVAL("replies.splice(-2).join()", "20:error,22:queued");
+    CHECK(lb_take_request(page, &serial, result, sizeof(result), &n) == 0 && serial > waiting);
     CHECK(n == strlen("/api/reload?item=tea") && !memcmp(result, "/api/reload?item=tea", n));
     CHECK(lb_response(page, ids[0], 200, LB_RESPONSE_TEXT, INPUT("stale")) == 0);
     CHECK(lb_network_error(page, ids[0]) == 1);

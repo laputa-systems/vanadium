@@ -62,11 +62,16 @@ storage and execution limits. The fixture itself provides no confinement.
    the configured loopback origin are eligible. Without browser services,
    the standalone fixture accepts one outstanding GET to `/next` without
    a query or to `/stock` with a query starting with `item=` and at most
-   64 bytes long. With `lb_install_resources`, XHR and Fetch can use
-   up to four slots, matching the browser limit. Reject URL credentials,
+   64 bytes long. With `lb_install_resources`, XHR and Fetch can
+   submit up to eight requests. At most four are in flight, matching
+   the browser limit. Waiting requests retain their callbacks and
+   bounded paths. Reject URL credentials,
    repeated path separators and references exceeding 4096 bytes.
 3. `lb_take_request` copies the resolved path and supplies a nonzero
-   serial. `lb_check_request` reports whether it remains active. The host
+   serial. Offer the oldest waiting request first. An abort removes
+   an untaken request immediately. With four serials still held by
+   the browser, take returns zero until a completion frees a slot.
+   `lb_check_request` reports whether a taken request is active. The host
    supplies exactly one `lb_response` or `lb_network_error` for that serial.
    The loader discards a late answer after abort. A successful HTTP
    answer passes headers, a whole body (even if empty) and completion
@@ -118,8 +123,11 @@ localhost fixture turns it into a negative answer.
 
 The `--localhost` test repeats the overlap checks with a named
 origin. It also rejects a different port on the same host and an
-IP address on the same port. The `--overlap` test takes four requests, rejects the fifth, aborts
-one and delivers responses out of order. It checks a replacement
+IP address on the same port. The `--overlap` test fills eight slots,
+takes four requests, rejects the ninth and aborts two waiting
+requests and one active one. Both remaining queued requests must
+start in order before a new request from the load handler. The
+test delivers replies out of order and checks a replacement
 during abort at capacity, a replacement during load, a path with
 a query on either side of the 4096-byte limit and a network error
 after abort. Only the first completion consumes the aborted serial.

@@ -163,7 +163,7 @@ int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* wr
 // In --requests and --local-page, configure the freshly initialized
 // document before lb_open. Spans are borrowed only for this call.
 // The shared build requires the native platform. Accept one address,
-// either about:blank, an opaque
+// either about:blank with optional fragment, an opaque
 // data:text/html, document or a canonical credential-free HTTP URL
 // on exactly 127.0.0.1 or localhost. Return 0 for success and 1 for
 // unsupported values or an invalid lifecycle.
@@ -219,7 +219,8 @@ int lb_heap(struct lb_page*, size_t* used, size_t* allocated);
 int lb_collect_garbage(struct lb_page*);
 
 // --requests or --local-page. With the browser resource service, take up
-// to four concurrent same-origin GETs in serial order. Report a path and
+// to four concurrent same-origin GETs in serial order. Hold at most
+// eight requests including those already taken. Report a path and
 // optional query of at most 4096 bytes. Replies may arrive in any order.
 // Without that service allow one GET at a time to the fixture routes
 // /next (no query) or /stock (item= query of at most 64 bytes).

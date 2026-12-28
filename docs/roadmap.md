@@ -43,6 +43,14 @@ and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
+**P1 request queue.** Shadowdriver submits eight resources at once.
+An eight-GET comparison reached every path on Hydrogen and direct
+Ladybird. The embedded page dropped the last four. The [page
+loader](../tools/libweb-probe/requests.md) can now queue the next
+four while preserving four active browser transfers. Keep checking
+the real SDK's resource snapshot alongside queue cancellation,
+bounded overflow and late completion.
+
 **P1 awaited scripts.** The [page binding](../tools/libweb-probe/README.md#awaiting-promises)
 can retain up to sixteen LibJS Promises through collection and
 check their results after normal page turns. An already rejected
