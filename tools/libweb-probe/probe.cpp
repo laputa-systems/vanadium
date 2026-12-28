@@ -9,6 +9,8 @@
 #include <AK/ScopeGuard.h>
 #ifdef LB_MANUAL_TICK
 #    include <LibGC/BlockDescriptor.h>
+#    include <LibUnicode/Locale.h>
+#    include <LibUnicode/TimeZone.h>
 #    include <LibWeb/HTML/History.h>
 #    include <LibWeb/HTML/HistoryExecutor.h>
 #    include <LibWeb/Loader/ResourceLoader.h>
@@ -650,12 +652,61 @@ int lb_render(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
 #endif
 
 #ifdef LB_REQUESTS
+#ifdef LB_MANUAL_TICK
+extern "C" void lb_navigator_platform(void*, void (*)(void*, ReadonlyBytes));
+
+static String navigator_platform;
+static String emulated_locale;
+
+extern "C" void lb_navigator_platform(void* context, void (*receive)(void*, ReadonlyBytes))
+{
+    receive(context, navigator_platform.is_empty() ? Web::default_platform.bytes() : navigator_platform.bytes());
+}
+
+static void apply_locale()
+{
+    if (!emulated_locale.is_empty())
+        Unicode::set_default_locale_from_preferred_languages({ &emulated_locale, 1 });
+}
+
+int lb_emulate(uint32_t width, uint32_t height, lb_span locale, lb_span time_zone)
+{
+    if (!active.document || !active.traversable || !width || !height || static_cast<uint64_t>(width) * height > 2097152
+        || !locale.data || !locale.length || locale.length > 128 || !time_zone.data || !time_zone.length || time_zone.length > 128)
+        return 1;
+    auto name = StringView(locale.data, locale.length);
+    auto zone = StringView(time_zone.data, time_zone.length);
+    if (!name.is_ascii() || !zone.is_ascii() || !Unicode::is_locale_available(name))
+        return 1;
+    auto selected = String::from_utf8(name);
+    if (selected.is_error() || Unicode::set_current_time_zone(Utf16View::from_ascii(zone)).is_error())
+        return 1;
+    Web::Bindings::clear_javascript_system_time_zone_cache();
+    emulated_locale = selected.release_value();
+    apply_locale();
+    if (active.width != width || active.height != height) {
+        active.traversable->set_viewport_size({ static_cast<int>(width), static_cast<int>(height) });
+        active.width = width;
+        active.height = height;
+    }
+    return 0;
+}
+#endif
+
 int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_t count)
 {
-    if (!active.document || opened || !agent.data || !agent.length || agent.length > 4096
-        || !platform.data || platform.length > 256 || StringView(platform.data, platform.length) != Web::default_platform
+    if (!active.document || !agent.data || !agent.length || agent.length > 4096
+        || !platform.data || !platform.length || platform.length > 256
         || !languages || count == 0 || count > 32)
         return 1;
+#ifdef LB_MANUAL_TICK
+    auto selected = String::from_utf8(StringView(platform.data, platform.length));
+    if (selected.is_error())
+        return 1;
+#else
+    if (opened || StringView(platform.data, platform.length) != Web::default_platform)
+        return 1;
+#endif
     auto user_agent = String::from_utf8(StringView(agent.data, agent.length));
     if (user_agent.is_error())
         return 1;
@@ -669,10 +720,17 @@ int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_
             return 1;
         preferences.append(text.release_value());
     }
+#ifdef LB_MANUAL_TICK
+    navigator_platform = selected.release_value();
+#endif
     Web::update_loader_config([&](Web::LoaderConfig& config) {
         config.user_agent = user_agent.release_value();
         config.preferred_languages = move(preferences);
     });
+#ifdef LB_MANUAL_TICK
+    // Updating the preferred languages also resets LibUnicode's default locale.
+    apply_locale();
+#endif
     return 0;
 }
 

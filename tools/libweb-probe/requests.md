@@ -35,8 +35,10 @@ storage and execution limits. The fixture itself provides no confinement.
    aborts the first event loop microtask checkpoint at
    `Bindings/Rust/src/html/microtask_queue.rs:367`. The opt-in build
    installs the event loop plugin and initializes the agent directly.
-   Before `lb_open`, `lb_identity` installs the browser's user agent
-   and language preferences. The platform must match the native one.
+   Before `lb_open`, `lb_identity` installs the browser's user agent,
+   platform and language preferences. The shared build requires the
+   native platform. The [static page](README.md#desktop-settings)
+   accepts live changes between turns.
    `lb_address` accepts `about:blank`, a fresh opaque data document
    beginning with `data:text/html,` or a canonical credential-free
    HTTP URL on exactly `127.0.0.1` or `localhost`. The latter lets a

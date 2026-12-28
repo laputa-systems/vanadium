@@ -210,6 +210,8 @@ pub enum Error {
     InvalidHeapUsage,
     InvalidWorldSlot,
     InvalidIdentity(IdentityError),
+    /// A locale or time zone cannot be sent to the page.
+    InvalidEmulation,
     InvalidUtf8,
     InvalidPath,
     InvalidAddress,
@@ -254,6 +256,7 @@ impl fmt::Display for Error {
             Self::ZeroWakeDelay => "zero page wake delay",
             Self::InvalidCounters => "invalid document counters",
             Self::InvalidIdentity(error) => return error.fmt(f),
+            Self::InvalidEmulation => "invalid locale or time zone",
             Self::InvalidHeapUsage => "invalid heap usage",
             Self::InvalidWorldSlot => "invalid isolated world slot",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
@@ -467,6 +470,9 @@ pub enum ToPage {
     CollectGarbage { id: NonZeroU64 },
     /// Set effective navigator values before commit or on a loaded page.
     SetIdentity { id: NonZeroU64, identity: Identity },
+    /// Apply a desktop viewport, locale and time zone before scripts or between turns.
+    /// Each identifier contains 1 to 128 ASCII bytes. The page checks availability.
+    Emulate { id: NonZeroU64, width: u32, height: u32, locale: String, time_zone: String },
     /// Install the script-visible URL before commit from one sealed UTF-8 attachment.
     SetAddress { id: NonZeroU64, bytes: u32 },
     /// Complete a page-local request with HTTP status 200 through 599.
@@ -556,6 +562,8 @@ pub enum FromPage {
     GarbageCollected { id: NonZeroU64 },
     /// Acknowledge application of [`ToPage::SetIdentity`].
     IdentitySet { id: NonZeroU64 },
+    /// Acknowledge all settings in [`ToPage::Emulate`].
+    Emulated { id: NonZeroU64 },
     /// Acknowledge installation of [`ToPage::SetAddress`].
     AddressSet { id: NonZeroU64 },
     /// Read the current document's script-visible cookie string.
@@ -611,6 +619,7 @@ impl ToPage {
             | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Keyboard { id, .. }
             | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
+            | Self::Emulate { id, .. }
             | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. }
@@ -655,6 +664,16 @@ impl ToPage {
             Self::Capture { width, height, content_width, content_height, .. } => {
                 frame_bytes(*width, *height)?;
                 frame_bytes(*content_width, *content_height)?;
+                Ok(None)
+            }
+            Self::Emulate { width, height, locale, time_zone, .. } => {
+                frame_bytes(*width, *height)?;
+                if !(1..=128).contains(&locale.len()) || !(1..=128).contains(&time_zone.len())
+                    || !locale.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+                    || !time_zone.split('/').all(|part| !part.is_empty() && part.bytes().all(|b|
+                        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))) {
+                    return Err(Error::InvalidEmulation);
+                }
                 Ok(None)
             }
             Self::Render { width, height, .. } | Self::Boxes { width, height, .. }
@@ -738,6 +757,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
+            | Self::Emulated { id }
             | Self::AddressSet { id } | Self::LocalStorage { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
@@ -799,6 +819,7 @@ impl FromPage {
             | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::KeyboardProcessed { .. }
             | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
+            | Self::Emulated { .. }
             | Self::AddressSet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
                 if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
@@ -896,6 +917,7 @@ impl FromPage {
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
+            | (ToPage::Emulate { .. }, Self::Emulated { .. } | Self::Failed { .. })
             | (ToPage::SetAddress { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })

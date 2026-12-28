@@ -152,8 +152,8 @@ int lb_render(struct lb_page* page, uint8_t* output, size_t capacity, size_t* wr
 
 // In --requests and --local-page, configure the freshly initialized
 // document before lb_open. Spans are borrowed only for this call.
-// The host supplies a validated navigator identity. Platform must equal
-// the native platform. Accept one address, either about:blank, an opaque
+// The shared build requires the native platform. Accept one address,
+// either about:blank, an opaque
 // data:text/html, document or a canonical credential-free HTTP URL
 // on exactly 127.0.0.1 or localhost. Return 0 for success and 1 for
 // unsupported values or an invalid lifecycle.
@@ -170,7 +170,14 @@ struct lb_page* lb_open_with_scripts(const uint8_t* html, size_t length, const s
 // document, discarding its value. Borrow the span only during this call.
 // Return 0 on success, 1 on invalid input and 2 on a script exception.
 int lb_execute(struct lb_page*, struct lb_span source);
+// Copy validated UTF-8 spans on the page thread. The static page also
+// accepts changes between turns. A rejected update preserves all fields.
 int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_span* languages, size_t count);
+#ifdef LB_MANUAL_TICK
+// Copy one set of viewport and regional settings on the page thread.
+// Borrow both ASCII spans until return. Return 1 without changes on invalid input.
+int lb_emulate(uint32_t width, uint32_t height, struct lb_span locale, struct lb_span time_zone);
+#endif
 int lb_address(const uint8_t* address, size_t length);
 // Same output contract as lb_serialize, using the live document title.
 int lb_title(struct lb_page* page, uint8_t* output, size_t capacity, size_t* written);

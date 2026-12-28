@@ -172,7 +172,11 @@ int main(int argc, char** argv)
     struct lb_span platform = { INPUT("Linux x86_64") };
     struct lb_span languages[] = { { INPUT("fr-CA") }, { INPUT("en") } };
     CHECK(lb_identity(agent, platform, languages, 0) == 1);
+    struct lb_span invalid = { INPUT("\xff") };
+    CHECK(lb_identity(agent, invalid, languages, 2) == 1);
+#ifndef LB_MANUAL_TICK
     CHECK(lb_identity(agent, agent, languages, 2) == 1);
+#endif
     CHECK(lb_identity(agent, platform, languages, 2) == 0);
     CHECK(lb_address(INPUT("https://127.0.0.1:8000/")) == 1);
     CHECK(lb_address(INPUT("http://127.0.0.1@example.org/")) == 1);
@@ -180,9 +184,17 @@ int main(int argc, char** argv)
     CHECK(lb_address(INPUT("http://127.1:8000/")) == 1);
     CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
     CHECK(lb_address(INPUT("http://127.0.0.1:8000/")) == 1);
+#ifdef LB_MANUAL_TICK
+    struct lb_span us = { INPUT("en-US") };
+    struct lb_span utc = { INPUT("UTC") };
+    struct lb_span pacific = { INPUT("America/Los_Angeles") };
+    CHECK(lb_emulate(1920, 947, us, utc) == 0);
+#endif
     struct lb_page* page = lb_open(INPUT("<!doctype html><title>Initial</title><div id=x>start</div>"));
     CHECK(page);
+#ifndef LB_MANUAL_TICK
     CHECK(lb_identity(agent, platform, languages, 2) == 1);
+#endif
     CHECK(lb_title(page, result, sizeof(result), &n) == 0 && n == 7 && !memcmp(result, "Initial", n));
     EVAL("document.title='updated π'", "updated π");
     CHECK(lb_title(page, result, 3, &n) == 3 && n == 10);
@@ -190,6 +202,28 @@ int main(int argc, char** argv)
     EVAL("location.origin + ':' + document.URL", "http://127.0.0.1:8000:http://127.0.0.1:8000/menu");
     EVAL("navigator.userAgent + ':' + navigator.platform + ':' + navigator.languages.join(',')",
         "Browser/1:Linux x86_64:fr-CA,en");
+#ifdef LB_MANUAL_TICK
+    EVAL("[innerWidth, innerHeight, new Date(0).getTimezoneOffset()].join(',')", "1920,947,0");
+    CHECK(lb_emulate(640, 480, languages[0], pacific) == 0);
+    CHECK(lb_emulate(0, 480, us, utc) == 1);
+    CHECK(lb_emulate(640, 480, invalid, utc) == 1);
+    struct lb_span unknown = { INPUT("Mars/Olympus") };
+    CHECK(lb_emulate(800, 600, us, unknown) == 1);
+    struct lb_span next_agent = { INPUT("Browser/2") };
+    struct lb_span next_platform = { INPUT("MacIntel ★") };
+    CHECK(lb_identity(next_agent, next_platform, languages + 1, 1) == 0);
+    CHECK(lb_identity(agent, platform, &invalid, 1) == 1);
+    EVAL("let opts=Intl.DateTimeFormat().resolvedOptions();"
+        "[innerWidth, innerHeight, opts.locale, opts.timeZone, new Date(0).getTimezoneOffset(),"
+        "new Date(17000000000).getTimezoneOffset()].join(',')", "640,480,fr-CA,America/Los_Angeles,480,420");
+    CHECK(lb_emulate(800, 600, us, utc) == 0);
+    EVAL("[innerWidth,innerHeight,Intl.DateTimeFormat().resolvedOptions().locale,new Date(0).getTimezoneOffset()].join(',')",
+        "800,600,en-US,0");
+    EVAL("navigator.userAgent + ':' + navigator.platform + ':' + navigator.languages.join(',')",
+        "Browser/2:MacIntel ★:en");
+    CHECK(lb_identity(agent, platform, languages, 2) == 0);
+    EVAL("navigator.platform + ':' + navigator.language", "Linux x86_64:fr-CA");
+#endif
     EVAL("let target=document.getElementById('x'); let xhr;"
         "function send(path) { xhr=new XMLHttpRequest();"
         "xhr.onload=()=>{target.textContent=xhr.status+':'+xhr.responseText;"
@@ -289,6 +323,7 @@ int main(int argc, char** argv)
     CHECK(lb_next_wake(page, &delay) == 0 && (!delay || delay > 400));
 #endif
     lb_close(page);
+    CHECK(lb_identity(agent, platform, languages, 2) == 1);
 #ifdef LB_MANUAL_TICK
     CHECK(lb_next_wake(page, &delay) == 1);
 #endif

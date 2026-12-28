@@ -46,6 +46,8 @@
 //! count or byte count respectively. Other storage variants add no fields.
 //! SetIdentity carries u16-prefixed UTF-8 user agent and platform, then a u8
 //! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
+//! Emulate carries u32 width and height followed by u16-prefixed ASCII locale
+//! and time zone identifiers. Emulated is empty.
 //! SetAddress carries the u32 byte count of the UTF-8 address. AddressSet is empty.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
@@ -114,6 +116,7 @@ const DRAIN_CHANGES: u8 = 43;
 const DISABLE_CHANGES: u8 = 44;
 const KEYBOARD: u8 = 45;
 const WASM_RESPONSE: u8 = 46;
+const EMULATE: u8 = 47;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -155,6 +158,7 @@ const CHANGES: u8 = 37;
 const CHANGES_DISABLED: u8 = 38;
 const WAKE_AFTER: u8 = 39;
 const KEYBOARD_PROCESSED: u8 = 40;
+const EMULATED: u8 = 41;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -605,6 +609,14 @@ impl ToPage {
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
             Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
+            Self::Emulate { id, width, height, locale, time_zone } => {
+                let mut out = header(Direction::To, EMULATE, *id, 12 + locale.len() + time_zone.len());
+                out.extend_from_slice(&width.to_le_bytes());
+                out.extend_from_slice(&height.to_le_bytes());
+                append_text(&mut out, locale)?;
+                append_text(&mut out, time_zone)?;
+                out
+            }
             Self::SetIdentity { id, identity } => {
                 let mut out = header(Direction::To, SET_IDENTITY, *id, identity.payload_len());
                 identity.write(&mut out)?;
@@ -741,6 +753,9 @@ impl ToPage {
             GET_HEAP_USAGE => Self::HeapUsage { id },
             SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
+            EMULATE => Self::Emulate {
+                id, width: reader.number()?, height: reader.number()?, locale: reader.text()?, time_zone: reader.text()?,
+            },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
             RESPONSE | WASM_RESPONSE => Self::Response {
@@ -828,6 +843,7 @@ impl FromPage {
             Self::WriteCookie { id, serial, bytes } => pair(Direction::From, WRITE_COOKIE, id, serial.get(), bytes),
             Self::AddressSet { id } => header(Direction::From, ADDRESS_SET, id, 0),
             Self::IdentitySet { id } => header(Direction::From, IDENTITY_SET, id, 0),
+            Self::Emulated { id } => header(Direction::From, EMULATED, id, 0),
             Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
                 let ViewportMetrics { client_width, client_height, content_width, content_height, x, y } = metrics;
@@ -915,6 +931,7 @@ impl FromPage {
             WRITE_COOKIE => Self::WriteCookie { id, serial: reader.serial()?, bytes: reader.number()? },
             ADDRESS_SET => Self::AddressSet { id },
             IDENTITY_SET => Self::IdentitySet { id },
+            EMULATED => Self::Emulated { id },
             GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {
                 id,

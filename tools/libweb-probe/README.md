@@ -623,6 +623,31 @@ The [static replay](https://github.com/laputa-systems/manganese/blob/2b2e97ee/or
 runs the linked navigation test. The keyboard trial leaves modifiers, repeat, IME,
 shortcuts and platform key bindings open.
 
+### Desktop settings
+
+Use the static page with the browser's navigator binding. The host
+supplies the user agent, UTF-8 platform and preferred languages
+through `lb_identity`. The navigator reads the platform synchronously.
+The receiver copies the bytes before returning. The default is the
+donor's platform until the first update.
+
+The browser sends a complete desktop viewport, locale and time zone
+in [`Emulate`](../../crates/web-protocol/src/lib.rs). The page replies
+with `Emulated` for the same request only after `lb_emulate` accepts
+all fields. The viewport has the same pixel limit as capture. Each
+name fits in 128 ASCII bytes. The protocol checks the spelling and
+LibUnicode checks availability. Changing the time zone invalidates
+LibJS's cached system zone. Updating the navigator's languages
+reapplies the selected locale so Intl can differ from the navigator.
+These defaults are process-wide. This relies on the static page's
+single thread and one top-level document per process.
+
+Run the [request fixture](requests.c) in the static replay. It checks
+a pre-script viewport, subsequent sizing and JavaScript date offsets
+in winter and summer, a non-ASCII platform and restoration of UTC.
+A refused viewport, locale, zone or identity must preserve the prior
+values. Neither emulation nor identity may outlive the page.
+
 ### Viewport and interaction
 
 The viewport call uses LibWeb's layout overflow and scroll offsets.

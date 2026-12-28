@@ -6,6 +6,34 @@ fn identity() -> Identity {
     Identity::new("A".into(), "B".into(), vec!["fr".into(), "é".into()]).unwrap()
 }
 
+fn emulation(id: NonZeroU64) -> ToPage {
+    ToPage::Emulate { id, width: 800, height: 600, locale: "fr-CA".into(), time_zone: "UTC".into() }
+}
+
+#[test]
+fn emulation_rejects_invalid_identifiers_and_frame_limits() {
+    let request = |width, locale: &str, zone: &str| ToPage::Emulate {
+        id: ID, width, height: 600, locale: locale.into(), time_zone: zone.into(),
+    };
+    for width in [0, u32::MAX] {
+        assert_eq!(request(width, "en-US", "UTC").encode(), Err(Error::InvalidDimensions));
+    }
+    for value in ["", "a b", "a.b", "é", "a\0b", &"x".repeat(129)] {
+        assert_eq!(request(1, value, "UTC").encode(), Err(Error::InvalidEmulation));
+        assert_eq!(request(1, "en", value).encode(), Err(Error::InvalidEmulation));
+    }
+    assert_eq!(request(1, "en--US", "UTC").encode(), Err(Error::InvalidEmulation));
+    assert_eq!(request(1, "en", "America//Detroit").encode(), Err(Error::InvalidEmulation));
+    for zone in ["America/Los_Angeles", "Etc/GMT+1", &"x".repeat(128)] {
+        let change = request(1920, "en-US", zone);
+        assert_eq!(ToPage::decode(&change.encode().unwrap()), Ok(change));
+    }
+    let mut packet = emulation(ID).encode().unwrap();
+    *packet.last_mut().unwrap() = 0;
+    assert_eq!(ToPage::decode(&packet), Err(Error::InvalidEmulation));
+    assert_eq!(FromPage::Emulated { id: NonZeroU64::MAX }.validate_reply(&emulation(ID)), Err(Error::UnexpectedReply));
+}
+
 fn commit(path: &str, bytes: u32) -> ToPage {
     ToPage::Commit { id: ID, path: path.into(), bytes }
 }
@@ -60,6 +88,8 @@ fn version_one_browser_packets() {
         (ToPage::Counters { id }, &b"VP\x01\x01\x13\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::HeapUsage { id }, &b"VP\x01\x01\x1a\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::CollectGarbage { id }, &b"VP\x01\x01\x1b\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (emulation(id),
+            &b"VP\x01\x01\x2f\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\0\0\x58\x02\0\0\x05\0fr-CA\x03\0UTC"[..], None),
         (ToPage::SetIdentity { id, identity: identity() },
             &b"VP\x01\x01\x1d\x01\x02\x03\x04\x05\x06\x07\x08\x01\0A\x01\0B\x02\x02\0fr\x02\0\xc3\xa9"[..], None),
         (ToPage::SetAddress { id, bytes: 0x010203 },
@@ -139,6 +169,7 @@ fn version_one_page_packets() {
         (FromPage::HeapUsage { id, used: 0x0102_0304, allocated: 0x0807_0605 },
             &[24, 4, 3, 2, 1, 5, 6, 7, 8][..], None),
         (FromPage::GarbageCollected { id }, &[25][..], None),
+        (FromPage::Emulated { id }, &[41][..], None),
         (FromPage::IdentitySet { id }, &[26][..], None),
         (FromPage::AddressSet { id }, &[30][..], None),
         (FromPage::ByValue { id, bytes: 0x010203 }, &[32, 3, 2, 1, 0][..], Some(0x010203)),
@@ -227,11 +258,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=46).contains(&tag) {
+        if !(1..=47).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=40).contains(&tag) {
+        if !(1..=41).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -477,6 +508,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::ObserveChanges { id }, ToPage::DrainChanges { id }, ToPage::DisableChanges { id },
         ToPage::Keyboard { id, input: KeyboardInput::Up('a') },
         ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Wasm, bytes: 0 },
+        emulation(id),
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
@@ -531,6 +563,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Changes { id, bytes: 4 }, 36),
         (FromPage::ChangesDisabled { id }, 37),
         (FromPage::KeyboardProcessed { id }, 38),
+        (FromPage::Emulated { id }, 40),
         (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
@@ -584,6 +617,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                   FromPage::Viewport { id, metrics: metrics([1, 1, 1, 1, 0, 0]) },
                   FromPage::HeapUsage { id, used: 1, allocated: 2 }, FromPage::GarbageCollected { id },
                   FromPage::IdentitySet { id }, FromPage::AddressSet { id },
+                  FromPage::Emulated { id },
                   FromPage::ByValue { id, bytes: 8 }, FromPage::ValueError { id, reason: ValueFailure::Chain },
                   FromPage::Changes { id, bytes: 4 }, FromPage::ChangesDisabled { id },
                   FromPage::Snapshot { id, bytes: 100 }, FromPage::Selected { id, node: None },
@@ -838,6 +872,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::CollectGarbage { id },
         ToPage::Capture { id, width: 1, height: 1, content_width: 4, content_height: 3 },
         ToPage::SetIdentity { id, identity: identity() },
+        emulation(id),
         ToPage::SetAddress { id, bytes: 11 },
         ToPage::EvaluateByValue { id, bytes: 0 },
         ToPage::ContentQuads { id, width: 1, height: 1, node: 1 },
