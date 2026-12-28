@@ -123,6 +123,7 @@ impl FromPage {
         match self {
             Self::LocalStorage { id, serial, .. } | Self::ReadExtensionSetting { id, serial, .. }
             | Self::WriteExtensionSettings { id, serial, .. }
+            | Self::QueryActiveTab { id, serial } | Self::OpenExtensionOptions { id, serial }
                 if parent.can_run_script() && *id == parent.id() && *serial == expected_serial => Ok(()),
             _ => Err(Error::UnexpectedReply),
         }
@@ -147,6 +148,8 @@ impl ToPage {
             FromPage::LocalStorage { serial, request, .. } => (serial, result.answers(*request)),
             FromPage::ReadExtensionSetting { serial, .. } => (serial, matches!(result, Text { .. } | Missing | Denied | Limit | Internal)),
             FromPage::WriteExtensionSettings { serial, .. } => (serial, matches!(result, Done | Quota | Denied | Limit | Internal)),
+            FromPage::QueryActiveTab { serial, .. } => (serial, matches!(result, Text { .. } | Denied | Limit | Internal)),
+            FromPage::OpenExtensionOptions { serial, .. } => (serial, matches!(result, Done | Denied | Limit | Internal)),
             _ => return Err(Error::UnexpectedReply),
         };
         if *id != pending.id() || serial != expected || !accepted { return Err(Error::UnexpectedReply); }

@@ -18,6 +18,8 @@ pub(crate) mod host {
         Clear,
         ExtensionGet,
         ExtensionSet,
+        QueryActiveTab,
+        OpenExtensionOptions,
     }
 
     #[repr(C)]
@@ -93,7 +95,7 @@ pub(crate) mod host {
             let value = value.map(Utf16String::to_utf16).unwrap_or_default();
             let length = matches!(operation, Operation::Length);
             let optional = matches!(operation, Operation::Key | Operation::Get | Operation::ExtensionGet);
-            let needs_text = optional || matches!(operation, Operation::ReadCookie);
+            let needs_text = optional || matches!(operation, Operation::ReadCookie | Operation::QueryActiveTab);
             let request = Request {
                 operation, index,
                 key: key.as_ptr(), key_length: key.len(),
@@ -131,6 +133,14 @@ pub(crate) mod host {
 
         pub(crate) fn get(self, name: &Utf16String) -> WebIdlResult<Option<Utf16String>> {
             Ok(self.send(Operation::Get, 0, Some(name), None)?.1)
+        }
+
+        pub(crate) fn query_active_tab(self) -> WebIdlResult<Utf16String> {
+            self.send(Operation::QueryActiveTab, 0, None, None)?.1.ok_or_else(|| Exception::type_error("Missing tab list"))
+        }
+
+        pub(crate) fn open_extension_options(self) -> WebIdlResult<()> {
+            self.send(Operation::OpenExtensionOptions, 0, None, None).map(|_| ())
         }
 
         pub(crate) fn extension_get(self, key: &Utf16String) -> WebIdlResult<Option<Utf16String>> {

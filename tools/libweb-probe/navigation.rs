@@ -316,6 +316,26 @@ mod host_navigation {
         Status::Complete
     }
 
+    fn query_active_tab(vm: &Vm, _: &()) -> libjs_rust::api::ThrowCompletionOr<Value> {
+        use libjs_rust::api::{ErrorKind, PrimitiveString};
+        if vm.argument_count() == 0 && let Some(client) = crate::html::storage::host::client()
+            && let Ok(list) = client.query_active_tab()
+        {
+            return Ok(Value::from_string(PrimitiveString::create(vm, list)));
+        }
+        vm.throw_completion_with_utf16_message(ErrorKind::TypeError, ak::Utf16String::from_utf8("Active tab unavailable"))
+    }
+
+    fn open_extension_options(vm: &Vm, _: &()) -> libjs_rust::api::ThrowCompletionOr<Value> {
+        use libjs_rust::api::ErrorKind;
+        if vm.argument_count() == 0 && let Some(client) = crate::html::storage::host::client()
+            && client.open_extension_options().is_ok()
+        {
+            return Ok(Value::UNDEFINED);
+        }
+        vm.throw_completion_with_utf16_message(ErrorKind::TypeError, ak::Utf16String::from_utf8("Options unavailable"))
+    }
+
     fn extension_storage(vm: &Vm, _: &()) -> libjs_rust::api::ThrowCompletionOr<Value> {
         use ak::Utf16String;
         use libjs_rust::api::{ErrorKind, PrimitiveString};
@@ -352,10 +372,17 @@ mod host_navigation {
         if !install.is_function() { return install.is_undefined(); }
         let install = Root::new(vm, install);
         prepare_to_run_script(vm, &settings);
-        let send = NativeFunction::create(
-            vm, (), extension_storage, 1, &PropertyKey::from_utf8("storage"), Some(settings.realm()), None, None,
-        );
-        let result = call(vm, install.value(), Value::UNDEFINED, &[Value::from_object(send)]);
+        fn bind<'a, F>(vm: &'a Vm, name: &str, length: i32, callback: F) -> Root<'a, Value>
+        where F: Fn(&Vm, &()) -> libjs_rust::api::ThrowCompletionOr<Value> + 'static {
+            let function = NativeFunction::create(
+                vm, (), callback, length, &PropertyKey::from_utf8(name), Some(current_settings_object(vm).realm()), None, None,
+            );
+            Root::new(vm, Value::from_object(function))
+        }
+        let storage = bind(vm, "storage", 1, extension_storage);
+        let query = bind(vm, "queryActiveTab", 0, query_active_tab);
+        let options = bind(vm, "openOptionsPage", 0, open_extension_options);
+        let result = call(vm, install.value(), Value::UNDEFINED, &[storage.value(), query.value(), options.value()]);
         clean_up_after_running_script(vm, &settings);
         result.is_ok()
     }

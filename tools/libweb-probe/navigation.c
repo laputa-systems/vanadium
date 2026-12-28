@@ -71,6 +71,12 @@ static int32_t service(const struct lb_service_request* request, void* context, 
         return !request->key_length && request->value_length == sizeof(expected) / sizeof(*expected)
             && !memcmp(request->value, expected, sizeof(expected)) ? 0 : -5;
     }
+    case LB_QUERY_ACTIVE_TAB: {
+        const uint16_t json[] = { '[', ']' };
+        return !request->index && !request->key_length && !request->value_length && emit(context, json, 2) ? 0 : -5;
+    }
+    case LB_OPEN_EXTENSION_OPTIONS:
+        return !request->index && !request->key_length && !request->value_length ? 0 : -5;
     case LB_WRITE_COOKIE: return -4;
     default: return -5;
     }
@@ -390,7 +396,8 @@ static int extension_document(void)
     CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html")) == 0);
     CHECK(lb_install_services(service));
     const struct lb_preload scripts[] = {
-        { { INPUT("send => { globalThis.settings = () => {"
+        { { INPUT("(send, query, options) => { globalThis.action = () => query() === '[]' && options() === undefined;"
+                  "globalThis.settings = () => {"
                   "send(null, JSON.stringify({X:47,Y:0})); return send('absent') === undefined && JSON.parse(send('X')) === 47; }; }") }, 0 },
         { { INPUT("send => { globalThis.second = true; }") }, 0 },
     };
@@ -411,9 +418,11 @@ static int extension_document(void)
     CHECK(lb_take_request(page, &kind, &serial, result, sizeof(result), &n) == 0 && !serial && !n);
     CHECK(lb_eval(page, INPUT("document.title"), result, sizeof(result), &n) == 0);
     CHECK(extension_assets == 5 && n == 7 && !memcmp(result, "refused", n));
-    CHECK(lb_eval(page, INPUT("String(!globalThis.second && settings())"), result, sizeof(result), &n) == 0);
+    CHECK(lb_eval(page, INPUT("String(!globalThis.second && settings() && action())"), result, sizeof(result), &n) == 0);
     CHECK(n == 4 && !memcmp(result, "true", n));
     deny = true;
+    CHECK(lb_eval(page, INPUT("try { action(); 'missed' } catch (e) { e.name }"), result, sizeof(result), &n) == 0);
+    CHECK(n == 9 && !memcmp(result, "TypeError", n));
     CHECK(lb_eval(page, INPUT("try { settings(); 'missed' } catch (e) { e.name }"), result, sizeof(result), &n) == 0);
     CHECK(n == 9 && !memcmp(result, "TypeError", n));
     lb_close(page);

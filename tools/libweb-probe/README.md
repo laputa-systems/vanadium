@@ -398,13 +398,16 @@ import, a classic script and a measured CSS width.
 
 For a packaged extension document the browser supplies the first
 main-world preload. If it returns a function, the facade calls that
-function with a private storage callback. It reads by string key or sends
-one JSON object for an atomic update. Only this preload receives the
-callback. The browser must still validate every request on the
-extension storage channel, authorize the current document and
-choose the storage area. No renderer-supplied ID selects a package.
-The same check exercises a missing key, exact UTF-16 writes, reads,
-denial and a second preload whose return value must be ignored.
+function with three private callbacks. Storage reads by string key or
+sends one JSON object for an atomic update. Two argument-free calls
+request the active tab list or open the installed options page. These
+operations share the storage serial and byte budget. Only this preload
+receives the callbacks. The browser must authorize the current document
+on every request, choose the storage area, apply any active tab grant
+and select the options URL. The renderer supplies no package, tab ID
+or address. The same check exercises a missing key, exact UTF-16 writes,
+reads, both action callbacks, denial and a second preload whose return
+value must be ignored.
 
 After commit, `lb_create_world` accepts only unused slots.
 `lb_inspect_world` evaluates on the same document with a separate

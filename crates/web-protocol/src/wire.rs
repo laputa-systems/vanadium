@@ -62,6 +62,9 @@
 //! ReadCookie and CookieWritten carry only the serial.
 //! ReadExtensionSetting (82) and WriteExtensionSettings (83) carry a
 //! nonzero u32 storage serial and a u32 byte count for the key or JSON object.
+//! QueryActiveTab (84) and OpenExtensionOptions (85) carry only a nonzero
+//! u32 serial. They share storage's serial, reply and transfer budget.
+//! Success is Text (UTF-16LE JSON tab list) or Done respectively.
 //! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
 //! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
 //! u32 key then value byte counts. Length and Text results add a u32 key
@@ -242,6 +245,8 @@ const REGISTER_SERVICE: u8 = 62;
 const REGISTER_MODULE: u8 = 81;
 const READ_EXTENSION_SETTING: u8 = 82;
 const WRITE_EXTENSION_SETTINGS: u8 = 83;
+const QUERY_ACTIVE_TAB: u8 = 84;
+const OPEN_EXTENSION_OPTIONS: u8 = 85;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1173,6 +1178,8 @@ impl FromPage {
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
             Self::LocalStorage { id, serial, request } => request.packet(id, serial),
+            Self::QueryActiveTab { id, serial } => word(Direction::From, QUERY_ACTIVE_TAB, id, serial.get()),
+            Self::OpenExtensionOptions { id, serial } => word(Direction::From, OPEN_EXTENSION_OPTIONS, id, serial.get()),
             Self::ReadExtensionSetting { id, serial, bytes } => pair(Direction::From, READ_EXTENSION_SETTING, id, serial.get(), bytes),
             Self::WriteExtensionSettings { id, serial, bytes } => pair(Direction::From, WRITE_EXTENSION_SETTINGS, id, serial.get(), bytes),
             Self::ReadCookie { id, serial } => word(Direction::From, READ_COOKIE, id, serial.get()),
@@ -1367,6 +1374,8 @@ impl FromPage {
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
+            QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },
+            OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },
             READ_EXTENSION_SETTING => Self::ReadExtensionSetting { id, serial: reader.serial()?, bytes: reader.number()? },
             WRITE_EXTENSION_SETTINGS => Self::WriteExtensionSettings { id, serial: reader.serial()?, bytes: reader.number()? },
             LOCAL_STORAGE => Self::LocalStorage {

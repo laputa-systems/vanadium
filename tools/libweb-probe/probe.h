@@ -91,6 +91,8 @@ enum lb_service {
     LB_READ_COOKIE, LB_WRITE_COOKIE, LB_LENGTH, LB_KEY, LB_GET, LB_SET, LB_REMOVE, LB_CLEAR,
     // Extension reads supply only a key. Writes supply one JSON object in value.
     LB_EXTENSION_GET, LB_EXTENSION_SET,
+    // No arguments. Query emits one JSON array. Open returns no data.
+    LB_QUERY_ACTIVE_TAB, LB_OPEN_EXTENSION_OPTIONS,
 };
 struct lb_service_request {
     uint32_t operation;

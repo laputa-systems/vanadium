@@ -685,6 +685,11 @@ pub enum FromPage {
     /// Atomically set the entries in one sealed UTF-16LE JSON object.
     /// The renderer supplies neither an extension ID nor a web origin.
     WriteExtensionSettings { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
+    /// Query the active tab in the extension's current window. The browser
+    /// supplies public fields and applies the action grant to URL and title.
+    QueryActiveTab { id: NonZeroU64, serial: NonZeroU32 },
+    /// Focus or open the calling package's declared options document.
+    OpenExtensionOptions { id: NonZeroU64, serial: NonZeroU32 },
 }
 
 fn validate_node(number: u32) -> Result<(), Error> {
@@ -919,6 +924,7 @@ impl FromPage {
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
             | Self::ReadExtensionSetting { id, .. } | Self::WriteExtensionSettings { id, .. }
+            | Self::QueryActiveTab { id, .. } | Self::OpenExtensionOptions { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -997,7 +1003,7 @@ impl FromPage {
             Self::LocalStorage { request, .. } => request.attachment_len(),
             Self::ReadExtensionSetting { bytes, .. } | Self::WriteExtensionSettings { bytes, .. } =>
                 Utf16::Storage.attachment(*bytes),
-            Self::ReadCookie { .. } => Ok(None),
+            Self::ReadCookie { .. } | Self::QueryActiveTab { .. } | Self::OpenExtensionOptions { .. } => Ok(None),
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::RemoteFrame { action: FrameAction::Open { address, .. }, .. } => validate_navigation_url(address).map(|()| None),
             Self::RemoteFrame { .. } => Ok(None),
