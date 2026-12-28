@@ -327,6 +327,7 @@ is reused before claiming an incremental path.
   - `about:blank` and `srcdoc` inherit their creator's origin. A `blob:` document has the origin that created the blob. These stay in that process, also when the origin is opaque.
   - A sandboxed frame without `allow-same-origin` and a `data:` document get a new opaque origin, and so a new process, whatever their URL.
   - `document.domain` never widens access.
+- Script navigation proposes a destination. The browser derives the initiator from the current document and checks each hop. The static trial separates a same-origin path from a new HTTP origin on `127.0.0.1` or `localhost`. A different port changes origin even if it keeps the same site. Apply the browser's referrer policy to the network request and the new document before any script runs.
 - The page creates the first empty document of a same-origin frame itself and reports it, because a script may use it at once. The browser checks the report against the parent it knows.
 - A frame of another origin is a page process whose pixels its parent places.
 - A page process starts from the same program, gets one socket, and enters its sandbox before it reads a byte that the web controls. After that it cannot open files, connect, start programs, or map executable memory.

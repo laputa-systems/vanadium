@@ -34,6 +34,8 @@
 //! commit. The codec checks each packet independently of this phase and budget.
 //!
 //! [ToPage::SetAddress] supplies the browser's serialized URL for scripts.
+//! [ToPage::SetAddressWithReferrer] also installs the browser's filtered
+//! referrer for a script navigation, before any document-start script.
 //! The receiver must reject it once commit starts. The browser retains
 //! authority over resource requests and cookies. The [ToPage::Commit] path
 //! remains origin-relative and independent of this address.
@@ -477,7 +479,7 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Navigate], [FromPage::Socket], [FromPage::Worker], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
@@ -499,6 +501,9 @@ pub enum ToPage {
     Emulate { id: NonZeroU64, width: u32, height: u32, locale: String, time_zone: String },
     /// Install the script-visible URL before commit from one sealed UTF-8 attachment.
     SetAddress { id: NonZeroU64, bytes: u32 },
+    /// Install the sealed URL and a browser-selected HTTP referrer on the initial document.
+    /// The browser strips the fragment and limits cross-origin disclosure to the source origin.
+    SetAddressWithReferrer { id: NonZeroU64, bytes: u32, referrer: String },
     /// Push a fragment on the current document. The sealed URL must match
     /// the active address up to the fragment and include a '#' delimiter.
     NavigateFragment { id: NonZeroU64, bytes: u32 },
@@ -581,6 +586,10 @@ pub enum FromPage {
     /// recheck the target lifetime.
     /// No attachment or transfer serial. A new page replaces the old one.
     Navigate { id: NonZeroU64, mode: NavigationMode, reference: String },
+    /// A script requests a top-level GET at a different origin. The browser
+    /// parses the address, checks both origins and authorizes a new page.
+    /// The requesting page receives neither the response nor credentials.
+    NavigateUrl { id: NonZeroU64, mode: NavigationMode, address: String },
     /// Take a WebSocket action. Opening requires a fresh serial. Later
     /// actions must match the same document and live socket.
     Socket { id: NonZeroU64, serial: NonZeroU64, action: SocketAction },
@@ -607,7 +616,7 @@ pub enum FromPage {
     IdentitySet { id: NonZeroU64 },
     /// Acknowledge all settings in [`ToPage::Emulate`].
     Emulated { id: NonZeroU64 },
-    /// Acknowledge installation of [`ToPage::SetAddress`].
+    /// Acknowledge [`ToPage::SetAddress`] or [`ToPage::SetAddressWithReferrer`].
     AddressSet { id: NonZeroU64 },
     /// The same document committed the requested fragment.
     FragmentNavigated { id: NonZeroU64 },
@@ -645,6 +654,16 @@ fn validate_relative_url(reference: &str) -> Result<(), Error> {
     Ok(())
 }
 
+fn validate_navigation_url(address: &str) -> Result<(), Error> {
+    let rest = address.strip_prefix("http://").ok_or(Error::InvalidReference)?;
+    let slash = rest.find('/').ok_or(Error::InvalidReference)?;
+    if slash == 0 || address.len() > MAX_REFERENCE || rest[..slash].contains(['@', '?', '#', '\\'])
+        || !address.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(Error::InvalidReference);
+    }
+    validate_relative_url(&rest[slash..])
+}
+
 fn validate_path(path: &str) -> Result<(), Error> {
     if path.len() > MAX_PATH || !path.starts_with('/') || path.contains("//")
         || path.contains(['\\', '?', '#']) || path.chars().any(char::is_control)
@@ -675,7 +694,8 @@ impl ToPage {
             | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Emulate { id, .. }
-            | Self::SetAddress { id, .. } | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
+            | Self::SetAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
+            | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
@@ -762,7 +782,12 @@ impl ToPage {
             | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
             }
-            Self::SetAddress { bytes: 0, .. } | Self::NavigateFragment { bytes: 0, .. } => Err(Error::InvalidAddress),
+            Self::SetAddressWithReferrer { bytes: 0, .. }
+            | Self::SetAddress { bytes: 0, .. } | Self::NavigateFragment { bytes: 0, .. } => Err(Error::InvalidAddress),
+            Self::SetAddressWithReferrer { bytes, referrer, .. } => {
+                validate_navigation_url(referrer)?;
+                attachment(*bytes, MAX_ADDRESS)
+            }
             Self::SetAddress { bytes, .. } | Self::NavigateFragment { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
             Self::StorageResult { result, .. } => result.attachment_len(),
             Self::CookieValue { bytes, .. } => attachment(*bytes, MAX_COOKIE),
@@ -817,7 +842,8 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
-            | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::Navigate { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::Navigate { id, .. }
+            | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
@@ -899,6 +925,7 @@ impl FromPage {
             Self::Worker { action, .. } => action.check().map(|()| None),
             Self::Socket { action, .. } => action.check().map(|()| None),
             Self::Navigate { reference, .. } => validate_relative_url(reference).map(|()| None),
+            Self::NavigateUrl { address, .. } => validate_navigation_url(address).map(|()| None),
             Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
@@ -970,7 +997,8 @@ impl FromPage {
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
-            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. } | Self::Socket { .. } | Self::Worker { .. }
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
+                | Self::Socket { .. } | Self::Worker { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
@@ -991,7 +1019,7 @@ impl FromPage {
             | (ToPage::CancelEvaluation { .. }, Self::EvaluationCanceled { .. } | Self::Failed { .. })
             | (ToPage::Emulate { .. }, Self::Emulated { .. } | Self::Failed { .. })
             | (ToPage::NavigateFragment { .. }, Self::FragmentNavigated { .. } | Self::Failed { .. })
-            | (ToPage::SetAddress { .. }, Self::AddressSet { .. } | Self::Failed { .. })
+            | (ToPage::SetAddress { .. } | ToPage::SetAddressWithReferrer { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })

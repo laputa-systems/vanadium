@@ -49,7 +49,8 @@
 //! or a u16 status and UTF-8 reason. The page supplies a UTF-8 path on open.
 //! The browser supplies a u32 on acknowledgement. Other bodies are empty.
 //! Navigate is a u16-length UTF-8 path with optional query. Reply tags
-//! 47 and 48 select push and replace respectively.
+//! 47 and 48 select push and replace respectively. NavigateUrl carries a
+//! u16-length absolute HTTP address with reply tags 65 and 66.
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
@@ -65,7 +66,8 @@
 //! Emulate carries u32 width and height followed by u16-prefixed ASCII locale
 //! and time zone identifiers. Emulated is empty.
 //! SetAddress and NavigateFragment carry the u32 byte count of the UTF-8
-//! address. AddressSet and FragmentNavigated are empty.
+//! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP
+//! referrer after that count. AddressSet and FragmentNavigated are empty.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
@@ -138,6 +140,7 @@ const AWAIT_VALUE: u8 = 48;
 const POLL_EVALUATION: u8 = 49;
 const CANCEL_EVALUATION: u8 = 50;
 const NAVIGATE_FRAGMENT: u8 = 51;
+const SET_ADDRESS_WITH_REFERRER: u8 = 67;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -201,6 +204,8 @@ const WORKER_FAILURE: u8 = 61;
 const REGISTER_SERVICE: u8 = 62;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
+const NAVIGATION_URL_PUSH: u8 = 65;
+const NAVIGATION_URL_REPLACE: u8 = 66;
 
 fn worker_tag(kind: &WorkerKind, body: &mut Vec<u8>) -> Result<u8, Error> {
     match kind {
@@ -719,6 +724,12 @@ impl ToPage {
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
             Self::NavigateFragment { id, bytes } => word(Direction::To, NAVIGATE_FRAGMENT, *id, *bytes),
             Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
+            Self::SetAddressWithReferrer { id, bytes, referrer } => {
+                let mut out = header(Direction::To, SET_ADDRESS_WITH_REFERRER, *id, 6 + referrer.len());
+                out.extend_from_slice(&bytes.to_le_bytes());
+                append_text(&mut out, referrer)?;
+                out
+            }
             Self::Emulate { id, width, height, locale, time_zone } => {
                 let mut out = header(Direction::To, EMULATE, *id, 12 + locale.len() + time_zone.len());
                 out.extend_from_slice(&width.to_le_bytes());
@@ -898,6 +909,9 @@ impl ToPage {
             GET_HEAP_USAGE => Self::HeapUsage { id },
             NAVIGATE_FRAGMENT => Self::NavigateFragment { id, bytes: reader.number()? },
             SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
+            SET_ADDRESS_WITH_REFERRER => Self::SetAddressWithReferrer {
+                id, bytes: reader.number()?, referrer: reader.text()?,
+            },
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
             EMULATE => Self::Emulate {
                 id, width: reader.number()?, height: reader.number()?, locale: reader.text()?, time_zone: reader.text()?,
@@ -1067,10 +1081,12 @@ impl FromPage {
                     SocketAction::Abort => packet(SOCKET_ABORT, &[]),
                 }
             }
-            Self::Navigate { id, mode, ref reference } => {
-                let tag = match mode {
-                    NavigationMode::Push => NAVIGATION_PUSH,
-                    NavigationMode::Replace => NAVIGATION_REPLACE,
+            Self::Navigate { id, mode, ref reference } | Self::NavigateUrl { id, mode, address: ref reference } => {
+                let tag = match (mode, self) {
+                    (NavigationMode::Push, Self::NavigateUrl { .. }) => NAVIGATION_URL_PUSH,
+                    (NavigationMode::Replace, Self::NavigateUrl { .. }) => NAVIGATION_URL_REPLACE,
+                    (NavigationMode::Push, _) => NAVIGATION_PUSH,
+                    (NavigationMode::Replace, _) => NAVIGATION_REPLACE,
                 };
                 let mut out = header(Direction::From, tag, id, 2 + reference.len());
                 append_text(&mut out, reference)?;
@@ -1136,6 +1152,10 @@ impl FromPage {
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
+            NAVIGATION_URL_PUSH | NAVIGATION_URL_REPLACE => {
+                let mode = if tag == NAVIGATION_URL_PUSH { NavigationMode::Push } else { NavigationMode::Replace };
+                Self::NavigateUrl { id, mode, address: reader.text()? }
+            }
             NAVIGATION_PUSH | NAVIGATION_REPLACE => {
                 let mode = if tag == NAVIGATION_PUSH { NavigationMode::Push } else { NavigationMode::Replace };
                 Self::Navigate { id, mode, reference: reader.text()? }

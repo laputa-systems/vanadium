@@ -54,15 +54,18 @@ storage and execution limits. The fixture itself provides no confinement.
    permit a fetch to a different address.
    The static page also accepts a top-level GET from the current
    document when LibWeb has checked unloading without a prompt and
-   the default referrer policy applies. Forms, other origins, URL
-   credentials and fragments stay outside this path. `lb_take_navigation`
-   copies the latest still-parked path and optional query exactly once.
-   A short buffer preserves the request. The page never supplies a
-   target ID, origin, headers or method. Check before taking a transfer
-   and again on idle because a take can run timers. Return `Navigate`
-   on the browser's `TakeRequest` turn. The browser must validate the
-   reference, current document, target lifetime and each redirect
-   before loading into a fresh renderer. The overlap checks cover
+   the default referrer policy applies. Forms, URL credentials and
+   fragments stay outside this path. On `TakeRequest`, use
+   `lb_take_navigation` to copy the latest still-parked request once.
+   A short buffer preserves it. Check before taking a transfer and
+   again on idle because a take can run timers. Return `Navigate` for
+   a path with optional query. Only `NavigateUrl` may propose an
+   absolute destination on the other port or host. The page supplies
+   no source identity, target ID, request headers or method. The
+   browser must check both hosts, the committed document, the target
+   lifetime and each redirect before loading into a fresh renderer.
+   Send its filtered HTTP referrer in `SetAddressWithReferrer`. The
+   new renderer calls `lb_address_with_referrer` before scripts. The overlap checks cover
    replacement, supersession, a push and a refused origin. Reject
    repeated path separators at both ends of the wire. They remain
    valid in a query. The [browser journey](https://github.com/laputa-systems/manganese/tree/026ebed7cfc5fd6d4ec0455b8010ffc4654c887b/oracle/harness/engine-page#page-initiated-document-navigation)

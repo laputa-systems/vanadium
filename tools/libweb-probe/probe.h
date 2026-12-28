@@ -228,12 +228,19 @@ int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_s
 // Copy one set of viewport and regional settings on the page thread.
 // Borrow both ASCII spans until return. Return 1 without changes on invalid input.
 int lb_emulate(uint32_t width, uint32_t height, struct lb_span locale, struct lb_span time_zone);
-// Take the latest pending same-origin top-level navigation once. Copy
-// the path and optional query (up to 4096 bytes) without a terminator.
+// Take the latest pending HTTP top-level navigation once. Copy up to
+// 4096 bytes without a terminator. URL modes carry an absolute destination
+// at a different origin. Other modes carry only a path and optional query.
 // Return 0 with mode NONE and zero length if idle, 1 on bad arguments
 // or 3 with required length and mode NONE if the buffer is short.
-enum lb_navigation_mode { LB_NAVIGATION_NONE, LB_NAVIGATION_PUSH, LB_NAVIGATION_REPLACE };
+enum lb_navigation_mode {
+    LB_NAVIGATION_NONE, LB_NAVIGATION_PUSH, LB_NAVIGATION_REPLACE,
+    LB_NAVIGATION_URL_PUSH, LB_NAVIGATION_URL_REPLACE,
+};
 int lb_take_navigation(struct lb_page*, uint32_t* mode, uint8_t* path, size_t capacity, size_t* written);
+// In place of lb_address, borrow the URL and browser-filtered HTTP referrer
+// until return on the page thread before parsing. Discard this page on failure.
+int lb_address_with_referrer(const uint8_t* address, size_t length, struct lb_span referrer);
 // Only a canonical same-document fragment on the live page may push an
 // entry. Return 1 for invalid input, 2 for unchanged URL and entry,
 // or 3 if the page moved elsewhere and cannot be reused by this host.

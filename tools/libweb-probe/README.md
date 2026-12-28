@@ -554,6 +554,13 @@ pushes remain unsupported. No Hub is running. Traversal and a
 new document still need a browser decision. Do not treat the current
 page's pixels as a completed unsupported navigation.
 
+For a [script-initiated document load](requests.md), the static host
+can start a fresh renderer at another loopback origin. Use
+`lb_address_with_referrer` in place of `lb_address` to set the browser's
+filtered referrer before document-start scripts. A page with no referrer
+keeps the original address call. Both paths still admit the same URL
+set. Run the embedded `navigation` and `origin-navigation` journeys.
+
 The browser can also send `NavigateFragment` with a sealed URL.
 Both sides check that only the fragment changes. The page refuses
 credentials, noncanonical URLs and text directives, then calls

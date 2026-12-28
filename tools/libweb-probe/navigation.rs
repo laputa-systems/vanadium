@@ -35,6 +35,19 @@ mod host_navigation {
     }
 
     /// # Safety
+    /// Borrow the initial document on its main thread before parsing and a
+    /// readable span of the given length for this call. The browser has
+    /// applied the request's referrer policy.
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn lb_set_document_referrer(document: &NodeCell, data: *const u8, length: usize) -> bool {
+        // SAFETY: The caller supplies the readable referrer for this call.
+        let Ok(text) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false; };
+        bindings::set_document_referrer(on_main_thread(Vm::of_this_thread()), document, ak::Utf16String::from_utf8(text));
+        true
+    }
+
+    /// # Safety
     /// On the page thread borrow a connected document or element, a readable
     /// UTF-16 span and a distinct output slot. The span must be aligned and
     /// non-null even when empty. Only compare the returned pointer for identity

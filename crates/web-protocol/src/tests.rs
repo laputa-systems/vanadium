@@ -430,11 +430,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=64).contains(&tag) {
+        if !matches!(tag, 1..=64 | 67) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -1460,6 +1460,55 @@ fn page_navigation_accepts_only_a_bounded_path_and_query() {
         }
         let error = ToPage::NetworkError { id: ID, serial: ID };
         assert_eq!(error.validate_completion(&navigation("/")), Err(Error::UnexpectedReply));
+    }
+}
+
+#[test]
+fn referred_address_binds_browser_metadata_to_a_sealed_address() {
+    let address = b"http://localhost:3000/page";
+    let message = |referrer: &str, bytes| ToPage::SetAddressWithReferrer { id: ID, bytes, referrer: referrer.into() };
+    let bytes = address.len() as u32;
+    for source in ["http://127.0.0.1:5000/", "http://localhost:3000/source?q=a"] {
+        let request = message(source, bytes);
+        let packet = request.encode().unwrap();
+        assert_eq!(packet[4], 67);
+        assert_eq!(ToPage::decode(&packet), Ok(request.clone()));
+        assert_eq!(request.address_text(address), Ok("http://localhost:3000/page"));
+        assert_eq!(request.address_text(&address[1..]), Err(Error::Truncated));
+        assert_eq!(FromPage::AddressSet { id: ID }.validate_reply(&request), Ok(()));
+        assert_eq!(FromPage::IdentitySet { id: ID }.validate_reply(&request), Err(Error::UnexpectedReply));
+        corruptions(&packet, ToPage::decode);
+    }
+    assert_eq!(message("http://a/", 0).encode(), Err(Error::InvalidAddress));
+    for bad in ["", "/relative", "http://x/path#token", "http://u:p@x/", "http://x/\n"] {
+        assert_eq!(message(bad, bytes).encode(), Err(Error::InvalidReference));
+    }
+}
+
+#[test]
+fn absolute_navigation_is_distinct_from_a_path_or_a_subresource() {
+    let full = format!("http://a/{}", "x".repeat(MAX_REFERENCE - "http://a/".len()));
+    for (mode, tag) in [(NavigationMode::Push, 65), (NavigationMode::Replace, 66)] {
+        let request = |url: &str| FromPage::NavigateUrl { id: ID, mode, address: url.into() };
+        for address in ["http://localhost:7000/?path=//", "http://[::1]/x", &full] {
+            let turn = request(address);
+            let packet = turn.encode().unwrap();
+            assert_eq!(packet[4], tag);
+            assert_eq!(FromPage::decode(&packet), Ok(turn.clone()));
+            assert_eq!(turn.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+            assert_eq!(turn.validate_reply(&ToPage::Title { id: ID }), Err(Error::UnexpectedReply));
+            corruptions(&packet, FromPage::decode);
+        }
+        for bad in ["", "/", "//host/", "http:///x", "https://example.org/", "http://a", "http://a//x",
+                    "http://u@a/", "http://a?x/", "http://a#x/", "http://a/\\b", "http://a/a b",
+                    "http://a/\n", "http://a/x#y", &(full.clone() + "x")] {
+            assert_eq!(request(bad).encode(), Err(Error::InvalidReference));
+            let mut raw = request(&full).encode().unwrap();
+            raw.truncate(13);
+            raw.extend_from_slice(&(bad.len() as u16).to_le_bytes());
+            raw.extend_from_slice(bad.as_bytes());
+            assert_eq!(FromPage::decode(&raw), Err(Error::InvalidReference));
+        }
     }
 }
 

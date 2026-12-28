@@ -232,7 +232,23 @@ static int overlap(bool named)
     CHECK(n == 10 && !memcmp(result, "/path?q=//", n));
     EVAL("location.assign('/path//other'); 'blocked'", "blocked");
     CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
-    EVAL("location.replace('http://127.0.0.1:8001/other'); 'blocked'", "blocked");
+    EVAL("location.replace('http://example.org/other'); 'blocked'", "blocked");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+    EVAL("location.replace('http://127.0.0.1:8001/other'); 'sent'", "sent");
+    static const char replacement[] = "http://127.0.0.1:8001/other";
+    CHECK(lb_take_navigation(page, &mode, result, 2, &n) == 3 && mode == LB_NAVIGATION_NONE && n == sizeof(replacement) - 1);
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_URL_REPLACE);
+    CHECK(n == sizeof(replacement) - 1 && !memcmp(result, replacement, n));
+    EVAL("location.assign(location.origin + '/next?q=1'); 'sent'", "sent");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_PUSH);
+    CHECK(n == 9 && !memcmp(result, "/next?q=1", n));
+    if (named)
+        EVAL("location.assign('http://127.0.0.1:8000/next?q=1'); 'sent'", "sent");
+    else
+        EVAL("location.assign('http://localhost:8000/next?q=1'); 'sent'", "sent");
+    const char* next = named ? "http://127.0.0.1:8000/next?q=1" : "http://localhost:8000/next?q=1";
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_URL_PUSH);
+    CHECK(n == strlen(next) && !memcmp(result, next, n));
     CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
 #endif
     lb_close(page);

@@ -63,6 +63,7 @@
 #    include <LibWebCommon/Page/InputEvent.h>
 #    include <math.h>
 extern "C" void lb_begin_loading(Web::DOM::Document&);
+extern "C" bool lb_set_document_referrer(Web::DOM::Document const&, uint8_t const*, size_t);
 extern "C" bool lb_text_rects(Web::DOM::Node const&, uint32_t, void*, lb_rect_sink);
 extern "C" bool lb_element_rects(Web::DOM::Node const&, void*, lb_rect_sink);
 extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t, Web::DOM::Node const**);
@@ -115,17 +116,24 @@ bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String c
         || (start.request_referrer_policy != Policy::EmptyString && start.request_referrer_policy != Policy::StrictOriginWhenCrossOrigin)
         || active.document->url().scheme() != "http"sv || url.scheme() != "http"sv
         || !start.initiator_origin.is_same_origin(active.document->origin())
-        || !url.origin().is_same_origin(active.document->origin()) || url.includes_credentials() || url.fragment().has_value())
+        || url.includes_credentials() || url.fragment().has_value())
         return false;
     auto path = url.serialize_path();
     auto query = url.query();
     if (!path.starts_with('/') || path.contains("//"sv) || path.length() > 4096 || (query.has_value() && query->length() >= 4096 - path.length()))
         return false;
+    auto replace = start.history_handling == HistoryHandlingBehavior::Replace;
+    if (!url.origin().is_same_origin(active.document->origin())) {
+        auto host = url.serialized_host();
+        if ((host != "127.0.0.1"sv && host != "localhost"sv) || url.serialize().bytes().size() > 4096)
+            return false;
+        page_navigation = PageNavigation { id, url.serialize(), replace ? LB_NAVIGATION_URL_REPLACE : LB_NAVIGATION_URL_PUSH };
+        return true;
+    }
     auto reference = query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
     if (reference.is_error())
         return false;
-    auto mode = start.history_handling == HistoryHandlingBehavior::Replace ? LB_NAVIGATION_REPLACE : LB_NAVIGATION_PUSH;
-    page_navigation = PageNavigation { id, reference.release_value(), mode };
+    page_navigation = PageNavigation { id, reference.release_value(), replace ? LB_NAVIGATION_REPLACE : LB_NAVIGATION_PUSH };
     return true;
 }
 
@@ -896,6 +904,13 @@ int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_
 }
 
 #ifdef LB_MANUAL_TICK
+int lb_address_with_referrer(uint8_t const* address, size_t length, lb_span referrer)
+{
+    if (!referrer.data || !referrer.length || referrer.length > 4096 || lb_address(address, length))
+        return 1;
+    return lb_set_document_referrer(*active.document, referrer.data, referrer.length) ? 0 : 1;
+}
+
 int lb_navigate_fragment(lb_page* page, uint8_t const* address, size_t length)
 {
     if (!is_open_page(page) || !address || !length || length > (1u << 20))
