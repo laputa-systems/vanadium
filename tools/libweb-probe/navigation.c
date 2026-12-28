@@ -57,22 +57,22 @@ static int32_t service(const struct lb_service_request* request, void* context, 
 }
 
 static unsigned resources;
-static bool fetch(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+static uint32_t fetch(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
 {
     if (!resources && kind == LB_STYLE && size == 9 && !memcmp(path, "/test.css", size)) {
         ++resources;
-        return emit(context, INPUT("#sheet{width:31px}"));
+        return emit(context, INPUT("#sheet{width:31px}")) ? resources : 0;
     }
     if (resources == 1 && kind == LB_CLASSIC_SCRIPT && size == 8 && !memcmp(path, "/test.js", size)) {
         ++resources;
-        return emit(context, INPUT("let resourceWidth = document.getElementById('sheet').offsetWidth;"));
+        return emit(context, INPUT("let resourceWidth = document.getElementById('sheet').offsetWidth;")) ? resources : 0;
     }
     static const char query[] = "/child?k=a%2Fb&k=x+y";
     if (resources == 2 && kind == LB_CHILD_DOCUMENT && size == sizeof(query) - 1 && !memcmp(path, query, size)) {
         ++resources;
-        return emit(context, INPUT("<!doctype html><body>child response"));
+        return emit(context, INPUT("<!doctype html><body>child response")) ? resources : 0;
     }
-    return false;
+    return 0;
 }
 
 static int incomplete_document(bool frame)
@@ -461,19 +461,28 @@ static int tree_shape(bool nest)
     puts("PASS wide publication");
     return 0;
 }
-static bool submission(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+static uint32_t submission(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
 {
     ++resources;
     if (kind != LB_CHILD_DOCUMENT)
-        return false;
+        return 0;
     if (resources == 1) {
         static const char fields[] = "/submit?q=%D7%90&q.dir=rtl&tag=a%2Fb&tag=%CE%B2";
         if (size != sizeof(fields) - 1 || memcmp(path, fields, size))
-            return false;
+            return 0;
     } else if (resources != 2 || size != 4096 || memcmp(path, "/query?", 7)) {
-        return false;
+        return 0;
     }
-    return emit(context, INPUT("<!doctype html><body>loaded"));
+    return emit(context, INPUT("<!doctype html><body>loaded")) ? resources : 0;
+}
+
+static bool visit_result(void* state, uint64_t key, uint32_t source, uint32_t serial, struct lb_span name)
+{
+    uint64_t* result = state;
+    if (!key || source != LB_FETCHED_DOCUMENT || serial != 1 || !same_text(name, "results") || *result)
+        return false;
+    *result = key;
+    return true;
 }
 
 static int child_form(void)
@@ -492,6 +501,11 @@ static int child_form(void)
     size_t size;
     CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 1);
+    uint64_t key = 0;
+    CHECK(lb_local_frames(page, &key, visit_result) && key);
+    CHECK(!lb_local_frames(page, &key, visit_result));
+    uint64_t again = 0;
+    CHECK(lb_local_frames(page, &again, visit_result) && again == key);
     CHECK(lb_eval(page, INPUT("frames[0].document.body.textContent+'|'+frames[0].location.href"),
         result, sizeof(result), &size) == 0);
     static const char expected[] = "loaded|http://127.0.0.1:8080/submit?q=%D7%90&q.dir=rtl&tag=a%2Fb&tag=%CE%B2";

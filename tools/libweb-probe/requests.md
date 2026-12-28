@@ -185,7 +185,9 @@ a style or script request while the parser is waiting. The loader
 requires a same-origin loopback GET with no credentials, query or body.
 It rejects paths starting with `//` and calls the host with the
 serialized path and destination. A successful callback supplies one
-UTF-8 body of at most 16 MiB. The fixture sets the destination's MIME
+UTF-8 body of at most 16 MiB and returns its nonzero resource serial.
+Return zero on failure. Build both sides with this `uint32_t` return
+type whenever calling `lb_install_resources`. The fixture sets the destination's MIME
 type and status 200. It has no redirect or streaming support.
 
 [Navigation](navigation.c) loads a stylesheet followed by an external
@@ -209,6 +211,10 @@ intact through the network request and in the child's document URL.
 The reply still carries only a path. Check it against the path part
 of the request and forbid redirects before accepting any body.
 A direct `srcdoc` uses the same byte limit without contacting the host.
+On a fetched child, keep the returned serial beside the navigable ID
+for [frame queries](README.md#local-frame-inventory). The browser
+checks that it belongs to a successful child load before reporting
+the frame's URL, frame ID and loader ID to the debugger.
 
 Run the static `navigation --child-form` check in a fresh process.
 It submits a form to a named frame with automatic right-to-left

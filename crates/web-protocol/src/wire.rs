@@ -69,6 +69,10 @@
 //! SetAddress and NavigateFragment carry the u32 byte count of the UTF-8
 //! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP
 //! referrer after that count. AddressSet and FragmentNavigated are empty.
+//! LocalFrames (76) asks for the live local children with no payload.
+//! Its reply starts with a u8 count, then a u64 navigable key, u8
+//! document kind (0 blank, 1 inline, 2 fetched with a u32 serial)
+//! and u16-prefixed UTF-8 name for each child in tree order.
 //! RemoteFrame post (68) carries a u16-prefixed checked IPC record in
 //! either direction. Loaded (69), remove (71), reload (72) and the child
 //! beforeunload check (75) have no payload. Open (70) carries u32 viewport
@@ -85,6 +89,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
+    FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
     FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
@@ -154,6 +159,7 @@ const FRAME_OPEN: u8 = 70;
 const FRAME_REMOVE: u8 = 71;
 const FRAME_RELOAD: u8 = 72;
 const FRAME_BEFORE_UNLOAD: u8 = 75;
+const LOCAL_FRAMES: u8 = 76;
 const LAYER: u8 = 73;
 
 const LOADED: u8 = 1;
@@ -718,6 +724,7 @@ impl ToPage {
             Self::ObserveChanges { id } => header(Direction::To, OBSERVE_CHANGES, *id, 0),
             Self::DrainChanges { id } => header(Direction::To, DRAIN_CHANGES, *id, 0),
             Self::DisableChanges { id } => header(Direction::To, DISABLE_CHANGES, *id, 0),
+            Self::LocalFrames { id } => header(Direction::To, LOCAL_FRAMES, *id, 0),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
             Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
             Self::OuterHtml { id, node } => word(Direction::To, OUTER_HTML, *id, *node),
@@ -916,6 +923,7 @@ impl ToPage {
             DRAIN_CHANGES => Self::DrainChanges { id },
             DISABLE_CHANGES => Self::DisableChanges { id },
             GET_SNAPSHOT => Self::Snapshot { id },
+            LOCAL_FRAMES => Self::LocalFrames { id },
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
             OUTER_HTML => Self::OuterHtml { id, node: reader.number()? },
             EXECUTE => Self::Execute { id, bytes: reader.number()? },
@@ -1040,6 +1048,23 @@ impl FromPage {
             Self::Stopped { id } => header(Direction::From, STOPPED, id, 0),
             Self::Changes { id, bytes } => word(Direction::From, CHANGES, id, bytes),
             Self::ChangesDisabled { id } => header(Direction::From, CHANGES_DISABLED, id, 0),
+            Self::LocalFrames { id, ref frames } => {
+                let mut out = header(Direction::From, LOCAL_FRAMES, id, 1);
+                out.push(frames.len() as u8);
+                for frame in frames {
+                    out.extend_from_slice(&frame.key.get().to_le_bytes());
+                    match frame.document {
+                        FrameDocument::Blank => out.push(0),
+                        FrameDocument::Inline => out.push(1),
+                        FrameDocument::Fetched(serial) => {
+                            out.push(2);
+                            out.extend_from_slice(&serial.get().to_le_bytes());
+                        }
+                    }
+                    append_text(&mut out, &frame.name)?;
+                }
+                out
+            }
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
             Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
             Self::WheelProcessed { id } => header(Direction::From, WHEEL_PROCESSED, id, 0),
@@ -1194,6 +1219,22 @@ impl FromPage {
             CHANGES => Self::Changes { id, bytes: reader.number()? },
             CHANGES_DISABLED => Self::ChangesDisabled { id },
             SNAPSHOT => Self::Snapshot { id, bytes: reader.number()? },
+            LOCAL_FRAMES => {
+                let count = usize::from(reader.byte()?);
+                if count > MAX_LOCAL_FRAMES { return Err(Error::InvalidFrame); }
+                let mut frames = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let key = reader.request_serial()?;
+                    let document = match reader.byte()? {
+                        0 => FrameDocument::Blank,
+                        1 => FrameDocument::Inline,
+                        2 => FrameDocument::Fetched(reader.serial()?),
+                        _ => return Err(Error::InvalidFrame),
+                    };
+                    frames.push(LocalFrame { key, document, name: reader.text()? });
+                }
+                Self::LocalFrames { id, frames }
+            }
             BOXES => Self::Boxes { id, bytes: reader.number()? },
             WHEEL_PROCESSED => Self::WheelProcessed { id },
             KEYBOARD_PROCESSED => Self::KeyboardProcessed { id },

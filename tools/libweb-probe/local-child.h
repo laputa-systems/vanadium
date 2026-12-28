@@ -6,6 +6,8 @@
  * See LICENSE.ladybird.
  */
 
+#include <AK/HashMap.h>
+#include <LibWeb/DOM/ShadowRoot.h>
 #include <LibWeb/HTML/ApplyHistoryStep.h>
 #include <LibWebCommon/HTML/BrowsingContext.h>
 #include <LibWebCommon/HTML/ReplicatedNavigableState.h>
@@ -16,6 +18,8 @@ using namespace Web::HTML;
 
 // continue_navigation_at_population calls back synchronously before queuing the history step.
 Optional<NavigationPopulationRequest> child_request;
+// Only the serial can cross back to the browser. No cell survives removal through this index.
+HashMap<CrossProcessId, uint32_t> child_fetches;
 
 bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest start)
 {
@@ -35,6 +39,7 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
         return false;
 
     ByteBuffer body;
+    uint32_t serial = 0;
     auto srcdoc = url_matches_about_srcdoc(url);
     if (srcdoc) {
         auto* source = start.document_resource.get_pointer<Utf16String>();
@@ -49,7 +54,7 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
         body = copy.release_value();
     } else if (start.document_resource.has<Empty>() && !url.origin().is_same_origin(active.document->origin())) {
         return start_remote_frame(target, url, id, start);
-    } else if (!start.document_resource.has<Empty>() || !fetch_child_html(url, body)) {
+    } else if (!start.document_resource.has<Empty>() || !fetch_child_html(url, body, serial)) {
         return false;
     }
     auto request = create_navigation_population_request(target.id(), url, id, move(start), client.allocate_cross_process_id(), target.target_name());
@@ -94,6 +99,8 @@ bool start_child(TestPageClient& client, LocalNavigable& target, URL::URL const&
             .content = NavigationResponseLoadsADocument { DocumentLoadingAlgorithm::HTML, "text/html"_string },
         },
     };
+    if (serial)
+        child_fetches.set(target.id(), serial);
     child_request = move(request);
     target.navigation_params_creation_started(id);
     target.continue_navigation_at_population(move(population));
@@ -140,4 +147,44 @@ void finish_child(TestPageClient& client, CrossProcessId operation, Web::Finaliz
         request.user_involvement, Web::Bindings::NavigationType::Replace, update.navigation_id, false, HistoryStepPopulation::None, ready);
 }
 
+}
+
+bool lb_local_frames(lb_page* page, void* context, lb_local_frame visit)
+{
+    if (page != &active || !active.document || !active.root_navigable || !visit)
+        return false;
+    using Step = Web::TraversalDecision;
+    auto result = active.document->for_each_shadow_including_descendant([&](Web::DOM::Node& node) {
+        auto* container = as_if<Web::HTML::NavigableContainer>(node);
+        if (!container)
+            return Step::Continue;
+        auto content = Web::HTML::content_navigable(*container);
+        auto* local = as_if<Web::HTML::LocalNavigable>(content.ptr());
+        if (!local || local->has_been_destroyed())
+            return Step::Continue;
+        auto document = local->active_document();
+        if (!document || local->parent().ptr() != active.root_navigable.ptr()
+            || !active.document->origin().is_same_origin(document->origin()))
+            return Step::Break;
+        uint32_t serial = 0;
+        auto source = LB_BLANK_DOCUMENT;
+        if (Web::HTML::url_matches_about_srcdoc(document->url())) {
+            source = LB_INLINE_DOCUMENT;
+        } else if (!document->is_initial_about_blank()) {
+            source = LB_FETCHED_DOCUMENT;
+            auto fetched = child_fetches.get(local->id());
+            if (!fetched.has_value())
+                return Step::Break;
+            serial = *fetched;
+        }
+        auto label = local->target_name().utf16_view();
+        if (label.is_empty() && container->id().has_value())
+            label = container->id()->view();
+        auto name = label.to_utf8();
+        if (name.is_error())
+            return Step::Break;
+        auto bytes = name.value().bytes();
+        return visit(context, local->id().local_id, source, serial, { bytes.data(), bytes.size() }) ? Step::Continue : Step::Break;
+    });
+    return result != Step::Break;
 }

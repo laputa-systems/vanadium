@@ -100,6 +100,67 @@ fn frame_records_are_directional_and_bound_to_their_turn() {
 }
 
 #[test]
+fn local_frames_bind_live_keys_to_distinct_fetches_in_tree_order() {
+    let request = ToPage::LocalFrames { id: ID };
+    let packet = request.encode().unwrap();
+    assert_eq!(packet[4], 76);
+    assert_eq!(ToPage::decode(&packet), Ok(request.clone()));
+    corruptions(&packet, ToPage::decode);
+    let first = LocalFrame { key: ID, document: FrameDocument::Fetched(NonZeroU32::MIN), name: "π".into() };
+    let second = LocalFrame { key: ID.checked_add(1).unwrap(), document: FrameDocument::Blank, name: String::new() };
+    let third = LocalFrame { key: ID.checked_add(2).unwrap(), document: FrameDocument::Inline, name: "π".into() };
+    let reply = |frames| FromPage::LocalFrames { id: ID, frames };
+    for frames in [vec![], vec![second.clone(), first.clone(), third.clone()]] {
+        let response = reply(frames);
+        let bytes = response.encode().unwrap();
+        assert_eq!(bytes[4], 76);
+        assert_eq!(FromPage::decode(&bytes), Ok(response.clone()));
+        corruptions(&bytes, FromPage::decode);
+        assert_eq!(response.validate_reply(&request), Ok(()));
+        assert_eq!(response.validate_reply(&ToPage::Snapshot { id: ID }), Err(Error::UnexpectedReply));
+        assert_eq!(response.attachment_len(), Ok(None));
+    }
+    let bad = Err(Error::InvalidFrame);
+    assert_eq!(reply(vec![first.clone(), LocalFrame { key: first.key, ..third }]).encode(), bad);
+    assert_eq!(reply(vec![first.clone(), LocalFrame { document: first.document, ..second }]).encode(), bad);
+    let mut bytes = reply(vec![first]).encode().unwrap();
+    let record = wire::HEADER + 1;
+    assert_eq!(&bytes[record + 8..record + 15], &[2, 1, 0, 0, 0, 2, 0]);
+    for (pos, value, reason) in [
+        (wire::HEADER, 17, Error::InvalidFrame),
+        (record, 0, Error::ZeroSerial),
+        (record + 8, 3, Error::InvalidFrame),
+        (record + 9, 0, Error::ZeroSerial),
+        (record + 15, 0xff, Error::InvalidUtf8),
+    ] {
+        let saved = bytes[pos];
+        bytes[pos] = value;
+        assert_eq!(FromPage::decode(&bytes), Err(reason));
+        bytes[pos] = saved;
+    }
+}
+
+#[test]
+fn local_frame_limits_bound_the_whole_packet() {
+    let frame = |n| LocalFrame {
+        key: NonZeroU64::new(n as u64).unwrap(),
+        document: FrameDocument::Fetched(NonZeroU32::new(n as u32).unwrap()),
+        name: "n".repeat(MAX_FRAME_NAME),
+    };
+    let mut frames: Vec<_> = (1..=MAX_LOCAL_FRAMES).map(frame).collect();
+    let reply = |list| FromPage::LocalFrames { id: ID, frames: list };
+    let complete = reply(frames.clone());
+    let bytes = complete.encode().unwrap();
+    assert!(bytes.len() <= MAX_RESOURCE_PACKET);
+    assert_eq!(FromPage::decode(&bytes), Ok(complete));
+    frames.push(frame(MAX_LOCAL_FRAMES + 1));
+    assert_eq!(reply(frames.clone()).encode(), Err(Error::InvalidFrame));
+    frames.pop();
+    frames[0].name.push('x');
+    assert_eq!(reply(frames).encode(), Err(Error::InvalidFrame));
+}
+
+#[test]
 fn parent_layers_require_the_requested_image_and_a_possible_child_origin() {
     let layer = FrameLayer { width: 3, height: 2, left: -1, top: 1 };
     let reply = FromPage::Layer { id: ID, layer };
@@ -562,11 +623,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=75) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=76) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

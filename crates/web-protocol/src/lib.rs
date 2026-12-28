@@ -118,6 +118,7 @@ mod scroll;
 mod snapshot;
 mod socket;
 mod frame;
+mod frame_tree;
 mod worker;
 mod storage;
 mod utf16;
@@ -151,6 +152,8 @@ pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 #[doc(inline)]
 pub use socket::{MAX_SOCKET_MESSAGE, SocketAction, SocketClose, SocketEvent};
+#[doc(inline)]
+pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES};
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 pub use worker::{MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
@@ -459,6 +462,8 @@ pub enum ToPage {
     /// Read the live document tree in preorder. Node numbers are zero-based
     /// indices in this snapshot. The embedder must invalidate stale numbers.
     Snapshot { id: NonZeroU64 },
+    /// List the current direct same-origin children in tree order.
+    LocalFrames { id: NonZeroU64 },
     /// Start or reset observation and return [FromPage::Snapshot] for the baseline.
     ObserveChanges { id: NonZeroU64 },
     /// Request [FromPage::Changes] without resetting observation.
@@ -560,6 +565,8 @@ pub enum FromPage {
     Serialized { id: NonZeroU64, bytes: u32 },
     /// One sealed tree attachment encoded with [encode_snapshot].
     Snapshot { id: NonZeroU64, bytes: u32 },
+    /// Synchronous answer to [ToPage::LocalFrames]. No attachment.
+    LocalFrames { id: NonZeroU64, frames: Vec<LocalFrame> },
     /// One sealed [encode_changes] attachment, including when observation is disabled.
     Changes { id: NonZeroU64, bytes: u32 },
     /// Acknowledge [ToPage::DisableChanges] without an attachment.
@@ -717,7 +724,7 @@ impl ToPage {
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
-            | Self::Snapshot { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
+            | Self::Snapshot { id } | Self::LocalFrames { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
             | Self::Preload { id, .. } | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
         }
@@ -777,7 +784,7 @@ impl ToPage {
                 input.validate()?;
                 Ok(None)
             }
-            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. }
+            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. } | Self::LocalFrames { .. }
             | Self::ObserveChanges { .. } | Self::DrainChanges { .. } | Self::DisableChanges { .. }
             | Self::CreateWorld { .. } => Ok(None),
             Self::Query { scope, bytes, .. } => {
@@ -853,7 +860,7 @@ impl FromPage {
             | Self::ByValue { id, .. } | Self::ValueError { id, .. }
             | Self::WorldCreated { id, .. } | Self::Changes { id, .. } | Self::ChangesDisabled { id }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
-            | Self::Snapshot { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
+            | Self::Snapshot { id, .. } | Self::LocalFrames { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
             | Self::KeyboardProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
@@ -903,6 +910,7 @@ impl FromPage {
                 Ok(Some(*bytes as usize))
             }
             Self::ChangesDisabled { .. } => Ok(None),
+            Self::LocalFrames { frames, .. } => frame_tree::validate(frames).map(|()| None),
             Self::Snapshot { bytes, .. } => {
                 if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
                 attachment(*bytes, MAX_DOM)
@@ -1022,6 +1030,7 @@ impl FromPage {
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
                 | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
+            | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })
             | (ToPage::DrainChanges { .. }, Self::Changes { .. } | Self::Failed { .. })
             | (ToPage::DisableChanges { .. }, Self::ChangesDisabled { .. } | Self::Failed { .. })

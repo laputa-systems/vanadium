@@ -22,7 +22,7 @@ static const char https_image[] = "https://outside.example.invalid/image.png?q=1
 static char http_image[4097];
 #endif
 
-static bool reject_resource(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+static uint32_t reject_resource(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
 {
 #ifdef LB_MANUAL_TICK
     if (kind == LB_IMAGE) {
@@ -41,7 +41,7 @@ static bool reject_resource(uint32_t kind, const uint8_t* path, size_t size, voi
     (void)context;
     (void)emit;
 #endif
-    return false;
+    return 0;
 }
 
 #ifdef LB_MANUAL_TICK

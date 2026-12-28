@@ -475,6 +475,25 @@ LibWeb's focused navigable after checking that its document is still
 local to the page origin. A click can therefore focus an input inside
 a frame without changing the top-level evaluation context.
 
+### Local frame inventory
+
+Call `lb_local_frames` after a commit or a DOM change. It walks the
+live direct local children in tree order. Its callback borrows the
+name, falling back to the element ID for an unnamed frame. Copy the
+name before returning. Returning false aborts the walk. Discard the
+whole response on failure. Neither the callback nor the lookup of
+[child fetches](requests.md#child-html) keeps a removed child alive.
+
+The [page protocol](../../crates/web-protocol/src/frame_tree.rs)
+limits a reply to 16 distinct keys and bounds each UTF-8 name so
+all entries fit one packet. A key relates observations within one
+parent commit. The browser assigns frame and loader identifiers.
+A fetched document also carries the serial of its successful HTML
+request. Look up its URL and identifiers in that commit's host
+records. The page cannot supply another URL or security origin.
+Initial blank and inline documents carry no serial. Remote children
+and nested trees remain outside this query.
+
 ### Remote child documents
 
 The [remote navigation adapter](remote.h) admits one direct child

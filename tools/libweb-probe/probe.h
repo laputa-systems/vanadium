@@ -82,7 +82,8 @@ bool lb_install_services(lb_send);
 // Borrow all spans for one call. Never retain pointers or reenter the VM.
 enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT, LB_IMAGE, LB_CHILD_DOCUMENT };
 typedef bool (*lb_resource_sink)(void*, const uint8_t*, size_t);
-typedef bool (*lb_fetch)(uint32_t, const uint8_t*, size_t, void*, lb_resource_sink);
+// A successful fetch returns its nonzero commit-local resource serial. Zero marks refusal.
+typedef uint32_t (*lb_fetch)(uint32_t, const uint8_t*, size_t, void*, lb_resource_sink);
 bool lb_install_resources(lb_fetch);
 
 // Static page only. Decode synchronously without reentering the page. Borrow
@@ -226,6 +227,13 @@ int lb_execute(struct lb_page*, struct lb_span source);
 // accepts changes between turns. A rejected update preserves all fields.
 int lb_identity(struct lb_span agent, struct lb_span platform, const struct lb_span* languages, size_t count);
 #ifdef LB_MANUAL_TICK
+// Visit the live direct local children in tree order. The callback borrows
+// the UTF-8 name only until it returns. Only a fetched document has a
+// nonzero resource serial. A false result discards the whole inventory.
+enum lb_local_source { LB_BLANK_DOCUMENT, LB_INLINE_DOCUMENT, LB_FETCHED_DOCUMENT };
+typedef bool (*lb_local_frame)(void*, uint64_t key, uint32_t source, uint32_t serial, struct lb_span name);
+bool lb_local_frames(struct lb_page*, void*, lb_local_frame);
+
 // Set up one direct remote frame. Before opening the document set
 // the synchronous sink for a frame URL or a postMessage record. The
 // receiver copies its borrowed bytes before returning. Only an open

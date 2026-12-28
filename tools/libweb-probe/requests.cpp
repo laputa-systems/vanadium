@@ -367,7 +367,7 @@ void install_requests()
 }
 
 #ifdef LB_MANUAL_TICK
-bool fetch_child_html(URL::URL const& url, ByteBuffer& result)
+bool fetch_child_html(URL::URL const& url, ByteBuffer& result, uint32_t& serial)
 {
     if (!fetch_resource || !allowed_origin.has_value()
         || url.scheme() != "http"sv || !url.origin().is_same_origin(*allowed_origin)
@@ -382,8 +382,8 @@ bool fetch_child_html(URL::URL const& url, ByteBuffer& result)
         return false;
     auto bytes = reference.value().bytes();
     Optional<ByteBuffer> body;
-    if (!fetch_resource(LB_CHILD_DOCUMENT, bytes.data(), bytes.size(), &body, copy_resource)
-        || !body.has_value() || body->size() > (1u << 20))
+    serial = fetch_resource(LB_CHILD_DOCUMENT, bytes.data(), bytes.size(), &body, copy_resource);
+    if (!serial || !body.has_value() || body->size() > (1u << 20))
         return false;
     result = body.release_value();
     fetched_resource = true;

@@ -29,7 +29,7 @@ bool is_open_page(lb_page*);
 Web::DOM::Document* open_document(lb_page*);
 void clear_requests();
 #ifdef LB_MANUAL_TICK
-bool fetch_child_html(URL::URL const&, ByteBuffer&);
+bool fetch_child_html(URL::URL const&, ByteBuffer&, uint32_t&);
 size_t pending_request_count();
 bool& frame_requested(Web::DOM::Document&);
 bool missing_image();

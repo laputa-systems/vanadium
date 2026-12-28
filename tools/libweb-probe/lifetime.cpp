@@ -277,7 +277,7 @@ int main(int argc, char** argv)
     heap.collect_garbage_and_return_memory_to_system();
     heap.enable_stats();
     CHECK(check_canvas_bounds() == 0);
-    CHECK(lb_install_resources([](uint32_t, const uint8_t*, size_t, void*, lb_resource_sink) { return false; }));
+    CHECK(lb_install_resources([](uint32_t, const uint8_t*, size_t, void*, lb_resource_sink) -> uint32_t { return 0; }));
     CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
     auto* page = lb_open(INPUT("<!doctype html><title>Live</title><div id=a>pending</div>"));
     CHECK(page);

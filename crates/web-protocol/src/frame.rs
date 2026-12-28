@@ -61,8 +61,9 @@ impl FrameLayer {
     /// the parent process. Discard the image on error.
     ///
     /// # Errors
-    /// Reject mismatched lengths, a translucent child, non-premultiplied
-    /// channels or transparency outside the child's current viewport.
+    /// Reject invalid dimensions, mismatched lengths or offsets that leave
+    /// no overlap. Reject a translucent child, non-premultiplied channels
+    /// or transparency outside the child's current viewport.
     pub fn compose(self, parent: &mut [u8], viewport: FrameViewport, child: &[u8]) -> Result<(), Error> {
         if child.len() != crate::frame_bytes(viewport.width, viewport.height)? || !child.chunks_exact(4).all(|pixel| pixel[3] == 255) {
             return Err(Error::InvalidChildImage);
