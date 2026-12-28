@@ -101,6 +101,7 @@ void complete_frame(LocalNavigable& former, URL::URL const& url)
     }
     auto state = remote_state(url, url.origin(), active.document->url(), active.document->origin());
     state.active_document_is_completely_loaded = false;
+    state.compositor_context_id = Web::CompositorContextId { former.id().local_id };
     page.update_remote_navigable(former.id(), move(state));
     Web::Layout::ForcedReadScope read { *active.document };
     active.document->update_layout(Web::DOM::UpdateLayoutReason::RasterizeElement);
@@ -235,7 +236,9 @@ bool lb_frame_loaded()
     if (!address.has_value())
         return false;
     auto& page = child->page();
-    page.update_remote_navigable(child->id(), remote_state(*address, address->origin(), active.document->url(), active.document->origin()));
+    auto state = remote_state(*address, address->origin(), active.document->url(), active.document->origin());
+    state.compositor_context_id = Web::CompositorContextId { child->id().local_id };
+    page.update_remote_navigable(child->id(), move(state));
     page.content_navigable_completely_finished_loading(child->id());
     pump_requests();
     return true;

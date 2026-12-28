@@ -72,7 +72,8 @@
 //! either direction. Loaded (69), remove (71), reload (72) and the child
 //! beforeunload check (75) have no payload. Open (70) carries u32 viewport
 //! width and height, then a u16-prefixed absolute URL. Remote frame
-//! messages carry no routing fields or file descriptors.
+//! messages carry no routing fields or file descriptors. Layer (73) carries two u32 dimensions and
+//! the child's i32 left and top offsets in the sealed parent image.
 //! HeapUsage requests, CollectGarbage and GarbageCollected have no payload.
 //! HeapUsage replies carry u32 used bytes followed by u32 allocated bytes.
 //! Viewport, Scroll and Reveal carry u32 outer dimensions. Scroll appends
@@ -83,7 +84,7 @@
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
-    FrameAction, FrameEvent, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -152,6 +153,7 @@ const FRAME_OPEN: u8 = 70;
 const FRAME_REMOVE: u8 = 71;
 const FRAME_RELOAD: u8 = 72;
 const FRAME_BEFORE_UNLOAD: u8 = 75;
+const LAYER: u8 = 73;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -1019,6 +1021,14 @@ impl FromPage {
         Ok(match *self {
             Self::Loaded { id, bytes } => word(Direction::From, LOADED, id, bytes),
             Self::Frame { id, width, height } => pair(Direction::From, FRAME, id, width, height),
+            Self::Layer { id, layer } => {
+                let mut out = header(Direction::From, LAYER, id, 16);
+                out.extend_from_slice(&layer.width.to_le_bytes());
+                out.extend_from_slice(&layer.height.to_le_bytes());
+                out.extend_from_slice(&layer.left.to_le_bytes());
+                out.extend_from_slice(&layer.top.to_le_bytes());
+                out
+            }
             Self::Failed { id, reason } => {
                 let mut out = header(Direction::From, FAILED, id, 1);
                 out.push(reason.code());
@@ -1169,6 +1179,10 @@ impl FromPage {
         let reply = match tag {
             LOADED => Self::Loaded { id, bytes: reader.number()? },
             FRAME => Self::Frame { id, width: reader.number()?, height: reader.number()? },
+            LAYER => Self::Layer { id, layer: FrameLayer {
+                width: reader.number()?, height: reader.number()?,
+                left: i32::from_le_bytes(reader.read()?), top: i32::from_le_bytes(reader.read()?),
+            } },
             FAILED => {
                 let reason = Failure::from_code(reader.byte()?)?;
                 Self::Failed { id, reason }

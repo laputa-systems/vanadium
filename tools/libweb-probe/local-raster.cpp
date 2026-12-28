@@ -16,7 +16,12 @@
 #ifdef LB_MANUAL_TICK
 #    include <LibWeb/HTML/LocalNavigable.h>
 #    include <LibWeb/HTML/NavigableContainer.h>
+#    include <LibWeb/HTML/RemoteNavigable.h>
+#    include <core/SkCanvas.h>
+#    include <core/SkPaint.h>
+#    include <math.h>
 #    include <LibWeb/Layout/Node.h>
+#    include <LibWeb/Page/Page.h>
 #    include <LibWeb/Painting/BoxViews.h>
 #endif
 #include <LibWeb/HTML/PaintConfig.h>
@@ -26,9 +31,10 @@
 
 struct ChildFrame {
     uint64_t id;
-    Gfx::PaintingSurface* surface;
+    void* surface;
     int width;
     int height;
+    void (*cut)(void*, float, float, float, float) { nullptr };
 };
 
 struct ChildBudget {
@@ -63,6 +69,41 @@ static bool add_frame(void* context, uint64_t id, void const* frame)
 
 #ifdef LB_MANUAL_TICK
 #    include "local-canvas.h"
+
+struct Opening {
+    lb_layer& layer;
+    Gfx::PaintingSurface& target;
+    SkColor color;
+    bool invalid { false };
+};
+
+extern "C" {
+static void cut_child(void* context, float x, float y, float width, float height)
+{
+    auto& opening = *static_cast<Opening*>(context);
+    auto& layer = opening.layer;
+    auto& canvas = opening.target.canvas();
+    auto matrix = canvas.getLocalToDeviceAs3x3();
+    auto left = x + matrix.getTranslateX();
+    auto top = y + matrix.getTranslateY();
+    auto bounds = canvas.getBaseLayerSize();
+    if (layer.visible || !matrix.isTranslate() || width != layer.width || height != layer.height
+        || !isfinite(left) || !isfinite(top) || left != floorf(left) || top != floorf(top)) {
+        opening.invalid = true;
+        return;
+    }
+    if (left >= bounds.width() || top >= bounds.height() || left + width <= 0 || top + height <= 0)
+        return;
+    layer.left = static_cast<int32_t>(left);
+    layer.top = static_cast<int32_t>(top);
+    layer.visible = 1;
+    SkPaint paint;
+    paint.setColor(opening.color);
+    canvas.drawRect(SkRect::MakeXYWH(x, y, width, height), paint);
+}
+}
+#else
+struct Opening;
 #endif
 
 bool rasterize(Web::DOM::Document& document, uint8_t* output)
@@ -70,7 +111,7 @@ bool rasterize(Web::DOM::Document& document, uint8_t* output)
     return rasterize_at(document, output, LB_WIDTH, LB_HEIGHT, false);
 }
 
-static bool paint(Web::DOM::Document& document, Gfx::PaintingSurface& surface, bool whole_document, [[maybe_unused]] ChildBudget& budget)
+static bool paint(Web::DOM::Document& document, Gfx::PaintingSurface& surface, bool whole_document, [[maybe_unused]] ChildBudget& budget, [[maybe_unused]] Opening* opening = nullptr)
 {
     Web::Layout::ForcedReadScope read { document };
     document.update_layout(Web::DOM::UpdateLayoutReason::RasterizeElement);
@@ -92,6 +133,18 @@ static bool paint(Web::DOM::Document& document, Gfx::PaintingSurface& surface, b
         auto content = Web::HTML::content_navigable(*container);
         if (!content || content->has_been_destroyed())
             continue;
+        if (auto* remote = as_if<Web::HTML::RemoteNavigable>(content.ptr())) {
+            auto context = remote->compositor_context_id();
+            if (!opening || !context.has_value() || !budget.frames)
+                return false;
+            auto& layer = opening->layer;
+            auto size = document.page().css_to_device_rect({ {}, Web::Painting::content_size(*layout) }).size();
+            if (size.width().value() != static_cast<int>(layer.width) || size.height().value() != static_cast<int>(layer.height))
+                return false;
+            --budget.frames;
+            frames.append(ChildFrame { context->value(), opening, size.width().value(), size.height().value(), cut_child });
+            continue;
+        }
         auto* local = as_if<Web::HTML::LocalNavigable>(content.ptr());
         if (!local || local->id().namespace_id != Web::HTML::CrossProcessId::in_process_namespace_id)
             return false;
@@ -127,7 +180,7 @@ static bool paint(Web::DOM::Document& document, Gfx::PaintingSurface& surface, b
     return true;
 }
 
-bool rasterize_at(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole_document)
+bool rasterize_at(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole_document, [[maybe_unused]] lb_layer* layer)
 {
     auto bitmap = Gfx::Bitmap::create(Gfx::BitmapFormat::BGRA8888,
         Gfx::AlphaType::Premultiplied, { width, height });
@@ -136,16 +189,50 @@ bool rasterize_at(Web::DOM::Document& document, uint8_t* output, int width, int 
 
     auto surface = Gfx::PaintingSurface::wrap_bitmap(*bitmap.value());
     ChildBudget budget;
+#ifdef LB_MANUAL_TICK
+    if (layer) {
+        surface->canvas().clear(SK_ColorWHITE);
+        Opening opening { *layer, *surface, SK_ColorBLACK };
+        if (!paint(document, *surface, whole_document, budget, &opening) || opening.invalid)
+            return false;
+    } else
+#endif
     if (!paint(document, *surface, whole_document, budget))
         return false;
+    auto* pixel = output;
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             auto color = bitmap.value()->get_pixel(x, y);
-            *output++ = color.red();
-            *output++ = color.green();
-            *output++ = color.blue();
-            *output++ = color.alpha();
+            *pixel++ = color.red();
+            *pixel++ = color.green();
+            *pixel++ = color.blue();
+            *pixel++ = color.alpha();
         }
     }
+#ifdef LB_MANUAL_TICK
+    if (layer && layer->visible) {
+        // Skia paints the child into a temporary layer. Clearing it would
+        // expose the parent's background. For source-over, white minus
+        // black is the transmitted fraction and black is premultiplied RGB.
+        auto other = *layer;
+        other.visible = 0;
+        Opening opening { other, *surface, SK_ColorWHITE };
+        surface->canvas().clear(SK_ColorWHITE);
+        ChildBudget second;
+        if (!paint(document, *surface, whole_document, second, &opening) || opening.invalid
+            || !other.visible || other.left != layer->left || other.top != layer->top)
+            return false;
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x, output += 4) {
+                auto white = bitmap.value()->get_pixel(x, y);
+                int transmitted = white.red() - output[0];
+                if (white.alpha() != 255 || output[3] != 255 || transmitted < 0
+                    || white.green() - output[1] != transmitted || white.blue() - output[2] != transmitted)
+                    return false;
+                output[3] = 255 - transmitted;
+            }
+        }
+    }
+#endif
     return true;
 }

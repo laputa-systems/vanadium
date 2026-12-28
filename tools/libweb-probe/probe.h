@@ -239,6 +239,16 @@ int lb_frame_address(struct lb_span frame, struct lb_span parent);
 // finishes loading. Both endpoints may receive a checked IPC record.
 // Calls which deliver messages or finish a load may run script.
 bool lb_has_remote_frame(void);
+// Input the checked child viewport. On success the output is a
+// premultiplied parent image. A visible opening has signed offsets.
+struct lb_layer {
+    uint32_t width;
+    uint32_t height;
+    int32_t left;
+    int32_t top;
+    uint32_t visible;
+};
+int lb_render_layer(struct lb_page*, uint32_t width, uint32_t height, bool whole, struct lb_layer*, uint8_t*, size_t);
 bool lb_frame_loaded(void);
 // Run the isolated child's beforeunload event on its page thread. Reject
 // a top-level document or a check that might need to show a prompt.

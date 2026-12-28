@@ -171,12 +171,23 @@ static int check_frame_owner()
         return true;
     });
     auto* page = lb_open(INPUT("<!doctype html><title>Checkout</title><body>"
-        "<iframe width=160 height=80 src='http://localhost:8501/child'></iframe>"));
+        "<iframe style='position:absolute;left:25px;top:19px;border:0' width=160 height=80 src='http://localhost:8501/child'></iframe>"));
     CHECK(page);
     pump_requests();
     CHECK(opens == 1 && lb_has_remote_frame());
     GC::Heap::the().collect_garbage_and_return_memory_to_system();
     CHECK(lb_frame_loaded());
+    static uint8_t pixels[LB_WIDTH * LB_HEIGHT * 4];
+    lb_layer layer { 160, 80, 0, 0, 0 };
+    CHECK(lb_render_layer(page, LB_WIDTH, LB_HEIGHT, false, &layer, pixels, sizeof(pixels) - 1) != 0);
+    CHECK(lb_render_layer(page, LB_WIDTH, LB_HEIGHT, false, &layer, pixels, sizeof(pixels)) == 0);
+    CHECK(layer.visible && layer.left == 25 && layer.top == 19);
+    CHECK(pixels[(19 * LB_WIDTH + 24) * 4 + 3] == 255);
+    CHECK(pixels[(19 * LB_WIDTH + 25) * 4 + 3] == 0);
+    CHECK(pixels[(98 * LB_WIDTH + 184) * 4 + 3] == 0);
+    CHECK(pixels[(98 * LB_WIDTH + 185) * 4 + 3] == 255);
+    layer.width = 159;
+    CHECK(lb_render_layer(page, LB_WIDTH, LB_HEIGHT, false, &layer, pixels, sizeof(pixels)) != 0);
     uint8_t result[512];
     size_t n = 0;
     EVAL("[frames.length,document.querySelector('iframe').contentDocument===null].join('|')", "1|true");

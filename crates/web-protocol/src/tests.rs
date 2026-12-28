@@ -100,6 +100,56 @@ fn frame_records_are_directional_and_bound_to_their_turn() {
 }
 
 #[test]
+fn parent_layers_require_the_requested_image_and_a_possible_child_origin() {
+    let layer = FrameLayer { width: 3, height: 2, left: -1, top: 1 };
+    let reply = FromPage::Layer { id: ID, layer };
+    let bytes = reply.encode().unwrap();
+    corruptions(&bytes, FromPage::decode);
+    assert_eq!(FromPage::decode(&bytes), Ok(reply.clone()));
+    assert_eq!(reply.attachment_len(), Ok(Some(24)));
+    let render = ToPage::Render { id: ID, width: 3, height: 2 };
+    assert_eq!(reply.validate_reply(&render), Ok(()));
+    let capture = ToPage::Capture { id: ID, width: 7, height: 1, content_width: 3, content_height: 2 };
+    assert_eq!(reply.validate_reply(&capture), Ok(()));
+    for request in [
+        ToPage::Render { id: ID, width: 2, height: 3 },
+        ToPage::Capture { id: ID, width: 3, height: 2, content_width: 3, content_height: 3 },
+        ToPage::Stop { id: ID },
+    ] {
+        assert_eq!(reply.validate_reply(&request), Err(Error::UnexpectedReply));
+    }
+    for (left, top) in [(3, 0), (0, 2), (-8192, 0), (0, -8192), (i32::MIN, i32::MAX)] {
+        let mut packet = bytes.clone();
+        packet[21..25].copy_from_slice(&left.to_le_bytes());
+        packet[25..29].copy_from_slice(&top.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidFrame));
+    }
+}
+
+#[test]
+fn only_the_browser_fills_the_clipped_child_opening() {
+    let layer = FrameLayer { width: 3, height: 2, left: -1, top: 1 };
+    let viewport = FrameViewport::new(4, 1).unwrap();
+    let child = [0, 0, 0, 255, 3, 8, 7, 255, 255, 121, 5, 255, 1, 2, 3, 255];
+    let mut parent = [255; 24];
+    parent[12..16].fill(0);
+    parent[16..20].copy_from_slice(&[128, 0, 12, 128]);
+    layer.compose(&mut parent, viewport, &child).unwrap();
+    assert_eq!(parent[..12], [255; 12]);
+    assert_eq!(parent[12..], [3, 8, 7, 255, 255, 60, 14, 255, 255, 255, 255, 255]);
+    let bad = Err(Error::InvalidFrame);
+    assert_eq!(layer.compose(&mut parent[..23], viewport, &child), bad);
+    assert_eq!(layer.compose(&mut parent, viewport, &child[..15]), Err(Error::InvalidChildImage));
+    assert_eq!(layer.compose(&mut parent, viewport, &[0; 16]), Err(Error::InvalidChildImage));
+    assert_eq!(layer.compose(&mut parent, FrameViewport::new(1, 4).unwrap(), &child), bad);
+    parent[3] = 0;
+    assert_eq!(layer.compose(&mut parent, viewport, &child), bad);
+    parent[3] = 255;
+    parent[15] = 1;
+    assert_eq!(layer.compose(&mut parent, viewport, &child), bad);
+}
+
+#[test]
 fn frame_messages_validate_libweb_records_before_relay() {
     let key = [1, 1, 0, 0, 0, b'x'];
     let index = [1, 1, 0, 0, 0, b'0'];
@@ -514,7 +564,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=72) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=73) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

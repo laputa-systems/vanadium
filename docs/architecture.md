@@ -382,6 +382,13 @@ the receiving graph. A reload may replace only the child at the
 bound address. Detach, tab closure and document replacement retire
 its pending loads, messages and renderer.
 
+For capture the browser can composite a sealed parent image with a
+separate opaque child image. A visible opening may expose only the
+bound child's viewport at the position reported by the parent.
+Require premultiplied channels and the exact frame sizes. Reject
+layers from a child or an unpaired document. Never expose the
+composite to either page.
+
 For a dedicated worker the browser binds the owner's serial to its
 document and a separate confined process. Resolve the script against
 the committed origin and apply normal script fetch checks. Install

@@ -152,7 +152,7 @@ pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 #[doc(inline)]
 pub use socket::{MAX_SOCKET_MESSAGE, SocketAction, SocketClose, SocketEvent};
 #[doc(inline)]
-pub use frame::{FrameAction, FrameEvent, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
+pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 pub use worker::{MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
@@ -219,6 +219,7 @@ pub enum Error {
     InvalidSocket,
     InvalidWorker,
     InvalidFrame,
+    InvalidChildImage,
     InvalidStatus,
     ZeroWakeDelay,
     InvalidCounters,
@@ -270,6 +271,7 @@ impl fmt::Display for Error {
             Self::InvalidReference => "invalid resource reference",
             Self::InvalidSocket => "invalid WebSocket action or event",
             Self::InvalidFrame => "invalid remote frame record",
+            Self::InvalidChildImage => "child image is the wrong size or not opaque",
             Self::InvalidWorker => "invalid worker action or event",
             Self::InvalidStatus => "invalid response status",
             Self::ZeroWakeDelay => "zero page wake delay",
@@ -403,7 +405,8 @@ pub enum ToPage {
     /// Supply the expected content dimensions from [`FromPage::Viewport`].
     /// The page must reject changed extents before painting. Both dimension
     /// pairs independently satisfy [`MAX_PIXELS`]. The sealed [`FromPage::Frame`]
-    /// uses the content dimensions, which can exclude scrollbar space.
+    /// or [`FromPage::Layer`] uses the content dimensions, which can exclude
+    /// scrollbar space.
     Capture { id: NonZeroU64, width: u32, height: u32, content_width: u32, content_height: u32 },
     /// Inspect layout at this CSS viewport, subject to the same area limit as rendering.
     Boxes { id: NonZeroU64, width: u32, height: u32 },
@@ -526,8 +529,11 @@ pub enum ToPage {
 pub enum FromPage {
     /// One sealed UTF-8 HTML serialization of the document.
     Loaded { id: NonZeroU64, bytes: u32 },
-    /// One sealed row-major RGBA image, four bytes per pixel.
+    /// One sealed opaque row-major RGBA image, four bytes per pixel.
     Frame { id: NonZeroU64, width: u32, height: u32 },
+    /// One sealed premultiplied image for the browser to compose with
+    /// its active remote child. Reject this reply in every other role.
+    Layer { id: NonZeroU64, layer: FrameLayer },
     /// The operation failed with a closed reason code.
     Failed { id: NonZeroU64, reason: Failure },
     /// The page has stopped.
@@ -842,7 +848,7 @@ impl FromPage {
     /// Return the original browser request ID, including for nested operations.
     pub fn id(&self) -> NonZeroU64 {
         match self {
-            Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Failed { id, .. }
+            Self::Loaded { id, .. } | Self::Frame { id, .. } | Self::Layer { id, .. } | Self::Failed { id, .. }
             | Self::Stopped { id } | Self::Evaluated { id, .. } | Self::Executed { id } | Self::Title { id, .. }
             | Self::ByValue { id, .. } | Self::ValueError { id, .. }
             | Self::WorldCreated { id, .. } | Self::Changes { id, .. } | Self::ChangesDisabled { id }
@@ -906,6 +912,7 @@ impl FromPage {
                 Ok(None)
             }
             Self::Frame { width, height, .. } => frame_bytes(*width, *height).map(Some),
+            Self::Layer { layer, .. } => layer.bytes().map(Some),
             Self::Title { bytes, .. } => Utf16::String.attachment(*bytes),
             Self::Evaluated { value, .. } | Self::Thrown { value, .. } => match value {
                 Primitive::String { bytes } => Utf16::String.attachment(*bytes),
@@ -1041,8 +1048,8 @@ impl FromPage {
             | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Render { .. } | ToPage::Capture { .. }, Self::Failed { .. })
             | (ToPage::Stop { .. }, Self::Stopped { .. }) => Ok(()),
-            (ToPage::Render { width, height, .. }, Self::Frame { width: w, height: h, .. })
-            | (ToPage::Capture { content_width: width, content_height: height, .. }, Self::Frame { width: w, height: h, .. })
+            (ToPage::Render { width, height, .. } | ToPage::Capture { content_width: width, content_height: height, .. },
+                Self::Frame { width: w, height: h, .. } | Self::Layer { layer: FrameLayer { width: w, height: h, .. }, .. })
                 if width == w && height == h => Ok(()),
             _ => Err(Error::UnexpectedReply),
         }

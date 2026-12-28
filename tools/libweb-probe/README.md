@@ -517,6 +517,36 @@ Run `lifetime --frame-owner` and `lifetime --frame-root` in fresh
 processes with the static build. The browser checks the two processes
 together with `journey.py --case remote-frame` and the pool test.
 
+### Remote child pixels
+
+Only the browser receives both images. Give `lb_render_layer` the
+current child viewport and a parent image buffer sized for the
+requested viewport or whole document. The parent replays its display list
+with an opaque black rectangle at the child draw, then white at
+the same position. Both draws use the current clip and include
+later occlusion. Skia can draw into a temporary surface, where
+clearing the rectangle would expose the parent's background.
+
+With source-over blending, the black pass gives premultiplied RGB.
+Subtracting it from the white pass gives the child contribution.
+Reject unequal channel differences, changed placement, fractional
+positions, resampling and multiple placements. This does not cover
+arbitrary filters or blend modes. An offscreen child needs only
+the first pass.
+
+For a visible placement return `FromPage::Layer` (wire tag 73)
+with signed pixel offsets. The browser must pair it with an opaque
+`FromPage::Frame` from the active child at the agreed size. Call
+[`FrameLayer::compose`](../../crates/web-protocol/src/frame.rs)
+on a private copy of the parent image. Discard it if validation
+fails. The child never learns what covers it and the parent never
+receives child pixels. Without an opening use the opaque frame path.
+
+The `--frame-owner` check samples both edges of the opening and
+rejects a short output buffer and stale child dimensions. Run the
+Manganese `remote-paint` journey to compare the composite with the
+same tile clipped and partly covered within a single document.
+
 ## Binary Wasm responses
 
 The asynchronous GET completion takes a response format. Match the

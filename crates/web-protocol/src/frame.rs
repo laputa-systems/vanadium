@@ -33,6 +33,63 @@ impl FrameViewport {
     pub fn height(self) -> u32 { self.height }
 }
 
+/// A parent's premultiplied RGBA image with one opening for a remote
+/// child. The opening follows the parent's clip and paint order. Only
+/// the browser may fill it, using the viewport of the actual child.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameLayer {
+    /// Width of the parent image.
+    pub width: u32,
+    /// Height of the parent image.
+    pub height: u32,
+    /// Child content origin in the parent image. It may be clipped.
+    pub left: i32,
+    /// Vertical child content origin in the parent image.
+    pub top: i32,
+}
+
+impl FrameLayer {
+    pub(super) fn bytes(self) -> Result<usize, Error> {
+        let bytes = crate::frame_bytes(self.width, self.height)?;
+        if self.left <= -8192 || self.left >= self.width as i32 || self.top <= -8192 || self.top >= self.height as i32 {
+            return Err(Error::InvalidFrame);
+        }
+        Ok(bytes)
+    }
+
+    /// Place one opaque child behind its parent without sending pixels to
+    /// the parent process. Discard the image on error.
+    ///
+    /// # Errors
+    /// Reject mismatched lengths, a translucent child, non-premultiplied
+    /// channels or transparency outside the child's current viewport.
+    pub fn compose(self, parent: &mut [u8], viewport: FrameViewport, child: &[u8]) -> Result<(), Error> {
+        if child.len() != crate::frame_bytes(viewport.width, viewport.height)? || !child.chunks_exact(4).all(|pixel| pixel[3] == 255) {
+            return Err(Error::InvalidChildImage);
+        }
+        if parent.len() != self.bytes()? || self.left <= -(viewport.width as i32) || self.top <= -(viewport.height as i32) {
+            return Err(Error::InvalidFrame);
+        }
+        for (index, pixel) in parent.chunks_exact_mut(4).enumerate() {
+            let alpha = pixel[3];
+            if alpha == 255 { continue; }
+            let x = (index % self.width as usize) as i32 - self.left;
+            let y = (index / self.width as usize) as i32 - self.top;
+            if x < 0 || y < 0 || x >= viewport.width as i32 || y >= viewport.height as i32 {
+                return Err(Error::InvalidFrame);
+            }
+            let start = (y as usize * viewport.width as usize + x as usize) * 4;
+            for (fg, &bg) in pixel[..3].iter_mut().zip(&child[start..]) {
+                if *fg > alpha { return Err(Error::InvalidFrame); }
+                let under = (u16::from(bg) * u16::from(255 - alpha) + 127) / 255;
+                *fg += under as u8;
+            }
+            pixel[3] = 255;
+        }
+        Ok(())
+    }
+}
+
 /// Request from a document to its browser.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FrameAction {

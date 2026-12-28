@@ -27,14 +27,27 @@ mod local {
         surface: *mut c_void,
         width: i32,
         height: i32,
+        cut: Option<unsafe extern "C" fn(*mut c_void, f32, f32, f32, f32)>,
     }
 
     struct Children<'a>(&'a [ChildFrame]);
 
     impl Children<'_> {
-        fn frame(&self, id: u64) -> Option<ResolvedCompositedContext> {
+        fn frame(&self, id: u64) -> Option<&ChildFrame> {
             let child = self.0.iter().find(|frame| frame.id == id)?;
             if child.surface.is_null() || child.width <= 0 || child.height <= 0 {
+                return None;
+            }
+            Some(child)
+        }
+    }
+
+    impl CompositedContexts for Children<'_> {
+        fn resolve(&self, id: u64, dst: FloatRect, _: &FloatMatrix4x4, _: IntRect) -> Option<ResolvedCompositedContext> {
+            let child = self.frame(id)?;
+            if let Some(cut) = child.cut {
+                // SAFETY: the caller lends the placement callback and context only for this replay.
+                unsafe { cut(child.surface, dst.x, dst.y, dst.width, dst.height) };
                 return None;
             }
             let rect = FloatRect::new(0., 0., child.width as f32, child.height as f32);
@@ -43,12 +56,6 @@ mod local {
                 content_rect: rect,
                 held_content_rect: rect,
             })
-        }
-    }
-
-    impl CompositedContexts for Children<'_> {
-        fn resolve(&self, id: u64, _: FloatRect, _: &FloatMatrix4x4, _: IntRect) -> Option<ResolvedCompositedContext> {
-            self.frame(id)
         }
     }
 
@@ -64,7 +71,9 @@ mod local {
     /// or Gfx::DecodedImageFrame under its ID with the painter or return
     /// false. For every local frame, lend its live, flushed CPU
     /// PaintingSurface and dimensions under its navigable ID until
-    /// replay returns. Callbacks must not reenter the document.
+    /// replay returns. A remote frame instead lends a cut callback
+    /// with its exclusive placement context in the surface field.
+    /// Callbacks must not reenter the document.
     // SAFETY: The probe owns this symbol and declares the same ABI in local-raster.cpp.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn lb_local_raster_frame(

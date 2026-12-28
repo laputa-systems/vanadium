@@ -696,17 +696,36 @@ int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y)
     return result == Web::EventResult::Dropped ? 2 : 0;
 }
 
-static bool draw_complete_frame(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole)
+static bool draw_complete_frame(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole, lb_layer* layer = nullptr)
 {
 #ifdef LB_MANUAL_TICK
     auto complete = [&] {
         return !static_cast<TestPageClient&>(document.page().client()).navigation_rejected && !missing_image();
     };
-    return complete() && rasterize_at(document, output, width, height, whole) && complete();
+    return complete() && rasterize_at(document, output, width, height, whole, layer) && complete();
 #else
-    return rasterize_at(document, output, width, height, whole);
+    return rasterize_at(document, output, width, height, whole, layer);
 #endif
 }
+
+#ifdef LB_MANUAL_TICK
+int lb_render_layer(lb_page* page, uint32_t width, uint32_t height, bool whole, lb_layer* layer, uint8_t* output, size_t capacity)
+{
+    if (!is_open_page(page) || !output || !layer || !width || !height || !layer->width || !layer->height
+        || layer->width > 8192 || layer->height > 8192 || static_cast<uint64_t>(layer->width) * layer->height > 2097152
+        || static_cast<uint64_t>(width) * height > 2097152 || capacity != static_cast<size_t>(width) * height * 4)
+        return 1;
+    layer->visible = 0;
+    if (!lb_has_remote_frame())
+        return 2;
+    lb_metrics metrics;
+    if (lb_viewport(page, page->width, page->height, &metrics)
+        || width != (whole ? metrics.content_width : page->width)
+        || height != (whole ? metrics.content_height : page->height))
+        return 2;
+    return draw_complete_frame(*page->document, output, width, height, whole, layer) ? 0 : 2;
+}
+#endif
 
 int lb_capture(lb_page* page, uint32_t width, uint32_t height, uint8_t* output, size_t capacity, size_t* written)
 {
