@@ -909,11 +909,20 @@ parser resources or rendering opportunities.
 For [a service worker](service.cpp), install `lb_install_service`
 on the document thread to handle a registration job. Initialize
 a fresh process with `lb_initialize_service` and the same limits.
-After `lb_run_service`, poll `lb_take_service_state` as the agent runs.
+Pass the same module flag from the registration callback through
+`lb_run_service`. The wire uses tag 62 for classic and 81 for module
+service workers in both directions. Only a module registration can
+request static dependencies. LibWeb uses the worker's module map and
+checks for top-level await throughout the graph. A module must finish
+evaluation synchronously with a fulfilled result before installation.
+A missing import, wrong dependency type, link failure, asynchronous
+module or thrown exception rejects registration with TypeError.
+
+Poll `lb_take_service_state` as the agent runs.
 The agent dispatches install and activate events, including promises
 passed to `waitUntil`. Report installation and then activation to
 the client with `lb_update_service`. An activation can claim the
-client. If a script response lacks a JavaScript media type, report
+client. If the entry lacks a JavaScript media type, report
 `LB_SERVICE_BAD_TYPE` to reject the pending job with SecurityError.
 For other startup and installation failures report `LB_SERVICE_FAILED`.
 Discard the agent in both cases. A pending `ready` promise survives

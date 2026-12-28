@@ -143,11 +143,12 @@ public:
                 live = LB_REQUEST_SCRIPT;
         }
 #ifdef LB_MANUAL_TICK
-        if (module_worker.has_value() && (destination == Destination::Worker || destination == Destination::Script)) {
+        bool const worker_script = destination == Destination::Worker || destination == Destination::ServiceWorker;
+        if (module_worker.has_value() && (worker_script || destination == Destination::Script)) {
             // The browser fetched and checked the entry before spawning us.
             // Feed it through the module map once, including for cyclic graphs.
             if (module_worker->source.has_value()) {
-                if (destination != Destination::Worker || url != module_worker->address) {
+                if (!worker_script || url != module_worker->address) {
                     complete(false, {}, "unexpected module entry"sv, {});
                     return nullptr;
                 }

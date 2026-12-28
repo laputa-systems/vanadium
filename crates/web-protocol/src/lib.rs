@@ -160,6 +160,7 @@ pub use handles::{CallArgument, CallMode, MAX_CALL_ARGUMENTS, MAX_OBJECTS, Objec
 pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES};
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
+#[doc(inline)]
 pub use worker::{MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};

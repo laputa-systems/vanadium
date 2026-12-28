@@ -340,6 +340,7 @@ fn workers_keep_the_script_out_of_the_control_packet() {
         action(WorkerAction::Start { reference: "/index.js?v=2".into(), kind: WorkerKind::DedicatedModule("茶".into()), environment: vec![8] }),
         action(WorkerAction::Start { reference: "/a".into(), kind: WorkerKind::Dedicated(String::new()), environment: vec![8] }),
         action(WorkerAction::Start { reference: "/sw.js".into(), kind: WorkerKind::Service, environment: vec![8] }),
+        action(WorkerAction::Start { reference: "/sw.js".into(), kind: WorkerKind::ServiceModule, environment: vec![8] }),
         action(WorkerAction::Registration(ServiceState::Installing)),
         action(WorkerAction::Registration(ServiceState::Active { claimed: true })),
         action(WorkerAction::Message(vec![0; 128])), action(WorkerAction::Terminate),
@@ -359,6 +360,7 @@ fn workers_keep_the_script_out_of_the_control_packet() {
         (run(address, 200, MAX_SCRIPT as u32), Some(MAX_SCRIPT)),
         (command(WorkerEvent::Run { address: address.into(), kind: WorkerKind::DedicatedModule("茶".into()), environment: vec![8], bytes: 41 }), Some(41)),
         (command(WorkerEvent::Run { address: address.into(), kind: WorkerKind::Service, environment: vec![8], bytes: 17 }), Some(17)),
+        (command(WorkerEvent::Run { address: address.into(), kind: WorkerKind::ServiceModule, environment: vec![8], bytes: 17 }), Some(17)),
         (command(WorkerEvent::Registration(ServiceState::Installing)), None),
         (command(WorkerEvent::Registration(ServiceState::Active { claimed: false })), None),
         (command(WorkerEvent::Message(vec![255; 128])), None),
@@ -695,16 +697,20 @@ fn a_wake_hint_requires_a_positive_delay_and_an_outstanding_poll() {
 fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut request = ToPage::Stop { id: ID }.encode().unwrap();
     let mut reply = FromPage::Stopped { id: ID }.encode().unwrap();
+    request[4] = 81;
+    reply[4] = 81;
+    assert_eq!(ToPage::decode(&request), Err(Error::Truncated));
+    assert_eq!(FromPage::decode(&reply), Err(Error::Truncated));
     let mut primitive = FromPage::Evaluated { id: ID, value: Primitive::Undefined }.encode().unwrap();
     let mut thrown = FromPage::Thrown { id: ID, value: Primitive::Null }.encode().unwrap();
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=80) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

@@ -22,10 +22,13 @@
 #include <LibWeb/HTML/MessagePort.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/Fetching.h>
+#include <LibWeb/HTML/Scripting/ModuleScript.h>
 #include <LibWeb/HTML/Scripting/WorkerEnvironmentSettingsObject.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerContainer.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
+#include <LibWeb/WebIDL/Promise.h>
 #include <LibWebCommon/HTML/Scripting/SerializedEnvironmentSettingsObject.h>
 #include <LibWebCommon/SecureContexts/AbstractOperations.h>
 
@@ -74,7 +77,7 @@ ServiceWorkerRegistrationSnapshot initial(URL::URL scope, URL::URL const& script
 bool register_script(Web::DOM::Document& document, ServiceWorkerJobRequest const& job)
 {
     if (!launch || client.channel || next_registration == UINT64_MAX || job.job_type != ServiceWorkerJobType::Register
-        || job.worker_type != Web::HTML::WorkerType::Classic || !job.script_url.has_value()
+        || !job.script_url.has_value()
         || job.update_via_cache != ServiceWorkerUpdateViaCache::Imports
         || !job.client.global.has<Web::HTML::HostedEnvironmentSettings::Window>()
         || job.client.id != document.relevant_settings_object().id())
@@ -96,7 +99,8 @@ bool register_script(Web::DOM::Document& document, ServiceWorkerJobRequest const
         || !settings.attachments().is_empty() || settings.data().size() > 4096)
         return false;
     auto channel = Web::HTML::MessagePort::create(document.relevant_settings_object());
-    if (!launch(channel.ptr(), { path.bytes().data(), path.length() }, { settings.data().data(), settings.data().size() }))
+    auto module = job.worker_type == Web::HTML::WorkerType::Module;
+    if (!launch(channel.ptr(), { path.bytes().data(), path.length() }, { settings.data().data(), settings.data().size() }, module))
         return false;
     client.channel = channel;
     client.id = job.client.id;
@@ -199,6 +203,29 @@ int lb_update_service(lb_registration state)
 
 namespace {
 
+void begin_install()
+{
+    agent.report = LB_SERVICE_INSTALLING;
+    agent.installing = true;
+}
+
+// https://w3c.github.io/ServiceWorker/#run-service-worker-algorithm
+void evaluate_service_module(GC::Ptr<Web::HTML::Script> script)
+{
+    auto* module = as_if<Web::HTML::ModuleScript>(script.ptr());
+    if (!module || module->has_error_to_rethrow() || agent.scope->is_async_module(*module)) {
+        agent.failed = true;
+        return;
+    }
+    module->settings_object().set_execution_ready(true);
+    auto evaluation = module->run(Web::HTML::ModuleScript::PreventErrorReporting::Yes);
+    if (Web::WebIDL::promise_state(*evaluation) != Web::WebIDL::PromiseState::Fulfilled) {
+        agent.failed = true;
+        return;
+    }
+    begin_install();
+}
+
 void activated(void*, bool failed)
 {
     if (failed) {
@@ -235,7 +262,7 @@ bool claim_service_client()
     return true;
 }
 
-void* lb_run_service(lb_span address, lb_span environment, lb_span source)
+void* lb_run_service(lb_span address, lb_span environment, lb_span source, bool module)
 {
     auto* page = agent_page();
     if (!page || !address.data || !environment.data || !source.data || address.length > 4096
@@ -268,6 +295,7 @@ void* lb_run_service(lb_span address, lb_span environment, lb_span source)
     agent.scope = global;
     auto realm = Web::Bindings::create_a_new_javascript_realm(Web::HTML::CrossOriginIsolationMode::None, global);
     global->set_url(url);
+    global->set_type(module ? Web::HTML::WorkerType::Module : Web::HTML::WorkerType::Classic);
     auto settings = Web::HTML::WorkerEnvironmentSettingsObject::create_for_service_worker(
         *page, move(realm), url.origin(), false, url.origin(),
         Web::HighResolutionTime::unsafe_shared_current_time(), Web::HTML::EnvironmentId::generate());
@@ -275,6 +303,16 @@ void* lb_run_service(lb_span address, lb_span environment, lb_span source)
     global->set_registration(registration);
     auto relay = Web::HTML::MessagePort::create(*settings);
     bind_service_scope(*global, *relay);
+    if (module) {
+        allow_worker_requests(url, text.release_value());
+        auto complete = Web::HTML::create_on_fetch_script_complete(GC::Heap::the(), [](GC::Ptr<Web::HTML::Script> script) {
+            evaluate_service_module(script);
+        });
+        GC::Ref<Web::HTML::EnvironmentSettingsObject> fetch_client = settings;
+        Web::HTML::fetch_module_worker_script_graph(url, fetch_client, Web::Fetch::Infrastructure::Request::Destination::ServiceWorker,
+            *settings, nullptr, complete);
+        return relay.ptr();
+    }
     allow_worker_requests(url);
     auto script = Web::HTML::ClassicScript::create(url.serialize().to_byte_string(),
         Utf16String::from_utf8(text.value()), *settings, url);
@@ -283,8 +321,7 @@ void* lb_run_service(lb_span address, lb_span environment, lb_span source)
         clear_requests();
         return nullptr;
     }
-    agent.report = LB_SERVICE_INSTALLING;
-    agent.installing = true;
+    begin_install();
     return relay.ptr();
 }
 

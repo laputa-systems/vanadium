@@ -16,13 +16,25 @@ pub enum WorkerKind {
     DedicatedModule(String),
     /// A classic service worker registered for the script directory.
     Service,
+    /// A service worker whose initial module graph must be synchronous.
+    ServiceModule,
 }
 
 impl WorkerKind {
+    /// Both types of service worker need registration and scope checks.
+    pub fn is_service(&self) -> bool {
+        matches!(self, Self::Service | Self::ServiceModule)
+    }
+
+    /// Only module entries may fetch a static import graph.
+    pub fn is_module(&self) -> bool {
+        matches!(self, Self::DedicatedModule(_) | Self::ServiceModule)
+    }
+
     fn extra(&self) -> usize {
         match self {
             Self::Dedicated(name) | Self::DedicatedModule(name) => 2 + name.len(),
-            Self::Service => 0,
+            Self::Service | Self::ServiceModule => 0,
         }
     }
 }

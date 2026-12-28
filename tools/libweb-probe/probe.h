@@ -207,7 +207,7 @@ struct lb_span {
 };
 // Static service-worker role. Exactly one top-level client can register a
 // same-origin classic script at its default scope for the document lifetime.
-typedef bool (*lb_register_service)(void* relay, struct lb_span path, struct lb_span environment);
+typedef bool (*lb_register_service)(void* relay, struct lb_span path, struct lb_span environment, bool module);
 void lb_install_service(lb_register_service);
 void* lb_service_channel(uint64_t id);
 // Signed int on the Rust FFI boundary. The receiver validates each transition.
@@ -226,7 +226,7 @@ enum lb_registration
 int lb_update_service(enum lb_registration state);
 
 int lb_initialize_service(void);
-void* lb_run_service(struct lb_span address, struct lb_span environment, struct lb_span source);
+void* lb_run_service(struct lb_span address, struct lb_span environment, struct lb_span source, bool module);
 enum lb_registration lb_take_service_state(void);
 // Borrow the worker realm, client identity, URL and origin only for delivery.
 typedef bool (*lb_service_receive)(void* settings, void* global, struct lb_span id, struct lb_span url, void const* origin, void* channel, struct lb_span data);
