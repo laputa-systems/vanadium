@@ -16,17 +16,23 @@
 
 #ifdef LB_MANUAL_TICK
 static unsigned observed_images;
-static bool refused_bytes;
+static bool refused_https;
+static bool refused_http;
+static const char https_image[] = "https://outside.example.invalid/image.png?q=1";
+static char http_image[4097];
 #endif
 
 static bool reject_resource(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
 {
 #ifdef LB_MANUAL_TICK
-    static const char expected[] = "https://outside.example.invalid/image.png?q=1";
     if (kind == LB_IMAGE) {
         ++observed_images;
-        if (size == sizeof(expected) - 1 && !memcmp(path, expected, size))
-            refused_bytes = !emit(context, INPUT("not an image"));
+        if (!emit(context, INPUT("not an image"))) {
+            if (size == sizeof(https_image) - 1 && !memcmp(path, https_image, size))
+                refused_https = true;
+            if (size == sizeof(http_image) - 1 && !memcmp(path, http_image, size))
+                refused_http = true;
+        }
     }
 #else
     (void)kind;
@@ -100,10 +106,17 @@ static int overlap(bool named)
         CHECK(lb_address(INPUT("http://127.0.0.1:8000/menu")) == 0);
     }
 #ifdef LB_MANUAL_TICK
-    struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"
-        "<img id=peer src='https://outside.example.invalid/image.png?q=1#section'>"));
-    CHECK(page && observed_images == 1 && refused_bytes);
-    EVAL("String(peer.complete && !peer.naturalWidth)", "true");
+    static const char prefix[] = "http://127.0.0.1:8001/";
+    memcpy(http_image, prefix, sizeof(prefix) - 1);
+    memset(http_image + sizeof(prefix) - 1, 'x', sizeof(http_image) - sizeof(prefix));
+    char markup[2 * sizeof(http_image) + 512];
+    int length = snprintf(markup, sizeof(markup), "<!doctype html><p>orders</p>"
+        "<img src='%s#section'><img src='%s'><img src='%sy'>"
+        "<img src='https://user@outside.example.invalid/private.png'>", https_image, http_image, http_image);
+    CHECK(length > 0 && (size_t)length < sizeof(markup));
+    struct lb_page* page = lb_open((const uint8_t*)markup, (size_t)length);
+    CHECK(page && observed_images == 2 && refused_http && refused_https);
+    EVAL("String(document.images.length===4 && Array.from(document.images).every(i=>i.complete && !i.naturalWidth))", "true");
 #else
     struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"));
     CHECK(page);

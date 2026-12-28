@@ -256,12 +256,16 @@ body travels in the same sealed attachment as other resources.
 
 An absolute HTTP or HTTPS image URL from the parser reports a
 refused cross-origin request. The host can then tell the debugger
-which request was blocked. The hook strips the fragment, keeps
-the query and skips credentials. It cannot accept a body. The page
-always fails the image and the browser must independently enforce
+which request was blocked. The hook strips the fragment and keeps
+the query. It skips the entire URL if it includes credentials or if
+the serialized address exceeds 4,096 bytes. It cannot accept a body.
+The page always fails the image and the browser must independently enforce
 the origin boundary before preparing headers or contacting a peer.
-The two static `requests` runs send a URL with a query and fragment,
-try to supply bytes and check the failed image in the DOM.
+Both static `requests` runs check the rejected bytes for an HTTPS
+URL with a query and fragment and a 4,096-byte HTTP URL on another
+loopback port. Neither a 4,097-byte address nor a URL with a username
+reaches the hook.
+All four images finish with no intrinsic width.
 
 For a single PNG the page calls the installed Rust decoder synchronously
 and lends it the encoded bytes. A successful call transfers a local,
