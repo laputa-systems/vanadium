@@ -151,6 +151,7 @@ pub use scroll::{MAX_SCROLL_EXTENT, ViewportMetrics};
 pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 #[doc(inline)]
 pub use socket::{MAX_SOCKET_MESSAGE, SocketAction, SocketClose, SocketEvent};
+#[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 pub use worker::{MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]

@@ -16,6 +16,10 @@ pub struct FrameViewport {
 
 impl FrameViewport {
     /// Apply the local child's axis limits and the shared pixel budget.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidDimensions`] for an empty viewport, an axis
+    /// above 8192 pixels or an area above the shared pixel limit.
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
         if width > 8192 || height > 8192 { return Err(Error::InvalidDimensions); }
         crate::frame_bytes(width, height)?;
@@ -60,7 +64,11 @@ pub struct FrameMessage(Box<[u8]>);
 
 impl FrameMessage {
     /// Accept a single scalar, ordinary record or dense array, with bounded
-    /// nesting and property count. Reject unconsumed data at the boundary.
+    /// nesting and property count.
+    ///
+    /// # Errors
+    /// Returns [`Error::InvalidFrame`] for malformed or unsupported values,
+    /// an exceeded byte, depth or property limit, or trailing data.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > MAX_FRAME_MESSAGE { return Err(Error::InvalidFrame); }
         let mut record = Record { bytes, remaining: 128 };
