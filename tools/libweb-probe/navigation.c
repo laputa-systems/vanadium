@@ -354,6 +354,27 @@ static int opaque_document(void)
 }
 
 #ifdef LB_MANUAL_TICK
+static int extension_document(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_install_resources(fetch));
+    CHECK(lb_address(INPUT("chrome-extension://abc/options.html")) != 0);
+    CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnox/options.html")) != 0);
+    CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop:8080/options.html")) != 0);
+    CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><title>Options</title><link rel=stylesheet href=test.css>"
+        "<div id=sheet></div><script>document.title='inline'</script><script src=test.js></script>"));
+    CHECK(page && resources == 2);
+    uint8_t result[128];
+    size_t n;
+    CHECK(lb_eval(page, INPUT("[location.origin, document.title, resourceWidth].join('|')"), result, sizeof(result), &n) == 0);
+    const char* expected = "chrome-extension://abcdefghijklmnopabcdefghijklmnop|Options|31";
+    CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    lb_close(page);
+    puts("PASS extension origin, packaged scripts and stylesheet");
+    return 0;
+}
+
 static int blank_history(void)
 {
     CHECK(lb_initialize() == 0);
@@ -577,6 +598,8 @@ static int child_form(void)
 int main(int argc, char** argv)
 {
 #ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--extension"))
+        return extension_document();
     if (argc == 2 && !strcmp(argv[1], "--blank-history"))
         return blank_history();
     if (argc == 2 && !strcmp(argv[1], "--child-form"))

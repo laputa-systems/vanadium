@@ -379,6 +379,20 @@ isolated worlds, checks that scripts in one world share globals and
 wrapper properties and verifies that the page and the other world
 cannot see them. Slot 33 invalidates the whole batch.
 
+For an installed extension document, the static browser may pass an
+exact `chrome-extension://` URL with a 32-character extension ID.
+This requires the browser's LibURL overlay for Chrome tuple origins.
+The facade checks the host alphabet and rejects opaque origins,
+credentials and ports. The browser selects the extension and document.
+It must check every requested asset against that same package.
+
+The facade installs an enforced policy before parsing. Scripts and
+style sheets must come from that origin. Only their initial parser
+requests can reach the resource callback. No HTTP or image request
+from the extension can take the normal page loader. Use
+`navigation --extension` with the static build to check the origin,
+a blocked inline script, a packaged script and a measured CSS width.
+
 After commit, `lb_create_world` accepts only unused slots.
 `lb_inspect_world` evaluates on the same document with a separate
 global and DOM wrappers. It requires a created inspector slot.

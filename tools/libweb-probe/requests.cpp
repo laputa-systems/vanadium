@@ -12,6 +12,8 @@
 #    include <AK/ScopeGuard.h>
 #    include <LibCore/AnonymousBuffer.h>
 #    include <LibGfx/DecodedImageFrame.h>
+#    include <LibWebCommon/ContentSecurityPolicy/PolicyList.h>
+#    include <LibWebCommon/HTML/PolicyContainers.h>
 #    include <LibWebCommon/HighResolutionTime/Clocks.h>
 #    include <math.h>
 extern "C" uint32_t lb_next_timer_delay();
@@ -123,6 +125,15 @@ public:
             return nullptr;
         }
         auto const& url = *request.url();
+#ifdef LB_MANUAL_TICK
+        if (allowed_origin->scheme() == "chrome-extension"sv) {
+            if (!fetch_resource || parser_finished || !url.origin().is_same_origin(*allowed_origin)
+                || url.query().has_value() || (destination != Destination::Style && destination != Destination::Script)) {
+                complete(false, {}, "unsupported extension request"sv, {});
+                return nullptr;
+            }
+        } else
+#endif
         if (url.scheme() != "http"sv || !url.origin().is_same_origin(*allowed_origin)) {
             if (image && fetch_resource && !parser_finished && (url.scheme() == "http"sv || url.scheme() == "https"sv)) {
                 auto address = url.serialize(URL::ExcludeFragment::Yes);
@@ -330,6 +341,24 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
             return false;
         document.set_origin(url.origin());
         allowed_origin = url.origin();
+#ifdef LB_MANUAL_TICK
+    } else if (url.scheme() == "chrome-extension"sv) {
+        auto host = url.serialized_host();
+        if (host.length() != 32 || url.origin().is_opaque())
+            return false;
+        for (char ch : host) {
+            if (ch < 'a' || ch > 'p')
+                return false;
+        }
+        document.set_origin(url.origin());
+        allowed_origin = url.origin();
+        using Policy = Web::ContentSecurityPolicy::Policy;
+        auto policy = Policy::parse_a_serialized_csp(
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'"_string,
+            Policy::Source::Header, Policy::Disposition::Enforce);
+        policy->set_self_origin(document.origin());
+        document.policy_container()->csp_list.enforce_policy(policy);
+#endif
     } else if ((!input.starts_with("data:text/html,"sv) && !input.starts_with("about:blank#"sv))
         || !document.origin().is_opaque()) {
         return false;
