@@ -5,6 +5,20 @@
 use std::num::NonZeroU32;
 use crate::{Error, MAX_SCRIPT, WorldSlot, attachment, validate_relative_url};
 
+/// The file name is a key in the installed package snapshot. A function
+/// is JavaScript source supplied by that package's own worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExtensionScript {
+    /// Top frame, in the package's isolated world.
+    File(String),
+    /// All authorized frames, each in its own isolated world.
+    AllFramesFile(String),
+    /// Top frame, in the page's ordinary world.
+    MainFile(String),
+    /// Top frame, in the package's isolated world.
+    Function(String),
+}
+
 /// A one-shot runtime.sendMessage exchange. An empty reply closes the channel
 /// without a value. A slot names a document-local content script world. The
 /// browser derives package identity and assigns a fresh serial at the worker.

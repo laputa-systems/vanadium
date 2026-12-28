@@ -427,7 +427,7 @@ from a page and network loads are unavailable in this role.
 `navigation --extension-worker` checks startup, activation, two
 messages and receiver teardown. The browser supplies a tab number
 for a top-level content script or options page and zero for a popup.
-Only the worker dispatch command carries that number. The callback
+Only the browser sets that sender field. The callback
 gets a positive integer or `undefined`. The JSON payload cannot
 select the sender or grant access to a tab. In both directions the relay
 passes UTF-8 JSON as data. A zero-length reply closes a channel.
@@ -435,6 +435,30 @@ passes UTF-8 JSON as data. A zero-length reply closes a channel.
 bytes each. Reset the output serial to zero before every call.
 The browser assigns new serials at the worker and associates each
 reply with the original document, world and serial.
+
+An installed worker can also request a script with a positive target
+tab number. The worker supplies a file name or a serialized function,
+never a package ID or a world slot. The browser must authorize the
+package, grant and live target for each call, resolve a file from
+its snapshot and bind the package to a slot on that document.
+For files, separate requests distinguish the default isolated
+world, all frames in isolated worlds and the main world of the top
+frame. The browser must reject unsupported scopes before executing
+any code. A serialized function always targets the isolated world.
+`lb_install_extension` accepts the first installer in an empty slot.
+`lb_inspect_extension` evaluates in an extension slot. Inspector
+commands cannot select these slots. The browser returns a copy by
+value on `ScriptResult`, keyed by the worker's own script serial.
+`lb_script_result` marks this dispatch as a reply even when the
+same serial also identifies a runtime message. Empty data denotes
+failure. The route and worker checks cover late installation, slot
+ownership, both script forms, a result and a rejection.
+
+When a packaged document calls `window.close()`, the facade reports
+a closing root once via `lb_take_popup_close`. Only the host can
+identify a current extension popup and accept the request. This
+notification carries no caller-supplied target. The packaged-page
+control checks that a second poll does not repeat the close.
 
 After commit, `lb_create_world` accepts only unused slots.
 `lb_inspect_world` evaluates on the same document with a separate

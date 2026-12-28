@@ -54,7 +54,9 @@
 //! # Isolated worlds
 //!
 //! The browser may reserve a [WorldSlot] at commit with [ToPage::PreloadWorld].
-//! After commit it selects unused numbers for [ToPage::CreateWorld]. The receiver
+//! After commit it selects unused numbers for [ToPage::CreateWorld] or
+//! [ToPage::InstallExtension]. Only the browser associates an extension
+//! with a slot. Keep these worlds separate from inspector worlds. The receiver
 //! tracks creation for the live document, rejects duplicate creation and
 //! evaluation in absent slots, and discards slots with the document. The
 //! codec only checks the number and request pairing. Use a distinct request
@@ -163,7 +165,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{ExtensionMessage, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{ExtensionMessage, ExtensionScript, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -474,6 +476,12 @@ pub enum ToPage {
     EvaluateWorld { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
     /// Like [ToPage::EvaluateByValue] in an existing isolated world.
     EvaluateWorldByValue { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
+    /// Run the browser's first installer in an unused extension world.
+    /// Expects [FromPage::WorldCreated]. Uses a [Utf16::Script] attachment.
+    InstallExtension { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
+    /// Evaluate only in an existing extension world, returning by value.
+    /// Uses the same script attachment and replies as [Self::EvaluateWorldByValue].
+    EvaluateExtension { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
     /// Run a sealed [Utf16::Script] on the current document and discard its
     /// completion value. A normal return, including an object, requires
     /// [FromPage::Executed]. Report throws with [Failure::Exception].
@@ -519,7 +527,7 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
@@ -532,6 +540,8 @@ pub enum ToPage {
         tab: Option<NonZeroU32>,
         json: String,
     },
+    /// Settle an extension worker's [FromPage::InjectScript]. Empty JSON denotes denial or failure.
+    ScriptResult { id: NonZeroU64, serial: NonZeroU32, json: String },
     /// Deliver a worker's reply to a document. Expects [FromPage::Completed].
     ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
     /// Start a worker or deliver one event. Expects [FromPage::Completed].
@@ -586,7 +596,7 @@ pub enum FromPage {
     Retained { id: NonZeroU64, kind: ObjectKind },
     /// The renderer dropped the requested root.
     ObjectReleased { id: NonZeroU64 },
-    /// Acknowledge [ToPage::CreateWorld] by echoing the exact slot.
+    /// Acknowledge [ToPage::CreateWorld] or [ToPage::InstallExtension] by echoing the exact slot.
     WorldCreated { id: NonZeroU64, slot: WorldSlot },
     /// One sealed object or array attachment. Validate with [decode_value].
     ByValue { id: NonZeroU64, bytes: u32 },
@@ -660,6 +670,12 @@ pub enum FromPage {
     Socket { id: NonZeroU64, serial: NonZeroU64, action: SocketAction },
     /// A queued message to the installed worker or a reply from that worker.
     ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
+    /// The current document requested a close. The browser may close
+    /// only the caller's own live extension popup.
+    ClosePopup { id: NonZeroU64 },
+    /// An installed worker requests execution in a tab. The browser checks
+    /// permission, resolves the target and assigns the package's isolated world.
+    InjectScript { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, script: ExtensionScript },
     /// Take a dedicated worker action. Only the owner may request a new worker.
     Worker { id: NonZeroU64, serial: NonZeroU64, action: WorkerAction },
     /// Report an action on the document's one remote frame connection.
@@ -758,6 +774,7 @@ impl ToPage {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::Retain { .. } | Self::CallFunction { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
+            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::ScriptResult { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
             | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::DispatchExtension { .. }
@@ -783,6 +800,7 @@ impl ToPage {
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
+            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::ScriptResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
@@ -870,6 +888,7 @@ impl ToPage {
             }
             Self::Retain { bytes, .. }
             | Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. } | Self::AwaitValue { bytes, .. }
+            | Self::InstallExtension { bytes, .. } | Self::EvaluateExtension { bytes, .. }
             | Self::EvaluateWorld { bytes, .. } | Self::EvaluateWorldByValue { bytes, .. }
             | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } | Self::PreloadWorld { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
@@ -889,6 +908,10 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::RemoteFrame { .. } => Ok(None),
+            Self::ScriptResult { json, .. } => {
+                if json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+                Ok(None)
+            }
             Self::DispatchExtension { json, tab, .. } => {
                 if json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
                 if json.is_empty() || tab.is_some_and(|n| n.get() > i32::MAX as u32) { return Err(Error::InvalidWorker); }
@@ -941,6 +964,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
+            | Self::InjectScript { id, .. } | Self::ClosePopup { id }
             | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
             | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
@@ -1009,7 +1033,7 @@ impl FromPage {
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::WorldCreated { .. }
             | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::KeyboardProcessed { .. }
-            | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
+            | Self::Idle { .. } | Self::ClosePopup { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
             | Self::Retained { .. } | Self::ObjectReleased { .. }
             | Self::Emulated { .. } | Self::EvaluationPending { .. } | Self::EvaluationCanceled { .. }
@@ -1034,6 +1058,13 @@ impl FromPage {
             Self::ExtensionMessage { message, .. } => message.check().map(|()| None),
             Self::FrameInput { x, y, .. } => {
                 if *x >= frame::MAX_FRAME_AXIS || *y >= frame::MAX_FRAME_AXIS { return Err(Error::InvalidFrame); }
+                Ok(None)
+            }
+            Self::InjectScript { tab, script, .. } => {
+                let (ExtensionScript::File(text) | ExtensionScript::Function(text)
+                    | ExtensionScript::MainFile(text) | ExtensionScript::AllFramesFile(text)) = script;
+                if text.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+                if text.is_empty() || tab.get() > i32::MAX as u32 { return Err(Error::InvalidWorker); }
                 Ok(None)
             }
             Self::Worker { action, .. } => action.check().map(|()| None),
@@ -1095,14 +1126,14 @@ impl FromPage {
                 | Self::ByValue { .. } | Self::ValueError { .. } | Self::Failed { .. }) => Ok(()),
             (ToPage::CallFunction { mode: CallMode::Value, .. }
                 | ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. }
-                | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
+                | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. } | ToPage::EvaluateExtension { .. },
                 Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
             (ToPage::CallFunction { mode: CallMode::Value, .. }
-                | ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorldByValue { .. },
+                | ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorldByValue { .. } | ToPage::EvaluateExtension { .. },
                 Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
-            (ToPage::CreateWorld { slot, .. }, Self::WorldCreated { slot: echoed, .. })
+            (ToPage::CreateWorld { slot, .. } | ToPage::InstallExtension { slot, .. }, Self::WorldCreated { slot: echoed, .. })
                 if slot == echoed => Ok(()),
             (ToPage::Query { scope, .. }, Self::Selected { node, .. })
                 if node.is_none_or(|n| n.get() > *scope) => Ok(()),
@@ -1118,10 +1149,10 @@ impl FromPage {
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
-                | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::RemoteFrame { .. }
+                | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
-                | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. }
+                | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ScriptResult { .. }
                 | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })

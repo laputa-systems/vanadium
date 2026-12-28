@@ -73,6 +73,12 @@
 //! package page or worker), nonzero u32 serial and u16-sized UTF-8 JSON.
 //! DispatchExtension (89) sends a nonzero u32 serial, browser-assigned
 //! u32 tab number (zero for a popup) and u16-sized UTF-8 JSON to the worker.
+//! InstallExtension (90) and EvaluateExtension (91) have the same fields
+//! as EvaluateWorld. Worker file (92) and function (93) requests use a
+//! nonzero u32 serial, nonzero u32 tab and u16-sized UTF-8 name or source.
+//! ScriptResult (94) echoes the serial followed by u16-sized UTF-8 JSON.
+//! All-frames file (95) and main-world file (96) use the same fields as
+//! the top-frame isolated file. ClosePopup (97) has no payload.
 //! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
 //! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
 //! u32 key then value byte counts. Length and Text results add a u32 key
@@ -113,7 +119,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage, ExtensionScript,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -259,6 +265,14 @@ const RUN_EXTENSION: u8 = 86;
 const EXTENSION_MESSAGE: u8 = 87;
 const FRAME_INPUT: u8 = 88;
 const DISPATCH_EXTENSION: u8 = 89;
+const INSTALL_EXTENSION: u8 = 90;
+const EVALUATE_EXTENSION: u8 = 91;
+const INJECT_FILE: u8 = 92;
+const INJECT_FUNCTION: u8 = 93;
+const SCRIPT_RESULT: u8 = 94;
+const INJECT_ALL_FRAMES_FILE: u8 = 95;
+const INJECT_MAIN_FILE: u8 = 96;
+const CLOSE_POPUP: u8 = 97;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -770,6 +784,10 @@ impl ToPage {
                 out.push(slot.get());
                 out
             }
+            Self::InstallExtension { id, slot, bytes } =>
+                world_evaluation(INSTALL_EXTENSION, *id, *slot, *bytes),
+            Self::EvaluateExtension { id, slot, bytes } =>
+                world_evaluation(EVALUATE_EXTENSION, *id, *slot, *bytes),
             Self::EvaluateWorld { id, slot, bytes } =>
                 world_evaluation(EVALUATE_WORLD, *id, *slot, *bytes),
             Self::EvaluateWorldByValue { id, slot, bytes } =>
@@ -835,6 +853,12 @@ impl ToPage {
                 FrameEvent::Loaded => header(Direction::To, FRAME_LOADED, *id, 0),
                 FrameEvent::BeforeUnload => header(Direction::To, FRAME_BEFORE_UNLOAD, *id, 0),
             },
+            Self::ScriptResult { id, serial, json } => {
+                let mut out = header(Direction::To, SCRIPT_RESULT, *id, 6 + json.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                append_text(&mut out, json)?;
+                out
+            }
             Self::DispatchExtension { id, serial, tab, json } => {
                 let mut out = header(Direction::To, DISPATCH_EXTENSION, *id, 10 + json.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -1008,6 +1032,12 @@ impl ToPage {
             STOP => Self::Stop { id },
             EVALUATE_BY_VALUE => Self::EvaluateByValue { id, bytes: reader.number()? },
             CREATE_WORLD => Self::CreateWorld { id, slot: WorldSlot::new(reader.byte()?)? },
+            INSTALL_EXTENSION => Self::InstallExtension {
+                id, slot: WorldSlot::new(reader.byte()?)?, bytes: reader.number()?,
+            },
+            EVALUATE_EXTENSION => Self::EvaluateExtension {
+                id, slot: WorldSlot::new(reader.byte()?)?, bytes: reader.number()?,
+            },
             EVALUATE_WORLD => Self::EvaluateWorld {
                 id, slot: WorldSlot::new(reader.byte()?)?, bytes: reader.number()?,
             },
@@ -1057,6 +1087,7 @@ impl ToPage {
             },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
+            SCRIPT_RESULT => Self::ScriptResult { id, serial: reader.serial()?, json: reader.text()? },
             DISPATCH_EXTENSION => Self::DispatchExtension {
                 id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), json: reader.text()?,
             },
@@ -1224,6 +1255,7 @@ impl FromPage {
             Self::Title { id, bytes } => word(Direction::From, TITLE, id, bytes),
             Self::Thrown { id, value } => value.reply(THROWN, id),
             Self::Serialized { id, bytes } => word(Direction::From, SERIALIZED, id, bytes),
+            Self::ClosePopup { id } => header(Direction::From, CLOSE_POPUP, id, 0),
             Self::Idle { id } => header(Direction::From, IDLE, id, 0),
             Self::WakeAfter { id, milliseconds } => word(Direction::From, WAKE_AFTER, id, milliseconds.get()),
             Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
@@ -1282,6 +1314,19 @@ impl FromPage {
                 FrameAction::Reload => header(Direction::From, FRAME_RELOAD, id, 0),
                 FrameAction::Post(message) => frame_post(Direction::From, id, message),
             },
+            Self::InjectScript { id, serial, tab, ref script } => {
+                let (tag, text) = match script {
+                    ExtensionScript::File(name) => (INJECT_FILE, name),
+                    ExtensionScript::AllFramesFile(name) => (INJECT_ALL_FRAMES_FILE, name),
+                    ExtensionScript::MainFile(name) => (INJECT_MAIN_FILE, name),
+                    ExtensionScript::Function(source) => (INJECT_FUNCTION, source),
+                };
+                let mut out = header(Direction::From, tag, id, 10 + text.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.extend_from_slice(&tab.get().to_le_bytes());
+                append_text(&mut out, text)?;
+                out
+            }
             Self::ExtensionMessage { id, ref message } => extension_packet(Direction::From, id, message)?,
             Self::Worker { id, serial, ref action } => {
                 let packet = |tag, body: &[u8]| serial_packet(Direction::From, id, serial, tag, body);
@@ -1423,6 +1468,7 @@ impl FromPage {
                 };
                 Self::Request { id, serial: reader.request_serial()?, kind, reference: reader.text()? }
             }
+            CLOSE_POPUP => Self::ClosePopup { id },
             IDLE => Self::Idle { id },
             WAKE_AFTER => Self::WakeAfter { id, milliseconds: NonZeroU32::new(reader.number()?).ok_or(Error::ZeroWakeDelay)? },
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
@@ -1430,6 +1476,18 @@ impl FromPage {
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            INJECT_FILE | INJECT_FUNCTION | INJECT_ALL_FRAMES_FILE | INJECT_MAIN_FILE => {
+                let serial = reader.serial()?;
+                let tab = NonZeroU32::new(reader.number()?).ok_or(Error::InvalidWorker)?;
+                let text = reader.text()?;
+                let script = match tag {
+                    INJECT_FILE => ExtensionScript::File(text),
+                    INJECT_MAIN_FILE => ExtensionScript::MainFile(text),
+                    INJECT_ALL_FRAMES_FILE => ExtensionScript::AllFramesFile(text),
+                    _ => ExtensionScript::Function(text),
+                };
+                Self::InjectScript { id, serial, tab, script }
+            }
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
             EXTENSION_MESSAGE => Self::ExtensionMessage { id, message: reader.extension_message()? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },

@@ -399,11 +399,12 @@ static int extension_route(void)
     struct lb_page* page = lb_open_with_scripts(INPUT("<!doctype html><title>Tea</title>"), scripts, 3);
     CHECK(page);
     uint8_t slot = 0;
-    uint32_t serial = 0;
+    uint32_t serial = 0, tab = 0;
+    uint8_t kind = 0;
     uint8_t result[4096];
-    CHECK(lb_take_extension(&slot, &serial, result) == 2 && slot == 2 && serial == 7 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && slot == 2 && serial == 7 && !memcmp(result, "21", 2));
     serial = 0;
-    CHECK(lb_take_extension(&slot, &serial, result) == 0 && !serial);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !serial);
     struct lb_span reply = { INPUT("47") };
     CHECK(!lb_extension_reply(page, 0, 7, reply));
     CHECK(!lb_extension_reply(page, 1, 7, reply));
@@ -411,6 +412,20 @@ static int extension_route(void)
     size_t n;
     CHECK(lb_eval(page, INPUT("typeof order + '/' + document.title"), result, sizeof(result), &n) == 0);
     CHECK(n == 14 && !memcmp(result, "undefined/7:47", 14));
+    bool observed = false;
+    struct lb_span late = { INPUT("(_s, _q, _o, post, slot) => { globalThis.local = slot; }") };
+    CHECK(lb_create_world(page, 1));
+    CHECK(!lb_install_extension(page, 1, late) && !lb_install_extension(page, 2, late));
+    CHECK(!lb_install_extension(page, 0, late) && !lb_install_extension(page, 33, late));
+    CHECK(lb_inspect_extension(page, 1, INPUT("false"), &observed, stop) == 1);
+    CHECK(lb_inspect_extension(page, 32, INPUT("false"), &observed, stop) == 1);
+    CHECK(lb_install_extension(page, 32, late) && !lb_install_extension(page, 32, late));
+    CHECK(!lb_create_world(page, 32));
+    CHECK(lb_inspect_world(page, 32, INPUT("false"), &observed, stop) == 1 && !observed);
+    CHECK(lb_inspect_extension(page, 32, INPUT("document.title = 'late'; local !== 32 || typeof order !== 'undefined'"),
+        &observed, stop) == 2 && observed);
+    CHECK(lb_eval(page, INPUT("typeof local + '/' + document.title"), result, sizeof(result), &n) == 0);
+    CHECK(n == 14 && !memcmp(result, "undefined/late", 14));
     lb_close(page);
     puts("PASS private extension world relay");
     return 0;
@@ -419,7 +434,11 @@ static int extension_route(void)
 static int extension_worker(void)
 {
     CHECK(lb_initialize_service() == 0);
-    struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab) => globalThis.answer(serial, json, post, tab)") };
+    struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab, reply) => {"
+        "if (reply) return post(0, serial, json);"
+        "if (serial === 9) return post(0, 1, 'a.js', tab, 2);"
+        "if (serial === 10) return post(0, 2, '() => 42', tab, 1);"
+        "globalThis.answer(serial, json, post, tab); }") };
     struct lb_span module = { INPUT("let count = 0; globalThis.answer = (serial, json, send, tab) => {"
         "if (tab !== (serial === 7 ? 123 : undefined)) throw new Error('bad sender');"
         "if (self instanceof ServiceWorkerGlobalScope) send(0, serial, JSON.stringify(++count * JSON.parse(json))); };") };
@@ -443,10 +462,17 @@ static int extension_worker(void)
     CHECK(lb_extension_request(7, 123, input));
     CHECK(lb_extension_request(8, 0, input));
     uint8_t slot = 1;
-    uint32_t serial = 0;
+    uint32_t serial = 0, tab = 0;
+    uint8_t kind = 0;
     uint8_t result[4096];
-    CHECK(lb_take_extension(&slot, &serial, result) == 2 && !slot && serial == 7 && !memcmp(result, "21", 2));
-    CHECK(lb_take_extension(&slot, &serial, result) == 2 && !slot && serial == 8 && !memcmp(result, "42", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 7 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 8 && !memcmp(result, "42", 2));
+    CHECK(lb_extension_request(9, 123, input) && lb_extension_request(10, 12, input));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 4 && !slot && serial == 1 && tab == 123 && kind == 2 && !memcmp(result, "a.js", 4));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 8 && !slot && serial == 2 && tab == 12 && kind == 1 && !memcmp(result, "() => 42", 8));
+    CHECK(lb_script_result(1, input) && lb_script_result(2, (struct lb_span){ INPUT("") }));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 2);
     lb_clear_extension();
     CHECK(!lb_extension_request(9, 0, input));
     puts("PASS installed module service worker");
@@ -492,6 +518,9 @@ static int extension_document(void)
     CHECK(n == 9 && !memcmp(result, "TypeError", n));
     CHECK(lb_eval(page, INPUT("try { settings(); 'missed' } catch (e) { e.name }"), result, sizeof(result), &n) == 0);
     CHECK(n == 9 && !memcmp(result, "TypeError", n));
+    CHECK(!lb_take_popup_close(page));
+    CHECK(lb_eval(page, INPUT("window.close(); 'requested'"), result, sizeof(result), &n) == 0);
+    CHECK(lb_take_popup_close(page) && !lb_take_popup_close(page));
     lb_close(page);
     puts("PASS extension origin, packaged scripts, stylesheet and private storage");
     return 0;

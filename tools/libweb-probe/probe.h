@@ -10,6 +10,7 @@ extern "C" {
 #endif
 
 struct lb_page;
+struct lb_span;
 
 // Trusted, self-contained UTF-8 fixtures only. One page per fresh process.
 // Call once on the initial thread before handing any input to the probe.
@@ -49,6 +50,11 @@ int lb_inspect(struct lb_page*, const uint8_t* source, size_t length, void* cont
 // lb_inspect_world shares the synchronous borrowing contract of lb_inspect.
 bool lb_create_world(struct lb_page*, uint8_t slot);
 int lb_inspect_world(struct lb_page*, uint8_t slot, const uint8_t* source, size_t length, void* context, lb_emit);
+
+// Only an empty slot can receive an installer. Only an extension slot
+// accepts a script here. Source and output follow lb_inspect's lifetime.
+bool lb_install_extension(struct lb_page*, uint8_t slot, struct lb_span source);
+int lb_inspect_extension(struct lb_page*, uint8_t slot, const uint8_t* source, size_t length, void* context, lb_emit);
 
 // As for lb_inspect, with a nonzero, never-reused document request ID.
 // RETAIN runs the source as an expression. INVOKE takes an unwrapped
@@ -243,10 +249,16 @@ enum lb_registration lb_take_service_state(void);
 void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source);
 // The browser supplies a top-level tab number, or zero for a popup.
 bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span json);
+// Consume at most one script close request from this installed document.
+bool lb_take_popup_close(struct lb_page*);
+bool lb_script_result(uint32_t serial, struct lb_span json);
 bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span json);
 // The caller initializes *serial to zero and supplies 4096 writable bytes.
 // A nonzero serial with zero bytes closes the channel without a reply value.
-size_t lb_take_extension(uint8_t* slot, uint32_t* serial, uint8_t* buffer);
+// Kind 0 is a message. A nonzero tab is a worker request with a function
+// (1), an isolated file for the top frame (2) or all frames (3), or a
+// main-world file for the top frame (4).
+size_t lb_take_extension(uint8_t* slot, uint32_t* serial, uint32_t* tab, uint8_t* kind, uint8_t* buffer);
 void lb_clear_extension(void);
 // Borrow the worker realm, client identity, URL and origin only for delivery.
 typedef bool (*lb_service_receive)(void* settings, void* global, struct lb_span id, struct lb_span url, void const* origin, void* channel, struct lb_span data);

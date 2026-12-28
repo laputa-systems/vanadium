@@ -378,6 +378,82 @@ fn extension_messages_bind_the_world_and_serial_to_the_current_turn() {
 }
 
 #[test]
+fn worker_injection_uses_a_fresh_tab_request_and_a_separate_result_channel() {
+    let id = ID;
+    let tab = NonZeroU32::new(i32::MAX as u32).unwrap();
+    let serial = NonZeroU32::MAX;
+    for (kind, script) in [(92, ExtensionScript::File("a.js".into())),
+                            (95, ExtensionScript::AllFramesFile("inject/b.js".into())),
+                            (96, ExtensionScript::MainFile("inject/page.js".into())),
+                            (93, ExtensionScript::Function("x".repeat(MAX_WORKER_MESSAGE - 1)))] {
+        let event = FromPage::InjectScript { id, serial, tab, script };
+        let mut packet = event.encode().unwrap();
+        assert_eq!(packet[4], kind);
+        assert_eq!(FromPage::decode(&packet).as_ref(), Ok(&event));
+        assert_eq!(event.validate_reply(&ToPage::TakeRequest { id }), Ok(()));
+        assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
+        corruptions(&packet, FromPage::decode);
+        for n in [0, u32::MAX] {
+            packet[17..21].copy_from_slice(&n.to_le_bytes());
+            assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
+        }
+    }
+    let file = |n| FromPage::InjectScript { id, serial, tab, script: ExtensionScript::File("a".repeat(n)) };
+    let largest = file(MAX_WORKER_MESSAGE);
+    let mut packet = largest.encode().unwrap();
+    assert_eq!(FromPage::decode(&packet), Ok(largest));
+    packet.push(0);
+    assert_eq!(FromPage::decode(&packet), Err(Error::PacketTooLarge));
+    assert_eq!(file(0).encode(), Err(Error::InvalidWorker));
+    assert_eq!(file(MAX_WORKER_MESSAGE + 1).encode(), Err(Error::PacketTooLarge));
+    for json in [String::new(), "\"茶\"".into(), "1".repeat(MAX_WORKER_MESSAGE)] {
+        let reply = ToPage::ScriptResult { id, serial, json };
+        let packet = reply.encode().unwrap();
+        assert_eq!(packet[4], 94);
+        assert_eq!(ToPage::decode(&packet).as_ref(), Ok(&reply));
+        assert_eq!(FromPage::Completed { id }.validate_reply(&reply), Ok(()));
+        assert_eq!(file(1).validate_reply(&reply), Err(Error::UnexpectedReply));
+        corruptions(&packet, ToPage::decode);
+    }
+}
+
+#[test]
+fn closing_a_popup_is_a_document_request_with_no_target() {
+    let message = FromPage::ClosePopup { id: ID };
+    let packet = message.encode().unwrap();
+    assert_eq!(packet.len(), 13);
+    assert_eq!(packet[4], 97);
+    assert_eq!(FromPage::decode(&packet), Ok(message.clone()));
+    corruptions(&packet, FromPage::decode);
+    assert_eq!(message.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+    assert_eq!(message.validate_reply(&ToPage::Stop { id: ID }), Err(Error::UnexpectedReply));
+}
+
+#[test]
+fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_replies() {
+    let id = ID;
+    let slot = WorldSlot::new(32).unwrap();
+    let other = WorldSlot::new(1).unwrap();
+    let install = ToPage::InstallExtension { id, slot, bytes: 10 };
+    let run = ToPage::EvaluateExtension { id, slot, bytes: 10 };
+    for (tag, cmd) in [(90, &install), (91, &run)] {
+        let mut packet = cmd.encode().unwrap();
+        assert_eq!(packet[4], tag);
+        assert_eq!(&ToPage::decode(&packet).unwrap(), cmd);
+        corruptions(&packet, ToPage::decode);
+        packet[13] = 0;
+        assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWorldSlot));
+    }
+    let ack = FromPage::WorldCreated { id, slot };
+    assert_eq!(ack.validate_reply(&install), Ok(()));
+    assert_eq!(FromPage::WorldCreated { id, slot: other }.validate_reply(&install), Err(Error::UnexpectedReply));
+    assert_eq!(ack.validate_reply(&run), Err(Error::UnexpectedReply));
+    let exception = FromPage::Failed { id, reason: Failure::Exception };
+    assert_eq!(exception.validate_reply(&run), Ok(()));
+    assert_eq!(exception.validate_reply(&install), Err(Error::UnexpectedReply));
+}
+
+#[test]
 fn worker_dispatch_has_a_browser_supplied_tab_number_or_a_popup() {
     let command = |tab, json| ToPage::DispatchExtension { id: ID, serial: NonZeroU32::MAX, tab, json };
     for tab in [None, NonZeroU32::new(1), NonZeroU32::new(i32::MAX as u32)] {
@@ -806,11 +882,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

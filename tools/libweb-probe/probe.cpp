@@ -75,7 +75,7 @@ extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t
 extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, lb_invocation const*, void*, lb_emit);
 extern "C" bool lb_drop_object(uint64_t);
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
-extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t);
+extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool);
 extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
 extern "C" bool lb_release_awaited(uint64_t);
 #endif
@@ -86,6 +86,7 @@ struct lb_page {
     Array<World, 32> worlds {};
     GC::Root<Web::HTML::LocalNavigable> root_navigable;
     GC::Root<Web::DOM::Document> document;
+    bool close_reported { false };
     bool primary_down { false };
     unsigned width { LB_WIDTH };
     unsigned height { LB_HEIGHT };
@@ -584,14 +585,32 @@ int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* contex
 }
 
 #ifdef LB_MANUAL_TICK
-int lb_inspect_world(lb_page* page, uint8_t slot, uint8_t const* source, size_t length, void* context, lb_emit emit)
+bool lb_install_extension(lb_page* page, uint8_t slot, lb_span source)
 {
-    if (!is_open_page(page) || !slot || slot > page->worlds.size() || page->worlds[slot - 1] != World::Inspector)
+    if (!is_open_page(page) || !slot || slot > page->worlds.size() || page->worlds[slot - 1] != World::Empty)
+        return false;
+    auto input = script_source(source, max_script_units);
+    return input.has_value() && execute_script(*page->document, input.release_value(), slot);
+}
+
+static int inspect_world(lb_page* page, uint8_t slot, World kind, uint8_t const* source, size_t length, void* context, lb_emit emit)
+{
+    if (!is_open_page(page) || !slot || slot > page->worlds.size() || page->worlds[slot - 1] != kind)
         return 1;
     auto realm = isolated_realm(*page->document, slot);
     if (!realm)
         return 1;
     return inspect_script(page, 0, source, length, context, emit, nullptr, realm);
+}
+
+int lb_inspect_world(lb_page* page, uint8_t slot, uint8_t const* source, size_t length, void* context, lb_emit emit)
+{
+    return inspect_world(page, slot, World::Inspector, source, length, context, emit);
+}
+
+int lb_inspect_extension(lb_page* page, uint8_t slot, uint8_t const* source, size_t length, void* context, lb_emit emit)
+{
+    return inspect_world(page, slot, World::Extension, source, length, context, emit);
 }
 #endif
 
@@ -1074,6 +1093,15 @@ int lb_identity(lb_span agent, lb_span platform, lb_span const* languages, size_
 }
 
 #ifdef LB_MANUAL_TICK
+bool lb_take_popup_close(lb_page* page)
+{
+    if (!is_open_page(page) || page->close_reported || page->document->url().scheme() != "chrome-extension"sv
+        || !page->root_navigable || !page->root_navigable->is_closing())
+        return false;
+    page->close_reported = true;
+    return true;
+}
+
 bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span json)
 {
     if (!is_open_page(page) || slot > page->worlds.size())
@@ -1081,7 +1109,7 @@ bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span js
     if (slot ? page->worlds[slot - 1] != World::Extension : page->document->url().scheme() != "chrome-extension"sv)
         return false;
     Web::HTML::TemporaryExecutionContext execution { page->document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-    return lb_dispatch_extension(slot, serial, 0, json.data, json.length);
+    return lb_dispatch_extension(slot, serial, 0, json.data, json.length, false);
 }
 
 int lb_address_with_referrer(uint8_t const* address, size_t length, lb_span referrer)
