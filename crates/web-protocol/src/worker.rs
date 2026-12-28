@@ -19,6 +19,17 @@ pub enum ExtensionScript {
     Function(String),
 }
 
+/// A worker request for the installed action on one browser tab.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExtensionAction {
+    GetTitle,
+    SetTitle(String),
+    GetBadgeText,
+    SetBadgeText(String),
+    GetBadgeBackground,
+    SetBadgeBackground([u8; 4]),
+}
+
 /// A request or reply, or one step in a named port's lifetime. The browser
 /// assigns the worker's serial and authenticates the document's world slot.
 #[derive(Clone, Debug, Eq, PartialEq)]

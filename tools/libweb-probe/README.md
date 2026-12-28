@@ -466,11 +466,20 @@ any code. A serialized function always targets the isolated world.
 `lb_install_extension` accepts the first installer in an empty slot.
 `lb_inspect_extension` evaluates in an extension slot. Inspector
 commands cannot select these slots. The browser returns a copy by
-value on `ScriptResult`, keyed by the worker's own script serial.
-`lb_script_result` marks this dispatch as a reply even when the
+value on `ExtensionResult`, keyed by the worker's own request serial.
+`lb_extension_result` marks this dispatch as a reply even when the
 same serial also identifies a runtime message. Empty data denotes
 failure. The route and worker checks cover late installation, slot
 ownership, both script forms, a result and a rejection.
+
+An installed worker uses that same serial sequence for tab-specific
+action calls. A nonzero tab and a kind from 5 through 10 in
+`lb_take_extension` request the title, badge text or badge background.
+[TabAction](../../crates/web-protocol/src/worker.rs) carries the
+getter or setter and its value. An eight-digit hex color at the
+facade becomes four RGBA bytes on the wire. The host checks the live
+tab and installed action. A successful setter receives JSON null, a
+getter receives a JSON string or color tuple, and denial is empty.
 
 When a packaged document calls `window.close()`, the facade reports
 a closing root once via `lb_take_popup_close`. Only the host can

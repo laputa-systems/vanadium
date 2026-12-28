@@ -255,13 +255,15 @@ enum lb_extension_kind { LB_MESSAGE, LB_CONNECT, LB_POST, LB_DISCONNECT };
 bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span text, enum lb_extension_kind);
 // Consume at most one script close request from this installed document.
 bool lb_take_popup_close(struct lb_page*);
-bool lb_script_result(uint32_t serial, struct lb_span json);
+bool lb_extension_result(uint32_t serial, struct lb_span json);
 bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span text, enum lb_extension_kind);
 // The caller initializes *serial to zero and supplies 4096 writable bytes.
 // With tab zero, kind is an lb_extension_kind. An empty LB_MESSAGE closes a
 // request without a reply value. A nonzero tab is a worker request with a function
 // (1), an isolated file for the top frame (2) or all frames (3), or a
-// main-world file for the top frame (4).
+// main-world file for the top frame (4). Per-tab action calls use a get/set
+// pair for title (5/6), badge text (7/8) and background (9/10). Getters
+// pass empty text. A color setter supplies eight hex digits in RGBA order.
 size_t lb_take_extension(uint8_t* slot, uint32_t* serial, uint32_t* tab, uint8_t* kind, uint8_t* buffer);
 void lb_clear_extension(void);
 // Borrow the worker realm, client identity, URL and origin only for delivery.

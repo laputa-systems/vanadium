@@ -65,7 +65,9 @@ active package, browser-mediated local settings and targeted
 script calls. A top-level sender can have a browser tab number.
 A popup has none. Named ports carry connect, post and disconnect
 events with distinct tags. Only the browser maps their local serials
-across processes. Worker tab transitions use a separate host
+across processes. Per-tab title and badge requests share the
+worker's result channel with scripting. The browser owns the state
+and clears it at navigation. Worker tab transitions use a separate host
 command with tab and window numbers and no page metadata.
 Use `navigation --extension-worker` for dispatch and teardown.
 The browser owns listener routing, identity, origin grants and

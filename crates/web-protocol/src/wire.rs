@@ -76,7 +76,11 @@
 //! InstallExtension (90) and EvaluateExtension (91) have the same fields
 //! as EvaluateWorld. Worker file (92) and function (93) requests use a
 //! nonzero u32 serial, nonzero u32 tab and u16-sized UTF-8 name or source.
-//! ScriptResult (94) echoes the serial followed by u16-sized UTF-8 JSON.
+//! ExtensionResult (94) echoes the serial followed by u16-sized UTF-8 JSON.
+//! Get and set title (105/106), badge text (107/108) and background
+//! (109/110) carry a nonzero u32 serial and positive signed-range u32 tab.
+//! Only setters append data. Text uses u16-sized UTF-8 and color is four
+//! straight RGBA bytes.
 //! All-frames file (95) and main-world file (96) use the same fields as
 //! the top-frame isolated file. ClosePopup (97) has no payload.
 //! ExtensionTab (98) carries the tab and window as positive signed-range
@@ -125,7 +129,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage, ExtensionPayload, ExtensionScript, TabEvent,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, TabEvent,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -275,7 +279,7 @@ const INSTALL_EXTENSION: u8 = 90;
 const EVALUATE_EXTENSION: u8 = 91;
 const INJECT_FILE: u8 = 92;
 const INJECT_FUNCTION: u8 = 93;
-const SCRIPT_RESULT: u8 = 94;
+const EXTENSION_RESULT: u8 = 94;
 const INJECT_ALL_FRAMES_FILE: u8 = 95;
 const INJECT_MAIN_FILE: u8 = 96;
 const CLOSE_POPUP: u8 = 97;
@@ -286,6 +290,12 @@ const PORT_DISCONNECT: u8 = 101;
 const DISPATCH_CONNECT: u8 = 102;
 const DISPATCH_POST: u8 = 103;
 const DISPATCH_DISCONNECT: u8 = 104;
+const GET_ACTION_TITLE: u8 = 105;
+const SET_TITLE: u8 = 106;
+const GET_BADGE_TEXT: u8 = 107;
+const SET_BADGE_TEXT: u8 = 108;
+const GET_BADGE_BACKGROUND: u8 = 109;
+const SET_BADGE_BACKGROUND: u8 = 110;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -889,8 +899,8 @@ impl ToPage {
                 out.push(*event as u8);
                 out
             }
-            Self::ScriptResult { id, serial, json } => {
-                let mut out = header(Direction::To, SCRIPT_RESULT, *id, 6 + json.len());
+            Self::ExtensionResult { id, serial, json } => {
+                let mut out = header(Direction::To, EXTENSION_RESULT, *id, 6 + json.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
                 append_text(&mut out, json)?;
                 out
@@ -1140,7 +1150,7 @@ impl ToPage {
                     _ => return Err(Error::InvalidWorker),
                 },
             },
-            SCRIPT_RESULT => Self::ScriptResult { id, serial: reader.serial()?, json: reader.text()? },
+            EXTENSION_RESULT => Self::ExtensionResult { id, serial: reader.serial()?, json: reader.text()? },
             DISPATCH_EXTENSION | DISPATCH_CONNECT..=DISPATCH_DISCONNECT => Self::DispatchExtension {
                 id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), payload: reader.extension_payload(tag)?,
             },
@@ -1367,6 +1377,26 @@ impl FromPage {
                 FrameAction::Reload => header(Direction::From, FRAME_RELOAD, id, 0),
                 FrameAction::Post(message) => frame_post(Direction::From, id, message),
             },
+            Self::TabAction { id, serial, tab, ref action } => {
+                use ExtensionAction::*;
+                let tag = match action {
+                    GetTitle => GET_ACTION_TITLE,
+                    SetTitle(_) => SET_TITLE,
+                    GetBadgeText => GET_BADGE_TEXT,
+                    SetBadgeText(_) => SET_BADGE_TEXT,
+                    GetBadgeBackground => GET_BADGE_BACKGROUND,
+                    SetBadgeBackground(_) => SET_BADGE_BACKGROUND,
+                };
+                let mut out = header(Direction::From, tag, id, 8);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.extend_from_slice(&tab.get().to_le_bytes());
+                match action {
+                    SetTitle(text) | SetBadgeText(text) => append_text(&mut out, text)?,
+                    SetBadgeBackground(color) => out.extend_from_slice(color),
+                    GetTitle | GetBadgeText | GetBadgeBackground => {}
+                }
+                out
+            }
             Self::InjectScript { id, serial, tab, ref script } => {
                 let (tag, text) = match script {
                     ExtensionScript::File(name) => (INJECT_FILE, name),
@@ -1529,6 +1559,19 @@ impl FromPage {
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            GET_ACTION_TITLE..=SET_BADGE_BACKGROUND => {
+                let serial = reader.serial()?;
+                let tab = NonZeroU32::new(reader.number()?).ok_or(Error::InvalidWorker)?;
+                let action = match tag {
+                    GET_ACTION_TITLE => ExtensionAction::GetTitle,
+                    SET_TITLE => ExtensionAction::SetTitle(reader.text()?),
+                    GET_BADGE_TEXT => ExtensionAction::GetBadgeText,
+                    SET_BADGE_TEXT => ExtensionAction::SetBadgeText(reader.text()?),
+                    GET_BADGE_BACKGROUND => ExtensionAction::GetBadgeBackground,
+                    _ => ExtensionAction::SetBadgeBackground(reader.read()?),
+                };
+                Self::TabAction { id, serial, tab, action }
+            }
             INJECT_FILE | INJECT_FUNCTION | INJECT_ALL_FRAMES_FILE | INJECT_MAIN_FILE => {
                 let serial = reader.serial()?;
                 let tab = NonZeroU32::new(reader.number()?).ok_or(Error::InvalidWorker)?;

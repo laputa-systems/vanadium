@@ -408,7 +408,7 @@ fn worker_injection_uses_a_fresh_tab_request_and_a_separate_result_channel() {
     assert_eq!(file(0).encode(), Err(Error::InvalidWorker));
     assert_eq!(file(MAX_WORKER_MESSAGE + 1).encode(), Err(Error::PacketTooLarge));
     for json in [String::new(), "\"茶\"".into(), "1".repeat(MAX_WORKER_MESSAGE)] {
-        let reply = ToPage::ScriptResult { id, serial, json };
+        let reply = ToPage::ExtensionResult { id, serial, json };
         let packet = reply.encode().unwrap();
         assert_eq!(packet[4], 94);
         assert_eq!(ToPage::decode(&packet).as_ref(), Ok(&reply));
@@ -452,6 +452,35 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
     let exception = FromPage::Failed { id, reason: Failure::Exception };
     assert_eq!(exception.validate_reply(&run), Ok(()));
     assert_eq!(exception.validate_reply(&install), Err(Error::UnexpectedReply));
+}
+
+#[test]
+fn extension_actions_use_live_tab_numbers_and_bounded_values() {
+    use ExtensionAction::*;
+    let next = ToPage::TakeRequest { id: ID };
+    let request = |tab, action| FromPage::TabAction { id: ID, serial: NonZeroU32::MAX, tab, action };
+    let tab = NonZeroU32::new(i32::MAX as u32).unwrap();
+    for (tag, action) in [
+        (105, GetTitle), (106, SetTitle("π".into())), (107, GetBadgeText),
+        (108, SetBadgeText(String::new())), (109, GetBadgeBackground),
+        (110, SetBadgeBackground([255, 35, 0, 255])),
+    ] {
+        let message = request(tab, action);
+        let mut bytes = message.encode().unwrap();
+        assert_eq!(bytes[4], tag);
+        assert_eq!(FromPage::decode(&bytes).as_ref(), Ok(&message));
+        assert_eq!(ToPage::decode(&bytes), Err(Error::WrongDirection));
+        assert_eq!(message.validate_reply(&next), Ok(()));
+        corruptions(&bytes, FromPage::decode);
+        for value in [0, 255] {
+            bytes[17..21].fill(value);
+            assert_eq!(FromPage::decode(&bytes), Err(Error::InvalidWorker));
+        }
+    }
+    let full = request(tab, SetBadgeText("T".repeat(MAX_WORKER_MESSAGE)));
+    assert_eq!(FromPage::decode(&full.encode().unwrap()), Ok(full));
+    assert_eq!(request(tab, SetTitle("π".repeat(MAX_WORKER_MESSAGE))).encode(), Err(Error::PacketTooLarge));
+    assert_eq!(request(NonZeroU32::MAX, GetTitle).encode(), Err(Error::InvalidWorker));
 }
 
 #[test]
@@ -967,7 +996,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=110) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

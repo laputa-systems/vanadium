@@ -390,7 +390,7 @@ bool lb_extension_request(uint32_t serial, uint32_t tab, lb_span text, lb_extens
     return deliver_extension(serial, tab, text, kind, false);
 }
 
-bool lb_script_result(uint32_t serial, lb_span json)
+bool lb_extension_result(uint32_t serial, lb_span json)
 {
     return deliver_extension(serial, 0, json, LB_MESSAGE, true);
 }
