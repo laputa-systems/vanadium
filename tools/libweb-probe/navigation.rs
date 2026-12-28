@@ -123,6 +123,7 @@ mod host_navigation {
         RefArray,
         RefNode,
         RefPromise,
+        Array,
     }
 
     #[repr(C)]
@@ -171,6 +172,20 @@ mod host_navigation {
                 return self.primitive(None, value);
             }
             let object = value.as_object();
+            if let Some(array) = object.downcast::<Array>() {
+                let length = array.indexed_array_like_size();
+                if length >= 16_384 || !self.send(None, Kind::Array, 0., &[]) {
+                    return false;
+                }
+                for index in 0..length {
+                    let Ok(Some(property)) = object.internal_get_own_property(vm, &PropertyKey::from(index)) else {
+                        return false;
+                    };
+                    let Some(member) = property.value else { return false };
+                    if !self.primitive(Some(&[]), member) { return false; }
+                }
+                return true;
+            }
             if !ptr::eq(object.class(), Object::CLASS) || !self.send(None, Kind::Object, 0., &[]) {
                 return false;
             }

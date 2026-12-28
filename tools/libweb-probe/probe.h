@@ -23,8 +23,9 @@ int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
     uint8_t* output, size_t capacity, size_t* written);
 
 // --local-page only. Run once and synchronously borrow the result as
-// a primitive or a plain object of enumerable data properties. The first
-// callback has a null key. An object is followed by its fields in order.
+// a primitive, plain data object or dense array of primitive values. The
+// first callback has a null key. Object fields follow in enumeration order.
+// Array members follow in index order with a non-null, zero-length key.
 // Empty names are distinct from the null key. All strings are UTF-16 code
 // units. Do not reenter or retain pointers. Return false to stop reading.
 // 0 success, 1 invalid argument, 2 unsupported result or stopped, 4 threw.
@@ -32,6 +33,7 @@ int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
 enum lb_kind {
     LB_UNDEFINED, LB_NULL, LB_FALSE, LB_TRUE, LB_NUMBER, LB_STRING, LB_OBJECT,
     LB_REF_OBJECT, LB_REF_FUNCTION, LB_REF_ARRAY, LB_REF_NODE, LB_REF_PROMISE,
+    LB_ARRAY,
 };
 struct lb_field {
     uint32_t kind;

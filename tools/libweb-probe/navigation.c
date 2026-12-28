@@ -20,6 +20,18 @@ static bool inspect(void* state, const uint16_t* name, size_t length, const stru
     }
 }
 
+static bool inspect_array(void* state, const uint16_t* name, size_t length, const struct lb_field* field)
+{
+    unsigned* index = state;
+    switch ((*index)++) {
+    case 0: return !name && !length && field->kind == LB_ARRAY;
+    case 1: return name && !length && field->kind == LB_TRUE;
+    case 2: return name && !length && field->kind == LB_NUMBER && field->number == -1.5;
+    case 3: return name && !length && field->kind == LB_NULL;
+    default: return false;
+    }
+}
+
 static bool stop(void* state, const uint16_t* name, size_t length, const struct lb_field* field)
 {
     bool* observed = state;
@@ -640,6 +652,15 @@ int main(int argc, char** argv)
     CHECK(lb_inspect(page, INPUT("++count; ({'':null, b:true, n:-1.5, '\\ud800':'π\\udc00'})"), &index, inspect) == 0);
     CHECK(index == 5);
     index = 0;
+    CHECK(lb_inspect(page, INPUT("[true, -1.5, null]"), &index, inspect_array) == 0 && index == 4);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("[]"), &index, inspect_array) == 0 && index == 1);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("[true,,null]"), &index, inspect_array) == 2 && index == 2);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("Object.defineProperty([], '0', {get(){ ++count; return true }})"), &index, inspect_array) == 2 && index == 1);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("new Array(16384)"), &index, inspect_array) == 2 && !index);
     CHECK(lb_inspect(page, INPUT("({get a() { ++count; return 1 }})"), &index, inspect) == 2 && index == 1);
     index = 0;
     CHECK(lb_inspect(page, INPUT("new Proxy({}, {ownKeys() { ++count; return [] }})"), &index, inspect) == 2 && !index);

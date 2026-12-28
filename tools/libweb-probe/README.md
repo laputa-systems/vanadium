@@ -207,9 +207,11 @@ for local pixels with `--local-page`. The output is
 [navigation.rs](navigation.rs) runs inside the bindings crate. It sets
 the document state to loading before parsing HTTP input. LibWeb delivers
 DOMContentLoaded and load. The script entry point uses the normal
-classic script completion. It borrows primitive values and the own
-enumerable string keys and primitive data fields of plain objects for
-one callback at a time. It rejects accessors, proxies and nested objects.
+classic script completion. The callback borrows one primitive at a
+time. Plain objects expose their own enumerable string keys and
+primitive data fields. Dense arrays expose up to 16,383 own indexed
+data values in order. Holes, accessors, proxies and nested objects
+are unsupported. Reading an array never invokes an inherited getter.
 Any failure discards the whole result. Source must be well-formed UTF-8.
 Returned strings and keys preserve individual UTF-16 code units.
 
@@ -821,7 +823,7 @@ thread's VM. Closing it releases every remaining root before
 heap destruction. Multithreaded or shared-heap use needs another
 lifetime review.
 
-The same primitive and flat-object limits apply after fulfillment.
+The same primitive, object and array limits apply after fulfillment.
 Only primitive rejection reasons cross the boundary. Rejected objects
 and script exceptions produce a generic exception. To inspect
 an object by reference, use a [retained result](#retained-results)
