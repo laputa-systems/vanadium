@@ -32,6 +32,7 @@
 #endif
 #include <AK/ByteBuffer.h>
 #include <Tests/LibWeb/TestPageClient.h>
+#include <LibWeb/Page/EventHandler.h>
 #ifdef LB_MANUAL_TICK
 #    include "service.h"
 #    include <LibURL/RustIntegration.h>
@@ -103,6 +104,21 @@ static bool address_configured;
 #    include "local-child.h"
 
 namespace {
+
+// LibWeb/HTML/EventLoop/EventLoop.cpp forwards the original event after
+// the hit test translates its position into the remote viewport.
+int forward_input(Web::RemoteInputEventTarget const& target, lb_frame_point* point)
+{
+    if (!point || !lb_has_remote_frame() || target.navigable_id != *remote_child)
+        return 2;
+    auto position = active.document->page().css_to_device_point(target.position);
+    auto x = position.x().value();
+    auto y = position.y().value();
+    if (x < 0 || y < 0)
+        return 2;
+    *point = { static_cast<uint32_t>(x), static_cast<uint32_t>(y) };
+    return 3;
+}
 
 struct PageNavigation {
     Utf16String id;
@@ -752,7 +768,7 @@ int lb_scroll(lb_page* page, uint32_t x, uint32_t y)
     return 0;
 }
 
-int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y)
+int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y, lb_frame_point* child)
 {
     if (!is_open_page(page) || !isfinite(delta_x) || !isfinite(delta_y) || fabs(delta_x) > 16000000 || fabs(delta_y) > 16000000)
         return 1;
@@ -769,7 +785,14 @@ int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y)
         .wheel_delta_precision = Web::WheelDeltaPrecision::Precise,
     };
     auto& view = *page->root_navigable;
-    auto result = page->document->page().handle_mousewheel(view, event, nullptr, nullptr);
+    Optional<Web::RemoteInputEventTarget> remote;
+    auto result = page->document->page().handle_mousewheel(view, event, nullptr, &remote);
+#ifdef LB_MANUAL_TICK
+    if (remote.has_value())
+        return forward_input(*remote, child);
+#else
+    (void)child;
+#endif
     // Bindings/Rust/src/page/pointers/wheel.rs leaves the default action
     // to the host when the document has no compositor. Listeners may have
     // canceled the event or changed the scroll range.
@@ -880,7 +903,7 @@ int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units
 }
 #endif
 
-int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_count)
+int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_count, lb_frame_point* child)
 {
     if (page != &active || !opened || !active.document || click_count > 255)
         return 1;
@@ -892,23 +915,25 @@ int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_
     Web::DevicePixelPoint point { static_cast<int>(x), static_cast<int>(y) };
     constexpr auto primary = Web::UIEvents::MouseButton::Primary;
     Web::EventResult result;
+    Optional<Web::RemoteInputEventTarget> remote;
+    auto& view = *page->root_navigable;
     switch (action) {
     case LB_MOUSE_MOVE:
         if (click_count)
             return 1;
-        result = target.handle_mousemove(point, point, page->primary_down ? primary : Web::UIEvents::MouseButton::None, 0);
+        result = target.handle_mousemove(view, point, point, page->primary_down ? primary : Web::UIEvents::MouseButton::None, 0, &remote);
         break;
     case LB_MOUSE_PRESS:
         // A zero-count press makes Ladybird drop the following release.
         if (!click_count || page->primary_down)
             return 1;
-        result = target.handle_mousedown(point, point, primary, primary, 0, static_cast<int>(click_count));
-        page->primary_down = result != Web::EventResult::Dropped;
+        result = target.handle_mousedown(view, point, point, primary, primary, 0, static_cast<int>(click_count), {}, &remote);
+        page->primary_down = remote.has_value() || result != Web::EventResult::Dropped;
         break;
     case LB_MOUSE_RELEASE:
         if (!page->primary_down)
             return 1;
-        result = target.handle_mouseup(point, point, primary, 0, 0);
+        result = target.handle_mouseup(view, point, point, primary, 0, 0, &remote);
         page->primary_down = false;
         break;
     default:
@@ -916,6 +941,12 @@ int lb_mouse(lb_page* page, double x, double y, unsigned action, unsigned click_
     }
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     pump_requests();
+#endif
+#ifdef LB_MANUAL_TICK
+    if (remote.has_value())
+        return forward_input(*remote, child);
+#else
+    (void)child;
 #endif
     return result == Web::EventResult::Dropped ? 2 : 0;
 }

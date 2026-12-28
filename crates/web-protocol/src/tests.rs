@@ -326,6 +326,29 @@ fn frame_messages_validate_libweb_records_before_relay() {
 }
 
 #[test]
+fn frame_hits_only_answer_pointer_commands_and_carry_no_action() {
+    let id = ID;
+    let hit = FromPage::FrameInput { id, x: 100, y: 42 };
+    let bytes = hit.encode().unwrap();
+    assert_eq!(bytes[4], 88);
+    assert_eq!(&bytes[13..], &[100, 0, 0, 0, 42, 0, 0, 0]);
+    assert_eq!(FromPage::decode(&bytes), Ok(hit.clone()));
+    corruptions(&bytes, FromPage::decode);
+    let mouse = MouseInput::new(137., 61., MouseAction::Press { click_count: 1 }).unwrap();
+    let wheel = WheelInput::new(137., 61., 0., 40.).unwrap();
+    assert_eq!(hit.validate_reply(&ToPage::Mouse { id, width: 800, height: 600, input: mouse }), Ok(()));
+    assert_eq!(hit.validate_reply(&ToPage::Wheel { id, width: 800, height: 600, input: wheel }), Ok(()));
+    assert_eq!(hit.validate_reply(&ToPage::TakeRequest { id }), Err(Error::UnexpectedReply));
+    for (x, y) in [(8192, 1), (0, 8192), (u32::MAX, 1)] {
+        assert_eq!(FromPage::FrameInput { id, x, y }.encode(), Err(Error::InvalidFrame));
+    }
+    let viewport = FrameViewport::new(120, 64).unwrap();
+    assert!(viewport.contains(119, 63));
+    assert!(!viewport.contains(120, 0));
+    assert!(!viewport.contains(0, 64));
+}
+
+#[test]
 fn extension_messages_bind_the_world_and_serial_to_the_current_turn() {
     let id = ID;
     for (slot, json) in [(None, "".to_owned()), (Some(WorldSlot::new(2).unwrap()), "\"茶\"".into()),
@@ -759,7 +782,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

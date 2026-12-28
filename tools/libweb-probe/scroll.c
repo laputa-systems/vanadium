@@ -102,18 +102,18 @@ int main(void)
     CHECK(rect.x == 0 && rect.y == 300 && rect.width == 100 && rect.height == 50);
     CHECK(lb_render(page, viewport, sizeof(viewport), &n) == 0 && red(viewport, 800, 310));
     CHECK(lb_capture(page, 785, 1150, again, sizeof(again), &n) == 0 && !memcmp(whole, again, sizeof(whole)));
-    CHECK(lb_mouse(page, 20, 310, LB_MOUSE_PRESS, 1) == 0);
-    CHECK(lb_mouse(page, 20, 310, LB_MOUSE_RELEASE, 1) == 0);
-    CHECK(lb_wheel(page, 20, 310, 0, -400) == 0);
+    CHECK(lb_mouse(page, 20, 310, LB_MOUSE_PRESS, 1, NULL) == 0);
+    CHECK(lb_mouse(page, 20, 310, LB_MOUSE_RELEASE, 1, NULL) == 0);
+    CHECK(lb_wheel(page, 20, 310, 0, -400, NULL) == 0);
     CHECK(lb_viewport(page, 800, 600, &m) == 0 && !m.y);
-    CHECK(lb_wheel(page, 20, 310, 0, 400) == 0);
+    CHECK(lb_wheel(page, 20, 310, 0, 400, NULL) == 0);
     CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.y == 400);
     uint8_t result[64];
     CHECK(lb_eval(page, INPUT("clicks+'|'+wheels+'|'+scrollY"), result, sizeof(result), &n) == 0);
     CHECK(n == 7 && !memcmp(result, "1|2|400", n));
     CHECK(lb_eval(page, INPUT("window.addEventListener('wheel',e=>e.preventDefault(),{passive:false});'set'"),
         result, sizeof(result), &n) == 0);
-    CHECK(lb_wheel(page, 20, 310, 0, 90) == 0);
+    CHECK(lb_wheel(page, 20, 310, 0, 90, NULL) == 0);
     CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.y == 400);
     CHECK(lb_scroll(page, 0, UINT32_MAX) == 0);
     CHECK(lb_viewport(page, 800, 600, &m) == 0 && m.y == 550);

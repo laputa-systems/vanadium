@@ -52,25 +52,25 @@ int main(void)
         "log.push([e.type,e.target===saved,e.isTrusted,e.clientX,e.clientY,e.buttons,e.detail].join(':'));"
         "if(e.type==='mousedown')e.preventDefault();"
         "}); } 'ready'"), result, sizeof(result), &n) == 0);
-    CHECK(lb_mouse(NULL, 50, 40, LB_MOUSE_MOVE, 0) == 1);
-    CHECK(lb_mouse(page, NAN, 40, LB_MOUSE_MOVE, 0) == 1);
-    CHECK(lb_mouse(page, 50, INFINITY, LB_MOUSE_MOVE, 0) == 1);
-    CHECK(lb_mouse(page, -0.1, 40, LB_MOUSE_MOVE, 0) == 1);
-    CHECK(lb_mouse(page, LB_WIDTH, 40, LB_MOUSE_MOVE, 0) == 1);
-    CHECK(lb_mouse(page, 50, LB_HEIGHT, LB_MOUSE_MOVE, 0) == 1);
-    CHECK(lb_mouse(page, 50, 40, 3, 0) == 1);
-    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_MOVE, 1) == 1);
-    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 0) == 1);
-    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 256) == 1);
-    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_RELEASE, 1) == 1);
-    CHECK(lb_mouse(page, 50.75, 40.25, LB_MOUSE_MOVE, 0) == 0);
-    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 1) == 0);
-    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 1) == 1);
-    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_MOVE, 0) == 0);
-    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_RELEASE, 256) == 1);
-    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_RELEASE, 0) == 0);
-    CHECK(lb_mouse(page, 120, 40, LB_MOUSE_PRESS, 1) == 0);
-    CHECK(lb_mouse(page, 120, 40, LB_MOUSE_RELEASE, 1) == 0);
+    CHECK(lb_mouse(NULL, 50, 40, LB_MOUSE_MOVE, 0, NULL) == 1);
+    CHECK(lb_mouse(page, NAN, 40, LB_MOUSE_MOVE, 0, NULL) == 1);
+    CHECK(lb_mouse(page, 50, INFINITY, LB_MOUSE_MOVE, 0, NULL) == 1);
+    CHECK(lb_mouse(page, -0.1, 40, LB_MOUSE_MOVE, 0, NULL) == 1);
+    CHECK(lb_mouse(page, LB_WIDTH, 40, LB_MOUSE_MOVE, 0, NULL) == 1);
+    CHECK(lb_mouse(page, 50, LB_HEIGHT, LB_MOUSE_MOVE, 0, NULL) == 1);
+    CHECK(lb_mouse(page, 50, 40, 3, 0, NULL) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_MOVE, 1, NULL) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 0, NULL) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 256, NULL) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_RELEASE, 1, NULL) == 1);
+    CHECK(lb_mouse(page, 50.75, 40.25, LB_MOUSE_MOVE, 0, NULL) == 0);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 1, NULL) == 0);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_PRESS, 1, NULL) == 1);
+    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_MOVE, 0, NULL) == 0);
+    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_RELEASE, 256, NULL) == 1);
+    CHECK(lb_mouse(page, 51, 41, LB_MOUSE_RELEASE, 0, NULL) == 0);
+    CHECK(lb_mouse(page, 120, 40, LB_MOUSE_PRESS, 1, NULL) == 0);
+    CHECK(lb_mouse(page, 120, 40, LB_MOUSE_RELEASE, 1, NULL) == 0);
     CHECK(lb_eval(page, INPUT("log.join('|')"), result, sizeof(result), &n) == 0);
     printf("mouse=%.*s\n", (int)n, result);
     static const char events[] = "mousemove:true:true:50:40:0:0|mousedown:true:true:50:40:1:1|"
@@ -78,7 +78,7 @@ int main(void)
         "mousedown:false:true:120:40:1:1|mouseup:false:true:120:40:0:1|click:false:true:120:40:0:1";
     CHECK(n == sizeof(events) - 1 && !memcmp(result, events, n));
     lb_close(page);
-    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, 50, 40, LB_MOUSE_MOVE, 0, NULL) == 1);
     CHECK(lb_eval(page, INPUT("'stale'"), result, sizeof(result), &n) == 1);
     puts("PASS");
     return 0;

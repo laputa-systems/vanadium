@@ -173,7 +173,13 @@ int lb_fragments(struct lb_page*, uint32_t node, void* context, lb_rect_sink);
 int lb_query(struct lb_page*, uint32_t scope, const uint16_t* selector, size_t length, uint32_t* index);
 // Apply a clamped whole-pixel offset or dispatch a wheel event in the current client.
 int lb_scroll(struct lb_page*, uint32_t x, uint32_t y);
-int lb_wheel(struct lb_page*, double x, double y, double delta_x, double delta_y);
+// A mouse or wheel result of 3 writes a child-local device point.
+// Only the browser can forward the original action to the current child.
+struct lb_frame_point {
+    uint32_t x;
+    uint32_t y;
+};
+int lb_wheel(struct lb_page*, double x, double y, double delta_x, double delta_y, struct lb_frame_point* child);
 // Like lb_render, for the current content size. Preserve viewport layout and offset.
 int lb_capture(struct lb_page*, uint32_t width, uint32_t height, uint8_t*, size_t capacity, size_t* written);
 
@@ -186,7 +192,7 @@ enum lb_mouse_action {
     LB_MOUSE_PRESS = 1,
     LB_MOUSE_RELEASE = 2,
 };
-int lb_mouse(struct lb_page* page, double x, double y, unsigned action, unsigned click_count);
+int lb_mouse(struct lb_page* page, double x, double y, unsigned action, unsigned click_count, struct lb_frame_point* child);
 
 #define LB_WIDTH 800
 #define LB_HEIGHT 600

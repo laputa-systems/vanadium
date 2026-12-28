@@ -618,6 +618,10 @@ pub enum FromPage {
     InspectorBounds { id: NonZeroU64, bytes: u32 },
     /// Processing finished. This grants no gesture authority and reports no target.
     MouseProcessed { id: NonZeroU64 },
+    /// The hit belongs to the single remote child at the supplied child-local
+    /// point. The browser checks the active viewport and reuses its own
+    /// current mouse action or wheel delta. The parent cannot issue input.
+    FrameInput { id: NonZeroU64, x: u32, y: u32 },
     /// Acknowledge [`ToPage::Wheel`] even if script canceled its default action.
     WheelProcessed { id: NonZeroU64 },
     /// Acknowledge [ToPage::Keyboard] even if the page canceled the edit.
@@ -917,7 +921,7 @@ impl FromPage {
             | Self::ByValue { id, .. } | Self::ValueError { id, .. }
             | Self::WorldCreated { id, .. } | Self::Changes { id, .. } | Self::ChangesDisabled { id }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
-            | Self::Snapshot { id, .. } | Self::LocalFrames { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id }
+            | Self::Snapshot { id, .. } | Self::LocalFrames { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id } | Self::FrameInput { id, .. }
             | Self::KeyboardProcessed { id }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
@@ -1013,6 +1017,10 @@ impl FromPage {
             Self::RemoteFrame { action: FrameAction::Open { address, .. }, .. } => validate_navigation_url(address).map(|()| None),
             Self::RemoteFrame { .. } => Ok(None),
             Self::ExtensionMessage { message, .. } => message.check().map(|()| None),
+            Self::FrameInput { x, y, .. } => {
+                if *x >= frame::MAX_FRAME_AXIS || *y >= frame::MAX_FRAME_AXIS { return Err(Error::InvalidFrame); }
+                Ok(None)
+            }
             Self::Worker { action, .. } => action.check().map(|()| None),
             Self::Socket { action, .. } => action.check().map(|()| None),
             Self::Navigate { reference, .. } => validate_relative_url(reference).map(|()| None),
@@ -1109,9 +1117,9 @@ impl FromPage {
             | (ToPage::ClientRects { .. }, Self::ClientRects { .. } | Self::Failed { .. })
             | (ToPage::ContentQuads { .. }, Self::ContentQuads { .. } | Self::Failed { .. })
             | (ToPage::InspectorBounds { .. }, Self::InspectorBounds { .. } | Self::Failed { .. })
-            | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::Failed { .. })
+            | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::FrameInput { .. } | Self::Failed { .. })
             | (ToPage::Keyboard { .. }, Self::KeyboardProcessed { .. } | Self::Failed { .. })
-            | (ToPage::Wheel { .. }, Self::WheelProcessed { .. } | Self::Failed { .. })
+            | (ToPage::Wheel { .. }, Self::WheelProcessed { .. } | Self::FrameInput { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })

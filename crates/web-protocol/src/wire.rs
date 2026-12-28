@@ -40,6 +40,8 @@
 //! byte. Enter uses CR. KeyboardProcessed has no payload.
 //! Wheel carries two u32 viewport dimensions and four little-endian binary64
 //! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
+//! A remote hit instead returns FrameInput (88), two child-local u32
+//! coordinates. It is valid only in reply to Mouse or Wheel.
 //! TakeRequest, Idle and Completed have no payload. WakeAfter carries one
 //! nonzero u32 delay in milliseconds. Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. Tags 16 (fetch), 45 (style)
@@ -253,6 +255,7 @@ const QUERY_ACTIVE_TAB: u8 = 84;
 const OPEN_EXTENSION_OPTIONS: u8 = 85;
 const RUN_EXTENSION: u8 = 86;
 const EXTENSION_MESSAGE: u8 = 87;
+const FRAME_INPUT: u8 = 88;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1186,6 +1189,7 @@ impl FromPage {
             }
             Self::Snapshot { id, bytes } => word(Direction::From, SNAPSHOT, id, bytes),
             Self::Boxes { id, bytes } => word(Direction::From, BOXES, id, bytes),
+            Self::FrameInput { id, x, y } => pair(Direction::From, FRAME_INPUT, id, x, y),
             Self::WheelProcessed { id } => header(Direction::From, WHEEL_PROCESSED, id, 0),
             Self::KeyboardProcessed { id } => header(Direction::From, KEYBOARD_PROCESSED, id, 0),
             Self::MouseProcessed { id } => header(Direction::From, MOUSE_PROCESSED, id, 0),
@@ -1369,6 +1373,7 @@ impl FromPage {
                 Self::LocalFrames { id, frames }
             }
             BOXES => Self::Boxes { id, bytes: reader.number()? },
+            FRAME_INPUT => Self::FrameInput { id, x: reader.number()?, y: reader.number()? },
             WHEEL_PROCESSED => Self::WheelProcessed { id },
             KEYBOARD_PROCESSED => Self::KeyboardProcessed { id },
             MOUSE_PROCESSED => Self::MouseProcessed { id },

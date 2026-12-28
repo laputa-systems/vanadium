@@ -577,6 +577,15 @@ target, non-default referrer policy, sandbox flags, a fragment and a
 second child. The parent uses LibWeb's remote navigable after unloading
 the initial blank. Its display list never receives a child surface.
 
+When dispatching a mouse or wheel event, supply writable storage for
+one `lb_frame_point`. A return of 3 means that LibWeb hit the remote
+navigable. The facade uses the same remote target and child-local
+coordinates as the donor's [event loop](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Libraries/LibWeb/HTML/EventLoop/EventLoop.cpp).
+The parent reports only the point in this command's reply. The browser
+checks it against the active child's viewport and forwards the original
+action once. A child has no further target. The parent cannot send input
+while the browser is polling for network or frame actions.
+
 Initialize the parent normally and the child with `lb_initialize_frame`.
 The latter starts with an opaque parent in LibWeb's remote graph.
 Call `lb_frame_address` with the browser-validated destination and

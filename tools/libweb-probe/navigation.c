@@ -843,7 +843,7 @@ int main(int argc, char** argv)
     CHECK(lb_viewport(page, 480, 300, &metrics) == 0);
     CHECK(metrics.client_width == 480 && metrics.client_height == 300 && !metrics.x && !metrics.y);
     CHECK(lb_render(page, result, sizeof(result), &size) == 3 && size == 480 * 300 * 4);
-    CHECK(lb_mouse(page, 480, 1, LB_MOUSE_MOVE, 0) == 1);
+    CHECK(lb_mouse(page, 480, 1, LB_MOUSE_MOVE, 0, NULL) == 1);
     CHECK(lb_eval(page, INPUT("document.body.style.height='720px'"), result, sizeof(result), &size) == 0);
     CHECK(lb_viewport(page, 800, 600, &metrics) == 0);
     CHECK(metrics.client_width == 785 && metrics.content_width == 785 && metrics.content_height >= 720);

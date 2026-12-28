@@ -7,6 +7,8 @@ use crate::Error;
 /// Maximum size of one inline frame message.
 pub const MAX_FRAME_MESSAGE: usize = 4096;
 
+pub(crate) const MAX_FRAME_AXIS: u32 = 8192;
+
 /// A scale-one content box small enough for the software child surface.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameViewport {
@@ -21,10 +23,13 @@ impl FrameViewport {
     /// Returns [`Error::InvalidDimensions`] for an empty viewport, an axis
     /// above 8192 pixels or an area above the shared pixel limit.
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
-        if width > 8192 || height > 8192 { return Err(Error::InvalidDimensions); }
+        if width > MAX_FRAME_AXIS || height > MAX_FRAME_AXIS { return Err(Error::InvalidDimensions); }
         crate::frame_bytes(width, height)?;
         Ok(Self { width, height })
     }
+
+    /// Whether the point lies inside the active child surface.
+    pub fn contains(self, x: u32, y: u32) -> bool { x < self.width && y < self.height }
 
     /// Content width in CSS pixels.
     pub fn width(self) -> u32 { self.width }
