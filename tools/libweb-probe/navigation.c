@@ -441,6 +441,8 @@ static int extension_worker(void)
         "if (event === 'disconnect') return post(0, serial, '', 3);"
         "if (event) return post(0, window, tab + ':' + event);"
         "if (reply) return post(0, serial, json);"
+        "if (serial === 12) { post(0,6,'',12); post(0,7,'chrome-extension://a/doc',13);"
+        " post(0,8,'',tab,14); post(0,9,'',23,15); return; }"
         "if (serial === 11) for (const args of [[0,7,'',2], [0,7,'x',3], [0,7,'',-1,7], [0,7,'x',tab,7],"
         " [0,7,'abc',tab,10], [1,7,'ON',tab,8], [0,7,'',tab,256]]) {"
         " try { post(...args); } catch (error) { if (error instanceof TypeError) continue; throw error; }"
@@ -504,6 +506,12 @@ static int extension_worker(void)
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 3 && tab == 43 && kind == 8 && !memcmp(result, "ON", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 4 && tab == 43 && kind == 7);
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 5 && tab == 43 && kind == 11);
+    CHECK(lb_extension_request(12, 43, input, LB_MESSAGE));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 6 && kind == 12);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 24 && !slot && !tab && serial == 7 && kind == 13 &&
+          !memcmp(result, "chrome-extension://a/doc", 24));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && tab == 43 && serial == 8 && kind == 14);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && tab == 23 && serial == 9 && kind == 15);
     CHECK(lb_extension_result(1, input) && lb_extension_result(2, (struct lb_span){ INPUT("") }));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 2);

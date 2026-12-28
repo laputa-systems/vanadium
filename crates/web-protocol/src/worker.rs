@@ -31,6 +31,16 @@ pub enum ExtensionAction {
     SetBadgeBackground([u8; 4]),
 }
 
+/// Operations on the browser's tab strip from a live installed worker.
+/// Only the browser knows the worker's package and the tabs it can see.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExtensionTabs {
+    Query,
+    OpenPage(String),
+    Activate(NonZeroU32),
+    FocusWindow(NonZeroU32),
+}
+
 /// A request or reply, or one step in a named port's lifetime. The browser
 /// assigns the worker's serial and authenticates the document's world slot.
 #[derive(Clone, Debug, Eq, PartialEq)]

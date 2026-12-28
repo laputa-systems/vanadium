@@ -484,6 +484,13 @@ Tab lookup uses kind 11 with an empty argument. The browser resolves
 the tab independently of any popup and filters the returned object
 using the caller's current grant. A missing tab rejects the request.
 
+Kinds 12 and 13 list tabs and open a package page. They take no
+target and only the open request carries text. Kinds 14 and 15
+select a tab or focus a window. The numeric field then identifies
+a tab or a window respectively. These operations use the worker's
+request sequence and settle through the same result channel.
+Only the browser can admit a new page or change selection.
+
 When a packaged document calls `window.close()`, the facade reports
 a closing root once via `lb_take_popup_close`. Only the host can
 identify a current extension popup and accept the request. This

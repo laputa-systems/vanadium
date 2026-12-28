@@ -68,7 +68,9 @@ events with distinct tags. Only the browser maps their local serials
 across processes. Per-tab title and badge requests share the
 worker's result channel with scripting. The browser owns the state
 and clears it at navigation. The worker can ask for a tab by number.
-The browser applies the package's grant when composing the response.
+The browser filters tab lists and single-tab replies by the package's
+grant. Requests to open a packaged page, select a tab or focus a
+window travel through the same worker channel.
 Worker tab transitions use a separate host
 command with tab and window numbers and no page metadata.
 Use `navigation --extension-worker` for dispatch and teardown.

@@ -82,6 +82,10 @@
 //! positive signed-range u32 tab.
 //! Only setters append data. Text uses u16-sized UTF-8 and color is four
 //! straight RGBA bytes.
+//! ManageTabs starts with the nonzero u32 worker serial. Query (112)
+//! has no more data, open (113) adds a u16-sized extension URL, and
+//! activate (114) and focus (115) add a positive signed-range u32
+//! tab number or window number respectively.
 //! All-frames file (95) and main-world file (96) use the same fields as
 //! the top-frame isolated file. ClosePopup (97) has no payload.
 //! ExtensionTab (98) carries the tab and window as positive signed-range
@@ -130,7 +134,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, TabEvent,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -298,6 +302,10 @@ const SET_BADGE_TEXT: u8 = 108;
 const GET_BADGE_BACKGROUND: u8 = 109;
 const SET_BADGE_BACKGROUND: u8 = 110;
 const GET_EXTENSION_TAB: u8 = 111;
+const QUERY_TABS: u8 = 112;
+const OPEN_EXTENSION_PAGE: u8 = 113;
+const ACTIVATE_TAB: u8 = 114;
+const FOCUS_WINDOW: u8 = 115;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1379,6 +1387,24 @@ impl FromPage {
                 FrameAction::Reload => header(Direction::From, FRAME_RELOAD, id, 0),
                 FrameAction::Post(message) => frame_post(Direction::From, id, message),
             },
+            Self::ManageTabs { id, serial, ref request } => {
+                let tag = match request {
+                    ExtensionTabs::Query => QUERY_TABS,
+                    ExtensionTabs::OpenPage(_) => OPEN_EXTENSION_PAGE,
+                    ExtensionTabs::Activate(_) => ACTIVATE_TAB,
+                    ExtensionTabs::FocusWindow(_) => FOCUS_WINDOW,
+                };
+                let mut out = header(Direction::From, tag, id, 8);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                match request {
+                    ExtensionTabs::Query => {}
+                    ExtensionTabs::OpenPage(url) => append_text(&mut out, url)?,
+                    ExtensionTabs::Activate(number) | ExtensionTabs::FocusWindow(number) => {
+                        out.extend_from_slice(&number.get().to_le_bytes());
+                    }
+                }
+                out
+            }
             Self::TabAction { id, serial, tab, ref action } => {
                 use ExtensionAction::*;
                 let tag = match action {
@@ -1562,6 +1588,16 @@ impl FromPage {
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            QUERY_TABS..=FOCUS_WINDOW => {
+                let serial = reader.serial()?;
+                let request = match tag {
+                    QUERY_TABS => ExtensionTabs::Query,
+                    OPEN_EXTENSION_PAGE => ExtensionTabs::OpenPage(reader.text()?),
+                    ACTIVATE_TAB => ExtensionTabs::Activate(NonZeroU32::new(reader.number()?).ok_or(Error::InvalidWorker)?),
+                    _ => ExtensionTabs::FocusWindow(NonZeroU32::new(reader.number()?).ok_or(Error::InvalidWorker)?),
+                };
+                Self::ManageTabs { id, serial, request }
+            }
             GET_ACTION_TITLE..=GET_EXTENSION_TAB => {
                 let serial = reader.serial()?;
                 let tab = NonZeroU32::new(reader.number()?).ok_or(Error::InvalidWorker)?;

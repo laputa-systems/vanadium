@@ -378,6 +378,10 @@ mod host_navigation {
         Connect,
         Post,
         Disconnect,
+        Query,
+        OpenPage,
+        Activate(std::num::NonZeroU32),
+        FocusWindow(std::num::NonZeroU32),
         Tab(std::num::NonZeroU32, TabCall),
     }
 
@@ -388,11 +392,13 @@ mod host_navigation {
                 4 if vm.argument(3).is_int32() => match vm.argument(3).as_i32() {
                     1 => Some(Self::Connect),
                     2 if length != 0 => Some(Self::Post),
+                    12 if slot == 0 && length == 0 => Some(Self::Query),
+                    13 if slot == 0 && length != 0 => Some(Self::OpenPage),
                     3 if length == 0 => Some(Self::Disconnect),
                     _ => None,
                 },
                 5 if slot == 0 && vm.argument(3).is_int32() && vm.argument(4).is_int32() => {
-                    let tab = std::num::NonZeroU32::new(u32::try_from(vm.argument(3).as_i32()).ok()?)?;
+                    let target = std::num::NonZeroU32::new(u32::try_from(vm.argument(3).as_i32()).ok()?)?;
                     let call = match vm.argument(4).as_i32() {
                         1 if length != 0 => TabCall::Function,
                         2 if length != 0 => TabCall::File,
@@ -405,9 +411,11 @@ mod host_navigation {
                         9 if length == 0 => TabCall::GetBadgeBackground,
                         10 if length == 8 => TabCall::SetBadgeBackground,
                         11 if length == 0 => TabCall::GetTab,
+                        14 if length == 0 => return Some(Self::Activate(target)),
+                        15 if length == 0 => return Some(Self::FocusWindow(target)),
                         _ => return None,
                     };
-                    Some(Self::Tab(tab, call))
+                    Some(Self::Tab(target, call))
                 }
                 _ => None,
             }
@@ -419,6 +427,10 @@ mod host_navigation {
                 Self::Connect => (0, 1),
                 Self::Post => (0, 2),
                 Self::Disconnect => (0, 3),
+                Self::Query => (0, 12),
+                Self::OpenPage => (0, 13),
+                Self::Activate(tab) => (tab.get(), 14),
+                Self::FocusWindow(window) => (window.get(), 15),
                 Self::Tab(tab, call) => (tab.get(), call as u8),
             }
         }

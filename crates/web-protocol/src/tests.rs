@@ -455,6 +455,39 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
 }
 
 #[test]
+fn installed_worker_tab_requests_keep_their_kind_and_positive_target() {
+    use ExtensionTabs::*;
+    let request = |request| FromPage::ManageTabs { id: ID, serial: NonZeroU32::MAX, request };
+    let target = NonZeroU32::new(i32::MAX as u32).unwrap();
+    let page = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/dashboard.html";
+    for (tag, command) in [
+        (112, Query), (113, OpenPage(page.into())), (114, Activate(target)), (115, FocusWindow(target)),
+    ] {
+        let message = request(command);
+        let mut bytes = message.encode().unwrap();
+        assert_eq!(bytes[4], tag);
+        assert_eq!(FromPage::decode(&bytes).as_ref(), Ok(&message));
+        assert_eq!(ToPage::decode(&bytes), Err(Error::WrongDirection));
+        assert_eq!(message.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+        corruptions(&bytes, FromPage::decode);
+        if tag >= 114 {
+            for value in [0, 255] {
+                bytes[17..21].fill(value);
+                assert_eq!(FromPage::decode(&bytes), Err(Error::InvalidWorker));
+            }
+        }
+        bytes[13..17].fill(0);
+        assert_eq!(FromPage::decode(&bytes), Err(Error::ZeroSerial));
+    }
+    assert_eq!(request(Activate(NonZeroU32::MAX)).encode(), Err(Error::InvalidWorker));
+    assert_eq!(request(FocusWindow(NonZeroU32::MAX)).encode(), Err(Error::InvalidWorker));
+    for invalid in ["", "https://a.test/", "chrome-extension://x/\0"] {
+        assert_eq!(request(OpenPage(invalid.into())).encode(), Err(Error::InvalidWorker));
+    }
+    assert_eq!(request(OpenPage(page.repeat(MAX_WORKER_MESSAGE))).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn extension_actions_use_live_tab_numbers_and_bounded_values() {
     use ExtensionAction::*;
     let next = ToPage::TakeRequest { id: ID };
@@ -996,7 +1029,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=111) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=115) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
