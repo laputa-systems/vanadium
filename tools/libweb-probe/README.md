@@ -812,8 +812,17 @@ document's VM would also interrupt the owner.
 Call `lb_initialize_dedicated` once, reserve the parser work area
 with trusted input and apply the page limits before supplying any
 caller data. `lb_run_dedicated` takes the browser's canonical HTTP
-address, a serialized window environment and name, and a sealed
-classic script. The global scope retains the inside port. Its
+address, a serialized window environment and name, sealed source
+and the worker type. Wire tag 74 selects a dedicated module worker.
+Keep a classic worker and a module worker distinct before parsing.
+The browser has already fetched the entry. Supply it once to
+LibWeb's module graph fetch at the exact entry URL. Route imported
+scripts to the browser through the same-origin worker request path.
+LibWeb owns linking, the module map and evaluation. Enable the
+inside port after the graph loads and the entry runs. A graph
+failure terminates startup and reports an error to the owner.
+
+The global scope retains the inside port. Its
 entangled relay stays rooted until process exit. `lb_step_dedicated`
 drains ready tasks and reports closure or a delay to the next timer.
 A delay of zero means the agent can wait for input.

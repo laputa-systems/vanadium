@@ -10,8 +10,10 @@ pub const MAX_WORKER_MESSAGE: usize = 4096;
 /// The role is fixed before the process receives any input from the document.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WorkerKind {
-    /// A dedicated worker with a script-visible name.
+    /// A classic dedicated worker with a script-visible name.
     Dedicated(String),
+    /// A dedicated worker that links and executes a module graph.
+    DedicatedModule(String),
     /// A classic service worker registered for the script directory.
     Service,
 }
@@ -19,7 +21,7 @@ pub enum WorkerKind {
 impl WorkerKind {
     fn extra(&self) -> usize {
         match self {
-            Self::Dedicated(name) => 2 + name.len(),
+            Self::Dedicated(name) | Self::DedicatedModule(name) => 2 + name.len(),
             Self::Service => 0,
         }
     }

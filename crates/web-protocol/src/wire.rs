@@ -8,7 +8,8 @@
 //! A worker carries a u64 serial followed by a u16 byte count and body.
 //! Start and Register carry a length-prefixed path. Run prepends the
 //! attachment length and uses the approved address. A dedicated worker's
-//! length-prefixed name follows the path or address. Both end in the
+//! length-prefixed name follows the path or address. The tag selects
+//! classic (58) or module (74) at both start and run. Both end in the
 //! environment. Message carries the serialized clone. Service state
 //! carries one byte. Terminal events have distinct tags and empty bodies.
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
@@ -211,6 +212,7 @@ const SOCKET_OPEN: u8 = 55;
 const SOCKET_ABORT: u8 = 56;
 const SOCKET_SENT: u8 = 57;
 const WORKER_START: u8 = 58;
+const MODULE_START: u8 = 74;
 const WORKER_MESSAGE: u8 = 59;
 const WORKER_STOP: u8 = 60;
 const WORKER_FAILURE: u8 = 61;
@@ -222,9 +224,9 @@ const NAVIGATION_URL_REPLACE: u8 = 66;
 
 fn worker_tag(kind: &WorkerKind, body: &mut Vec<u8>) -> Result<u8, Error> {
     match kind {
-        WorkerKind::Dedicated(name) => {
+        WorkerKind::Dedicated(name) | WorkerKind::DedicatedModule(name) => {
             append_text(body, name)?;
-            Ok(WORKER_START)
+            Ok(if matches!(kind, WorkerKind::DedicatedModule(_)) { MODULE_START } else { WORKER_START })
         }
         WorkerKind::Service => Ok(REGISTER_SERVICE),
     }
@@ -233,6 +235,7 @@ fn worker_tag(kind: &WorkerKind, body: &mut Vec<u8>) -> Result<u8, Error> {
 fn worker_kind(tag: u8, body: &mut Reader<'_>) -> Result<WorkerKind, Error> {
     match tag {
         WORKER_START => Ok(WorkerKind::Dedicated(body.text()?)),
+        MODULE_START => Ok(WorkerKind::DedicatedModule(body.text()?)),
         REGISTER_SERVICE => Ok(WorkerKind::Service),
         _ => Err(Error::InvalidWorker),
     }
@@ -947,11 +950,11 @@ impl ToPage {
             },
             COLLECT_GARBAGE => Self::CollectGarbage { id },
             TAKE_REQUEST => Self::TakeRequest { id },
-            WORKER_START..=INVALID_SCRIPT_TYPE => Self::Worker {
+            WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START => Self::Worker {
                 id, serial: reader.request_serial()?,
                 event: match tag {
                     SERVICE_STATE => WorkerEvent::Registration(service_state(reader.payload()?)?),
-                    WORKER_START | REGISTER_SERVICE => {
+                    WORKER_START | MODULE_START | REGISTER_SERVICE => {
                         let mut body = Reader(reader.payload()?);
                         WorkerEvent::Run { bytes: body.number()?, address: body.text()?, kind: worker_kind(tag, &mut body)?, environment: body.0.to_vec() }
                     }
@@ -1259,11 +1262,11 @@ impl FromPage {
             REQUEST_STATE => Self::RequestState {
                 id, serial: reader.request_serial()?, state: RequestState::from_code(reader.byte()?)?,
             },
-            WORKER_START..=WORKER_STOP | REGISTER_SERVICE | SERVICE_STATE => Self::Worker {
+            WORKER_START..=WORKER_STOP | MODULE_START | REGISTER_SERVICE | SERVICE_STATE => Self::Worker {
                 id, serial: reader.request_serial()?,
                 action: match tag {
                     SERVICE_STATE => WorkerAction::Registration(service_state(reader.payload()?)?),
-                    WORKER_START | REGISTER_SERVICE => {
+                    WORKER_START | MODULE_START | REGISTER_SERVICE => {
                         let mut body = Reader(reader.payload()?);
                         WorkerAction::Start { reference: body.text()?, kind: worker_kind(tag, &mut body)?, environment: body.0.to_vec() }
                     }

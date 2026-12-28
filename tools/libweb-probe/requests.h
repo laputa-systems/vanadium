@@ -4,6 +4,7 @@
 
 #ifdef LB_MANUAL_TICK
 #    include <AK/ByteBuffer.h>
+#    include <AK/String.h>
 #    include <LibURL/Forward.h>
 #endif
 
@@ -19,7 +20,7 @@ class Page;
 void install_dedicated_page(Web::Page&);
 extern "C" void lb_fire_expired_timers();
 uint32_t dedicated_wake_delay();
-void allow_worker_requests(URL::URL const&);
+void allow_worker_requests(URL::URL const&, Optional<String> entry = {});
 #endif
 void pump_requests(bool loading = false);
 void finish_parser_requests();

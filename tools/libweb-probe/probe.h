@@ -202,14 +202,15 @@ bool lb_service_message(void* channel, struct lb_span data, lb_service_receive r
 
 // Static dedicated-worker role, mutually exclusive with lb_initialize.
 // Initialize once before confinement. Then borrow a verified HTTP address,
-// a descriptor-free owner snapshot and UTF-8 classic script for one call.
+// a descriptor-free owner snapshot and UTF-8 entry script for one call.
 // The returned opaque relay port stays rooted for the life of this process.
 // A null port indicates failure. Never start a second agent in this process.
 int lb_initialize_dedicated(void);
-void* lb_run_dedicated(struct lb_span address, struct lb_span name, struct lb_span environment, struct lb_span source);
+void* lb_run_dedicated(struct lb_span address, struct lb_span name, struct lb_span environment, struct lb_span source, bool module);
 // Same borrowed value sink as lb_inspect. Its only realm is this worker's.
 int lb_inspect_dedicated(const uint8_t* source, size_t length, void* context, lb_emit);
-// Pump one turn. Return 0 for success, 1 on close. A zero delay means idle.
+// Pump one turn. Return 0 for success, 1 on close, -1 for a failed module graph.
+// A zero delay means idle.
 int lb_step_dedicated(uint32_t* delay);
 
 // As lb_open, but run the ordered UTF-8 scripts on the empty document

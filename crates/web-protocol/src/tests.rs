@@ -201,6 +201,7 @@ fn workers_keep_the_script_out_of_the_control_packet() {
     });
     for turn in [
         start("/worker.js?v=1", 100),
+        action(WorkerAction::Start { reference: "/index.js?v=2".into(), kind: WorkerKind::DedicatedModule("茶".into()), environment: vec![8] }),
         action(WorkerAction::Start { reference: "/a".into(), kind: WorkerKind::Dedicated(String::new()), environment: vec![8] }),
         action(WorkerAction::Start { reference: "/sw.js".into(), kind: WorkerKind::Service, environment: vec![8] }),
         action(WorkerAction::Registration(ServiceState::Installing)),
@@ -220,6 +221,7 @@ fn workers_keep_the_script_out_of_the_control_packet() {
     let size = MAX_WORKER_MESSAGE - address.len() - 8 - "茶".len();
     for (turn, expected) in [
         (run(address, 200, MAX_SCRIPT as u32), Some(MAX_SCRIPT)),
+        (command(WorkerEvent::Run { address: address.into(), kind: WorkerKind::DedicatedModule("茶".into()), environment: vec![8], bytes: 41 }), Some(41)),
         (command(WorkerEvent::Run { address: address.into(), kind: WorkerKind::Service, environment: vec![8], bytes: 17 }), Some(17)),
         (command(WorkerEvent::Registration(ServiceState::Installing)), None),
         (command(WorkerEvent::Registration(ServiceState::Active { claimed: false })), None),
@@ -560,11 +562,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 75) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=75) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=73) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

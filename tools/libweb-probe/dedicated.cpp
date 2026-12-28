@@ -19,6 +19,7 @@
 #include <LibWeb/HTML/MessagePort.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/Fetching.h>
 #include <LibWeb/HTML/Scripting/WorkerEnvironmentSettingsObject.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Page/Page.h>
@@ -31,6 +32,7 @@ struct Dedicated {
     GC::Root<Web::Page> page;
     GC::Root<Web::HTML::WorkerGlobalScope> scope;
     GC::Root<Web::HTML::MessagePort> relay;
+    bool graph_failed { false };
 };
 
 NeverDestroyed<Dedicated> roots;
@@ -54,7 +56,7 @@ void bind_service_scope(Web::HTML::WorkerGlobalScope& scope, Web::HTML::MessageP
     worker.relay = relay;
 }
 
-void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_span source)
+void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_span source, bool module)
 {
     if (!worker.page || worker.scope || !address.data || !environment.data || !source.data
         || !label.data || label.length > 4096 || address.length > 4096 || environment.length > 4096 || source.length > (1u << 20))
@@ -87,13 +89,30 @@ void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_s
     auto settings = Web::HTML::WorkerEnvironmentSettingsObject::setup(*worker.page, move(realm), outside,
         Web::HighResolutionTime::unsafe_shared_current_time(), outside.origin, Web::HTML::EnvironmentId::generate());
     scope->set_name(Utf16String::from_utf8(name.value()));
-    scope->set_type(Web::HTML::WorkerType::Classic);
+    scope->set_type(module ? Web::HTML::WorkerType::Module : Web::HTML::WorkerType::Classic);
     scope->set_cross_origin_isolated_capability(false);
     auto inside = Web::HTML::MessagePort::create(*settings);
     worker.relay = Web::HTML::MessagePort::create(*settings);
     inside->entangle_with(*worker.relay);
     inside->set_message_event_target(*scope);
     scope->set_internal_port(*inside);
+    if (module) {
+        allow_worker_requests(url, text.release_value());
+        auto complete = Web::HTML::create_on_fetch_script_complete(GC::Heap::the(), GC::captures(inside),
+            [](auto& port, GC::Ptr<Web::HTML::Script> script) {
+                if (!script || script->has_error_to_rethrow()) {
+                    worker.graph_failed = true;
+                    return;
+                }
+                script->settings_object().set_execution_ready(true);
+                as<Web::HTML::ModuleScript>(*script).run();
+                port->enable();
+            });
+        GC::Ref<Web::HTML::EnvironmentSettingsObject> client = settings;
+        Web::HTML::fetch_module_worker_script_graph(url, client, Web::Fetch::Infrastructure::Request::Destination::Worker,
+            *settings, nullptr, complete);
+        return worker.relay.ptr();
+    }
     allow_worker_requests(url);
     settings->set_execution_ready(true);
     auto script = Web::HTML::ClassicScript::create(url.serialize().to_byte_string(),
@@ -128,6 +147,8 @@ int lb_step_dedicated(uint32_t* delay)
         return 1;
     lb_fire_expired_timers();
     pump_requests();
+    if (worker.graph_failed)
+        return -1;
     // Install and activate listeners may register the next timer in waitUntil().
     dispatch_service_events();
     if (worker.scope->is_closing())

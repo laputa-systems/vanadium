@@ -59,6 +59,11 @@ bool fetched_resource;
 bool parser_finished;
 bool worker_requests;
 #ifdef LB_MANUAL_TICK
+struct ModuleWorker {
+    URL::URL address;
+    Optional<String> source;
+};
+Optional<ModuleWorker> module_worker;
 bool image_unavailable;
 lb_decode_png decode_png;
 CanvasCallbacks canvas;
@@ -137,6 +142,27 @@ public:
             else if (destination == Destination::Script)
                 live = LB_REQUEST_SCRIPT;
         }
+#ifdef LB_MANUAL_TICK
+        if (module_worker.has_value() && (destination == Destination::Worker || destination == Destination::Script)) {
+            // The browser fetched and checked the entry before spawning us.
+            // Feed it through the module map once, including for cyclic graphs.
+            if (module_worker->source.has_value()) {
+                if (destination != Destination::Worker || url != module_worker->address) {
+                    complete(false, {}, "unexpected module entry"sv, {});
+                    return nullptr;
+                }
+                auto entry = module_worker->source.release_value();
+                auto fields = HTTP::HeaderList::create();
+                fields->append({ "Content-Type", "text/javascript;charset=utf-8" });
+                fields->append({ "Cache-Control", "no-store" });
+                headers(nullptr, *fields, 200, {}, Requests::CacheState::NotCached);
+                data(nullptr, Requests::ResponseData::from_bytes(entry.bytes()));
+                complete(true, { .encoded_body_size = static_cast<i64>(entry.bytes().size()) }, {}, {});
+                return nullptr;
+            }
+            live = LB_REQUEST_SCRIPT;
+        }
+#endif
         if (live == LB_REQUEST_FETCH && fetch_resource && !query.has_value() && !path.starts_with("//"sv)
             && (destination == Destination::Style || destination == Destination::Script || image)) {
             auto kind = image ? LB_IMAGE : destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
@@ -379,6 +405,9 @@ void clear_requests()
 {
     parser_finished = false;
     worker_requests = false;
+#ifdef LB_MANUAL_TICK
+    module_worker.clear();
+#endif
     for (auto& slot : pending)
         slot.clear();
     allowed_origin.clear();
@@ -484,8 +513,10 @@ size_t pending_request_count()
     return count;
 }
 
-void allow_worker_requests(URL::URL const& url)
+void allow_worker_requests(URL::URL const& url, Optional<String> entry)
 {
+    if (entry.has_value())
+        module_worker = ModuleWorker { url, move(entry) };
     allowed_origin = url.origin();
     worker_requests = true;
 }
