@@ -42,6 +42,12 @@ struct lb_field {
 typedef bool (*lb_emit)(void*, const uint16_t*, size_t, const struct lb_field*);
 int lb_inspect(struct lb_page*, const uint8_t* source, size_t length, void* context, lb_emit);
 
+// Inspector worlds occupy unused document slots 1..32 until close.
+// Preloaded extension worlds cannot be created or selected for inspection.
+// lb_inspect_world shares the synchronous borrowing contract of lb_inspect.
+bool lb_create_world(struct lb_page*, uint8_t slot);
+int lb_inspect_world(struct lb_page*, uint8_t slot, const uint8_t* source, size_t length, void* context, lb_emit);
+
 // As for lb_inspect, with a nonzero, never-reused document request ID.
 // RETAIN runs the source as an expression. INVOKE takes an unwrapped
 // function declaration. A handle result emits one LB_REF_* kind with no

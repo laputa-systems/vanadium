@@ -156,6 +156,7 @@ pub use snapshot::{MAX_NODES, Node, NodeKind, decode_snapshot, encode_snapshot};
 pub use socket::{MAX_SOCKET_MESSAGE, SocketAction, SocketClose, SocketEvent};
 #[doc(inline)]
 pub use handles::{CallArgument, CallMode, MAX_CALL_ARGUMENTS, MAX_OBJECTS, ObjectKind};
+#[doc(inline)]
 pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES};
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};

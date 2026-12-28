@@ -6,6 +6,7 @@
  */
 
 #include "probe.h"
+#include <AK/Array.h>
 #include <AK/ScopeGuard.h>
 #ifdef LB_MANUAL_TICK
 #    include <LibGC/BlockDescriptor.h>
@@ -76,7 +77,10 @@ extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
 extern "C" bool lb_release_awaited(uint64_t);
 #endif
 
+enum class World : uint8_t { Empty, Extension, Inspector };
+
 struct lb_page {
+    Array<World, 32> worlds {};
     GC::Root<Web::HTML::LocalNavigable> root_navigable;
     GC::Root<Web::DOM::Document> document;
     bool primary_down { false };
@@ -380,6 +384,24 @@ static Optional<Utf16String> script_source(lb_span source, size_t remaining)
 extern "C" GC::Cell* web_bindings_realm_of_wrapper_world_for_window(Web::Bindings::Wrappable*, GC::ForeignCell&);
 extern "C" bool web_bindings_wrapper_world_origin_is_decided(GC::ForeignCell&);
 extern "C" void web_bindings_decide_wrapper_world_origin(GC::ForeignCell&, URL::FFI::FfiOrigin const*);
+
+static GC::Ptr<GC::Cell> isolated_realm(Web::DOM::Document& document, uint8_t slot)
+{
+    auto& world = Web::Bindings::extension_world(Utf16String::formatted("isolated/{}", slot));
+    if (!web_bindings_wrapper_world_origin_is_decided(world))
+        web_bindings_decide_wrapper_world_origin(world, nullptr);
+    return web_bindings_realm_of_wrapper_world_for_window(document.window().ptr(), world);
+}
+
+bool lb_create_world(lb_page* page, uint8_t slot)
+{
+    if (!is_open_page(page) || !slot || slot > page->worlds.size() || page->worlds[slot - 1] != World::Empty)
+        return false;
+    if (!isolated_realm(*page->document, slot))
+        return false;
+    page->worlds[slot - 1] = World::Inspector;
+    return true;
+}
 #endif
 
 static bool execute_script(Web::DOM::Document& document, Utf16String source, uint8_t slot = 0)
@@ -387,10 +409,8 @@ static bool execute_script(Web::DOM::Document& document, Utf16String source, uin
     GC::Ptr<GC::Cell> realm;
 #ifdef LB_MANUAL_TICK
     if (slot) {
-        auto& world = Web::Bindings::extension_world(Utf16String::formatted("extension/{}", slot));
-        if (!web_bindings_wrapper_world_origin_is_decided(world))
-            web_bindings_decide_wrapper_world_origin(world, nullptr);
-        realm = web_bindings_realm_of_wrapper_world_for_window(document.window().ptr(), world);
+        active.worlds[slot - 1] = World::Extension;
+        realm = isolated_realm(document, slot);
         VERIFY(realm);
     }
 #else
@@ -428,7 +448,7 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload con
     auto remaining = max_script_units;
     for (size_t i = 0; i < count; ++i) {
 #ifdef LB_MANUAL_TICK
-        if (scripts[i].world > 32)
+        if (scripts[i].world > active.worlds.size())
 #else
         if (scripts[i].world)
 #endif
@@ -502,7 +522,7 @@ int lb_eval(lb_page* page, uint8_t const* source, size_t length, uint8_t* output
 }
 
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit, lb_invocation const* invocation = nullptr)
+static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit, lb_invocation const* invocation = nullptr, GC::Ptr<GC::Cell> realm = {})
 {
     if (!is_open_page(page) || !source || length > (1u << 20) || !emit)
         return 1;
@@ -514,7 +534,8 @@ static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, siz
     if (invocation && invocation->operation != LB_RETAIN)
         code = Utf16String::formatted("({}\n)", code);
     auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, move(code),
-        document.relevant_settings_object(), document.url());
+        document.relevant_settings_object(), document.url(), 1, Web::HTML::ClassicScript::MutedErrors::No,
+        Web::HTML::ScriptRegistry::IsInlineSource::No, realm);
     int status;
     if (id) {
         // LibJS needs a current realm when the host handles an already rejected Promise.
@@ -534,6 +555,18 @@ int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* contex
 {
     return inspect_script(page, 0, source, length, context, emit);
 }
+
+#ifdef LB_MANUAL_TICK
+int lb_inspect_world(lb_page* page, uint8_t slot, uint8_t const* source, size_t length, void* context, lb_emit emit)
+{
+    if (!is_open_page(page) || !slot || slot > page->worlds.size() || page->worlds[slot - 1] != World::Inspector)
+        return 1;
+    auto realm = isolated_realm(*page->document, slot);
+    if (!realm)
+        return 1;
+    return inspect_script(page, 0, source, length, context, emit, nullptr, realm);
+}
+#endif
 
 int lb_inspect_object(lb_page* page, uint64_t id, uint8_t const* source, size_t length, lb_invocation const* invocation, void* context, lb_emit emit)
 {

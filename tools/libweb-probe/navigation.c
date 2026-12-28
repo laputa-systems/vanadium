@@ -170,6 +170,16 @@ static int document_scripts(void)
         "String(document.body.id === 'a/i/undefined' && document.body.className === 'undefined/undefined'"
         " && !document.marker && !self.localValue)"), result, sizeof(result), &n) == 0);
     CHECK(n == 4 && !memcmp(result, "true", 4));
+    bool observed_world = false;
+    CHECK(!lb_create_world(page, 0) && !lb_create_world(page, 33));
+    CHECK(!lb_create_world(page, 1) && !lb_create_world(page, 32));
+    CHECK(lb_inspect_world(page, 1, INPUT("false"), &observed_world, stop) == 1);
+    CHECK(lb_inspect_world(page, 2, INPUT("false"), &observed_world, stop) == 1);
+    CHECK(!observed_world && lb_create_world(page, 2) && !lb_create_world(page, 2));
+    CHECK(lb_inspect_world(page, 2, INPUT("globalThis.value=9; Boolean(self.localValue || document.marker || self.seen)"),
+        &observed_world, stop) == 2 && observed_world);
+    observed_world = false;
+    CHECK(lb_inspect_world(page, 2, INPUT("value !== 9"), &observed_world, stop) == 2 && observed_world);
     CHECK(lb_eval(page, INPUT("var link = document.createElement('a'), changes = [];"
         "addEventListener('hashchange', e => changes.push(e.newURL));"
         "link.href = '#review'; document.body.appendChild(link); link.click(); location.hash"),

@@ -377,6 +377,14 @@ isolated worlds, checks that scripts in one world share globals and
 wrapper properties and verifies that the page and the other world
 cannot see them. Slot 33 invalidates the whole batch.
 
+After commit, `lb_create_world` accepts only unused slots.
+`lb_inspect_world` evaluates on the same document with a separate
+global and DOM wrappers. It requires a created inspector slot.
+The script test rejects duplicate creation, evaluation before
+creation and attempts to inspect preloaded extension slots. A
+rejected operation never runs the supplied code. The browser
+keeps context IDs and names outside the page.
+
 The facade installs each document in a fresh page. Before any
 preload can run it puts the document URL and origin on that page's
 active history entry and initializes the Navigation API from this
