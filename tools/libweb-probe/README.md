@@ -429,12 +429,22 @@ messages and receiver teardown. The browser supplies a tab number
 for a top-level content script or options page and zero for a popup.
 Only the browser sets that sender field. The callback
 gets a positive integer or `undefined`. The JSON payload cannot
-select the sender or grant access to a tab. In both directions the relay
-passes UTF-8 JSON as data. A zero-length reply closes a channel.
+select the sender or grant access to a tab. A one-shot message carries a JSON value.
+A zero-length reply closes the request.
 `lb_take_extension` takes one of at most 16 messages of up to 4096
 bytes each. Reset the output serial to zero before every call.
 The browser assigns new serials at the worker and associates each
 reply with the original document, world and serial.
+
+The same receiver carries named ports. Deliver a UTF-8 name with
+`LB_CONNECT` to an activated worker. Later sends carry JSON with
+`LB_POST` or an empty span with `LB_DISCONNECT`. The worker tab
+field can appear only on the connect or a one-shot request. A
+document cannot receive a connect. An empty port name and a
+disconnect have different tags. On output, interpret `kind` as an
+`lb_extension_kind` only when the script target is zero. The host
+must bind each serial to its document, world and worker lifetime
+and must drop that binding when either end closes.
 
 An activated extension worker accepts `lb_notify_tab`. Only the
 browser can send `ExtensionTab` (98) with a tab number, a window

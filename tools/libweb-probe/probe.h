@@ -247,17 +247,19 @@ enum lb_registration lb_take_service_state(void);
 
 // Only the browser supplies the installed module and its private API preload.
 void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source);
-// The browser supplies a top-level tab number, or zero for a popup.
 enum lb_tab_event { LB_TAB_LOADING = 1, LB_TAB_COMPLETE = 2, LB_TAB_REMOVED = 3 };
 bool lb_notify_tab(uint32_t tab, uint32_t window, enum lb_tab_event event);
-bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span json);
+// The browser supplies the sender's tab number (zero for a popup) on a message
+// or connection. Later events on the same port name just the worker's serial.
+enum lb_extension_kind { LB_MESSAGE, LB_CONNECT, LB_POST, LB_DISCONNECT };
+bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span text, enum lb_extension_kind);
 // Consume at most one script close request from this installed document.
 bool lb_take_popup_close(struct lb_page*);
 bool lb_script_result(uint32_t serial, struct lb_span json);
-bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span json);
+bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span text, enum lb_extension_kind);
 // The caller initializes *serial to zero and supplies 4096 writable bytes.
-// A nonzero serial with zero bytes closes the channel without a reply value.
-// Kind 0 is a message. A nonzero tab is a worker request with a function
+// With tab zero, kind is an lb_extension_kind. An empty LB_MESSAGE closes a
+// request without a reply value. A nonzero tab is a worker request with a function
 // (1), an isolated file for the top frame (2) or all frames (3), or a
 // main-world file for the top frame (4).
 size_t lb_take_extension(uint8_t* slot, uint32_t* serial, uint32_t* tab, uint8_t* kind, uint8_t* buffer);

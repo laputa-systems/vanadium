@@ -63,7 +63,9 @@ The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6
 supports installed pages, isolated scripts, one module worker per
 active package, browser-mediated local settings and targeted
 script calls. A top-level sender can have a browser tab number.
-A popup has none. Worker tab transitions use a separate host
+A popup has none. Named ports carry connect, post and disconnect
+events with distinct tags. Only the browser maps their local serials
+across processes. Worker tab transitions use a separate host
 command with tab and window numbers and no page metadata.
 Use `navigation --extension-worker` for dispatch and teardown.
 The browser owns listener routing, identity, origin grants and

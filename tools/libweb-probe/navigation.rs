@@ -362,7 +362,8 @@ mod host_navigation {
         slot: u8,
         serial: u32,
         text: String,
-        script: Option<(u32, u8)>,
+        tab: u32,
+        kind: u8,
     }
 
     thread_local! {
@@ -374,29 +375,34 @@ mod host_navigation {
     fn post_extension(vm: &Vm, _: &()) -> libjs_rust::api::ThrowCompletionOr<Value> {
         use libjs_rust::api::ErrorKind;
 
-        let script = if vm.argument_count() == 5 && vm.argument(3).is_int32()
-            && vm.argument(3).as_i32() > 0 && vm.argument(4).is_int32()
-            && (1..=4).contains(&vm.argument(4).as_i32())
-        {
-            Some((vm.argument(3).as_i32() as u32, vm.argument(4).as_i32() as u8))
-        } else {
-            None
+        let route = match vm.argument_count() {
+            3 => Some((0, 0)),
+            4 if vm.argument(3).is_int32() && (1..=3).contains(&vm.argument(3).as_i32()) => {
+                Some((0, vm.argument(3).as_i32() as u8))
+            }
+            5 if vm.argument(3).is_int32() && vm.argument(3).as_i32() > 0
+                && vm.argument(4).is_int32() && (1..=4).contains(&vm.argument(4).as_i32()) => {
+                Some((vm.argument(3).as_i32() as u32, vm.argument(4).as_i32() as u8))
+            }
+            _ => None,
         };
-        if (vm.argument_count() == 3 || script.is_some())
+        if let Some((tab, kind)) = route
             && vm.argument(0).is_int32() && vm.argument(1).is_number() && vm.argument(2).is_string()
         {
             let slot = vm.argument(0).as_i32();
             let serial = vm.argument(1).as_f64();
             let input = vm.argument(2).as_string();
             if (0..=32).contains(&slot) && serial > 0. && serial == (serial as u32) as f64
-                && (script.is_none() || (slot == 0 && input.length_in_utf16_code_units() != 0))
+                && (tab == 0 || (slot == 0 && input.length_in_utf16_code_units() != 0))
+                && !(tab == 0 && kind == 2 && input.length_in_utf16_code_units() == 0)
+                && !(tab == 0 && kind == 3 && input.length_in_utf16_code_units() != 0)
                 && input.length_in_utf16_code_units() <= 4096
             {
                 let text = input.to_utf8();
                 if text.len() <= 4096 && MESSAGES.with(|queue| {
                     let mut queue = queue.borrow_mut();
                     if queue.len() >= 16 { return false; }
-                    queue.push_back(Envelope { slot: slot as u8, serial: serial as u32, text, script });
+                    queue.push_back(Envelope { slot: slot as u8, serial: serial as u32, text, tab, kind });
                     true
                 }) {
                     return Ok(Value::UNDEFINED);
@@ -426,7 +432,7 @@ mod host_navigation {
         unsafe {
             *slot = message.slot;
             *serial = message.serial;
-            (*tab, *kind) = message.script.unwrap_or((0, 0));
+            (*tab, *kind) = (message.tab, message.kind);
             ptr::copy_nonoverlapping(message.text.as_ptr(), buffer, message.text.len());
         }
         message.text.len()
@@ -438,18 +444,28 @@ mod host_navigation {
     // SAFETY: This overlay owns this symbol and both dispatch sites declare the same ABI.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn lb_dispatch_extension(
-        slot: u8, serial: u32, tab: u32, data: *const u8, length: usize, script_result: bool,
+        slot: u8, serial: u32, tab: u32, data: *const u8, length: usize, script_result: bool, kind: u8,
     ) -> bool {
         use libjs_rust::api::PrimitiveString;
 
-        if tab > i32::MAX as u32 || (slot != 0 && tab != 0) || (script_result && (slot != 0 || tab != 0)) { return false; }
+        if tab > i32::MAX as u32 || (slot != 0 && tab != 0) || (script_result && (slot != 0 || tab != 0 || kind != 0)) { return false; }
         if serial == 0 || data.is_null() || length > 4096 { return false; }
+        let operation = match kind {
+            0 => None,
+            1 if slot == 0 => Some("connect"),
+            2 if length != 0 && tab == 0 => Some("post"),
+            3 if length == 0 && tab == 0 => Some("disconnect"),
+            _ => return false,
+        };
         // SAFETY: the host keeps this bounded slice readable for the call.
         let Ok(json) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
         deliver(slot, |vm| {
             let text = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(json)));
             let sender = if tab == 0 { Value::UNDEFINED } else { Value::from_f64(tab as f64) };
-            [Value::from_f64(serial as f64), text, sender, Value::from_bool(script_result)]
+            let operation = operation.map_or(Value::UNDEFINED, |op| {
+                Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(op)))
+            });
+            [Value::from_f64(serial as f64), text, sender, Value::from_bool(script_result), operation]
         })
     }
 

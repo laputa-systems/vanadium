@@ -81,6 +81,10 @@
 //! the top-frame isolated file. ClosePopup (97) has no payload.
 //! ExtensionTab (98) carries the tab and window as positive signed-range
 //! u32s, then a byte for loading (1), complete (2) or removal (3).
+//! Port connect, post and disconnect use the ExtensionMessage layout
+//! (99 to 101) or DispatchExtension layout (102 to 104). A connect carries
+//! the name and only travels from a document to its installed worker via
+//! the browser. Posts carry JSON. A disconnect's string must be empty.
 //! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
 //! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
 //! u32 key then value byte counts. Length and Text results add a u32 key
@@ -121,7 +125,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage, ExtensionScript, TabEvent,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionMessage, ExtensionPayload, ExtensionScript, TabEvent,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -276,6 +280,12 @@ const INJECT_ALL_FRAMES_FILE: u8 = 95;
 const INJECT_MAIN_FILE: u8 = 96;
 const CLOSE_POPUP: u8 = 97;
 const EXTENSION_TAB: u8 = 98;
+const PORT_CONNECT: u8 = 99;
+const PORT_POST: u8 = 100;
+const PORT_DISCONNECT: u8 = 101;
+const DISPATCH_CONNECT: u8 = 102;
+const DISPATCH_POST: u8 = 103;
+const DISPATCH_DISCONNECT: u8 = 104;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -593,10 +603,16 @@ fn frame_post(direction: Direction, id: NonZeroU64, message: &FrameMessage) -> V
 }
 
 fn extension_packet(direction: Direction, id: NonZeroU64, message: &ExtensionMessage) -> Result<Vec<u8>, Error> {
-    let mut out = header(direction, EXTENSION_MESSAGE, id, 7 + message.json.len());
+    let tag = match message.payload {
+        ExtensionPayload::Message(_) => EXTENSION_MESSAGE,
+        ExtensionPayload::Connect(_) => PORT_CONNECT,
+        ExtensionPayload::Post(_) => PORT_POST,
+        ExtensionPayload::Disconnect => PORT_DISCONNECT,
+    };
+    let mut out = header(direction, tag, id, 7 + message.payload.text().len());
     out.push(message.slot.map_or(0, WorldSlot::get));
     out.extend_from_slice(&message.serial.get().to_le_bytes());
-    append_text(&mut out, &message.json)?;
+    append_text(&mut out, message.payload.text())?;
     Ok(out)
 }
 
@@ -679,12 +695,22 @@ impl<'a> Reader<'a> {
         Ok(bytes)
     }
 
-    fn extension_message(&mut self) -> Result<ExtensionMessage, Error> {
+    fn extension_payload(&mut self, tag: u8) -> Result<ExtensionPayload, Error> {
+        match tag {
+            EXTENSION_MESSAGE | DISPATCH_EXTENSION => Ok(ExtensionPayload::Message(self.text()?)),
+            PORT_CONNECT | DISPATCH_CONNECT => Ok(ExtensionPayload::Connect(self.text()?)),
+            PORT_POST | DISPATCH_POST => Ok(ExtensionPayload::Post(self.text()?)),
+            PORT_DISCONNECT | DISPATCH_DISCONNECT if self.text()?.is_empty() => Ok(ExtensionPayload::Disconnect),
+            _ => Err(Error::InvalidWorker),
+        }
+    }
+
+    fn extension_message(&mut self, tag: u8) -> Result<ExtensionMessage, Error> {
         let slot = match self.byte()? {
             0 => None,
             value => Some(WorldSlot::new(value)?),
         };
-        Ok(ExtensionMessage { slot, serial: self.serial()?, json: self.text()? })
+        Ok(ExtensionMessage { slot, serial: self.serial()?, payload: self.extension_payload(tag)? })
     }
 
     fn socket_close(&mut self) -> Result<Option<SocketClose>, Error> {
@@ -869,11 +895,17 @@ impl ToPage {
                 append_text(&mut out, json)?;
                 out
             }
-            Self::DispatchExtension { id, serial, tab, json } => {
-                let mut out = header(Direction::To, DISPATCH_EXTENSION, *id, 10 + json.len());
+            Self::DispatchExtension { id, serial, tab, payload } => {
+                let tag = match payload {
+                    ExtensionPayload::Message(_) => DISPATCH_EXTENSION,
+                    ExtensionPayload::Connect(_) => DISPATCH_CONNECT,
+                    ExtensionPayload::Post(_) => DISPATCH_POST,
+                    ExtensionPayload::Disconnect => DISPATCH_DISCONNECT,
+                };
+                let mut out = header(Direction::To, tag, *id, 10 + payload.text().len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
                 out.extend_from_slice(&tab.map_or(0, NonZeroU32::get).to_le_bytes());
-                append_text(&mut out, json)?;
+                append_text(&mut out, payload.text())?;
                 out
             }
             Self::ExtensionMessage { id, message } => extension_packet(Direction::To, *id, message)?,
@@ -1109,10 +1141,10 @@ impl ToPage {
                 },
             },
             SCRIPT_RESULT => Self::ScriptResult { id, serial: reader.serial()?, json: reader.text()? },
-            DISPATCH_EXTENSION => Self::DispatchExtension {
-                id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), json: reader.text()?,
+            DISPATCH_EXTENSION | DISPATCH_CONNECT..=DISPATCH_DISCONNECT => Self::DispatchExtension {
+                id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), payload: reader.extension_payload(tag)?,
             },
-            EXTENSION_MESSAGE => Self::ExtensionMessage { id, message: reader.extension_message()? },
+            EXTENSION_MESSAGE | PORT_POST..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
             WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START | REGISTER_MODULE | RUN_EXTENSION => Self::Worker {
                 id, serial: reader.request_serial()?,
                 event: match tag {
@@ -1510,7 +1542,7 @@ impl FromPage {
                 Self::InjectScript { id, serial, tab, script }
             }
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
-            EXTENSION_MESSAGE => Self::ExtensionMessage { id, message: reader.extension_message()? },
+            EXTENSION_MESSAGE | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },
             OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },
             READ_EXTENSION_SETTING => Self::ReadExtensionSetting { id, serial: reader.serial()?, bytes: reader.number()? },

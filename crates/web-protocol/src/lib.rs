@@ -165,7 +165,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{ExtensionMessage, ExtensionScript, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{ExtensionMessage, ExtensionPayload, ExtensionScript, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -547,14 +547,14 @@ pub enum ToPage {
         id: NonZeroU64,
         serial: NonZeroU32,
         tab: Option<NonZeroU32>,
-        json: String,
+        payload: ExtensionPayload,
     },
     /// Notify an installed worker. No page metadata or host grant travels with this event.
     /// Expects [FromPage::Completed].
     ExtensionTab { id: NonZeroU64, tab: NonZeroU32, window: NonZeroU32, event: TabEvent },
     /// Settle an extension worker's [FromPage::InjectScript]. Empty JSON denotes denial or failure.
     ScriptResult { id: NonZeroU64, serial: NonZeroU32, json: String },
-    /// Deliver a worker's reply to a document. Expects [FromPage::Completed].
+    /// Deliver a worker's reply or port event to a document. Expects [FromPage::Completed].
     ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
     /// Start a worker or deliver one event. Expects [FromPage::Completed].
     Worker { id: NonZeroU64, serial: NonZeroU64, event: WorkerEvent },
@@ -928,12 +928,20 @@ impl ToPage {
                 if json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
                 Ok(None)
             }
-            Self::DispatchExtension { json, tab, .. } => {
-                if json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
-                if json.is_empty() || tab.is_some_and(|n| n.get() > i32::MAX as u32) { return Err(Error::InvalidWorker); }
+            Self::DispatchExtension { payload, tab, .. } => {
+                payload.check()?;
+                if tab.is_some_and(|n| n.get() > i32::MAX as u32)
+                    || matches!(payload, ExtensionPayload::Message(text) if text.is_empty())
+                    || (tab.is_some() && matches!(payload, ExtensionPayload::Post(_) | ExtensionPayload::Disconnect))
+                {
+                    return Err(Error::InvalidWorker);
+                }
                 Ok(None)
             }
-            Self::ExtensionMessage { message, .. } => message.check().map(|()| None),
+            Self::ExtensionMessage { message, .. } => {
+                if matches!(message.payload, ExtensionPayload::Connect(_)) { return Err(Error::InvalidWorker); }
+                message.payload.check().map(|()| None)
+            }
             Self::Worker { event, .. } => event.attachment_len(),
             Self::Socket { event, .. } => event.check().map(|()| None),
             Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
@@ -1071,7 +1079,7 @@ impl FromPage {
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::RemoteFrame { action: FrameAction::Open { address, .. }, .. } => validate_navigation_url(address).map(|()| None),
             Self::RemoteFrame { .. } => Ok(None),
-            Self::ExtensionMessage { message, .. } => message.check().map(|()| None),
+            Self::ExtensionMessage { message, .. } => message.payload.check().map(|()| None),
             Self::FrameInput { x, y, .. } => {
                 if *x >= frame::MAX_FRAME_AXIS || *y >= frame::MAX_FRAME_AXIS { return Err(Error::InvalidFrame); }
                 Ok(None)

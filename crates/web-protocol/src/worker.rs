@@ -19,21 +19,40 @@ pub enum ExtensionScript {
     Function(String),
 }
 
-/// A one-shot runtime.sendMessage exchange. An empty reply closes the channel
-/// without a value. A slot names a document-local content script world. The
-/// browser derives package identity and assigns a fresh serial at the worker.
+/// A request or reply, or one step in a named port's lifetime. The browser
+/// assigns the worker's serial and authenticates the document's world slot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExtensionPayload {
+    /// A single JSON value. An empty reply closes the request without a value.
+    Message(String),
+    /// A UTF-8 name, possibly empty.
+    Connect(String),
+    /// A single JSON value on an established port.
+    Post(String),
+    Disconnect,
+}
+
+impl ExtensionPayload {
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Message(text) | Self::Connect(text) | Self::Post(text) => text,
+            Self::Disconnect => "",
+        }
+    }
+
+    pub(super) fn check(&self) -> Result<(), Error> {
+        if self.text().len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+        if matches!(self, Self::Post(text) if text.is_empty()) { return Err(Error::InvalidWorker); }
+        Ok(())
+    }
+}
+
+/// Serial numbers are local to one slot and cannot be reused for a second port.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtensionMessage {
     pub slot: Option<WorldSlot>,
     pub serial: NonZeroU32,
-    pub json: String,
-}
-
-impl ExtensionMessage {
-    pub(super) fn check(&self) -> Result<(), Error> {
-        if self.json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
-        Ok(())
-    }
+    pub payload: ExtensionPayload,
 }
 
 /// Maximum inline bytes of one structured clone, without descriptors.

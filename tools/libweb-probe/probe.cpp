@@ -75,7 +75,7 @@ extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t
 extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, lb_invocation const*, void*, lb_emit);
 extern "C" bool lb_drop_object(uint64_t);
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
-extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool);
+extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool, uint8_t);
 extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
 extern "C" bool lb_release_awaited(uint64_t);
 #endif
@@ -1102,14 +1102,14 @@ bool lb_take_popup_close(lb_page* page)
     return true;
 }
 
-bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span json)
+bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span text, lb_extension_kind kind)
 {
-    if (!is_open_page(page) || slot > page->worlds.size())
+    if (kind == LB_CONNECT || !is_open_page(page) || slot > page->worlds.size())
         return false;
     if (slot ? page->worlds[slot - 1] != World::Extension : page->document->url().scheme() != "chrome-extension"sv)
         return false;
     Web::HTML::TemporaryExecutionContext execution { page->document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-    return lb_dispatch_extension(slot, serial, 0, json.data, json.length, false);
+    return lb_dispatch_extension(slot, serial, 0, text.data, text.length, false, static_cast<uint8_t>(kind));
 }
 
 int lb_address_with_referrer(uint8_t const* address, size_t length, lb_span referrer)

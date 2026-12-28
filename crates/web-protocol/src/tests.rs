@@ -354,7 +354,7 @@ fn extension_messages_bind_the_world_and_serial_to_the_current_turn() {
     for (slot, json) in [(None, "".to_owned()), (Some(WorldSlot::new(2).unwrap()), "\"茶\"".into()),
         (None, "1".repeat(MAX_WORKER_MESSAGE))]
     {
-        let message = ExtensionMessage { serial: NonZeroU32::MAX, slot, json };
+        let message = ExtensionMessage { serial: NonZeroU32::MAX, slot, payload: ExtensionPayload::Message(json) };
         let command = ToPage::ExtensionMessage { id, message: message.clone() };
         let reply = FromPage::ExtensionMessage { id, message };
         let mut packet = command.encode().unwrap();
@@ -372,7 +372,8 @@ fn extension_messages_bind_the_world_and_serial_to_the_current_turn() {
         assert_eq!(reply.validate_reply(&command), Err(Error::UnexpectedReply));
         assert_eq!(FromPage::Completed { id }.validate_reply(&command), Ok(()));
     }
-    let message = ExtensionMessage { serial: NonZeroU32::MIN, slot: None, json: "1".repeat(MAX_WORKER_MESSAGE + 1) };
+    let message = ExtensionMessage { serial: NonZeroU32::MIN, slot: None,
+        payload: ExtensionPayload::Message("1".repeat(MAX_WORKER_MESSAGE + 1)) };
     assert_eq!(ToPage::ExtensionMessage { id, message: message.clone() }.encode(), Err(Error::PacketTooLarge));
     assert_eq!(FromPage::ExtensionMessage { id, message }.encode(), Err(Error::PacketTooLarge));
 }
@@ -454,6 +455,53 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
 }
 
 #[test]
+fn named_ports_preserve_the_world_and_restrict_connections_to_documents() {
+    use ExtensionPayload::{Connect, Disconnect, Post};
+    let serial = NonZeroU32::MAX;
+    let world = WorldSlot::new(2).unwrap();
+    for (tag, payload) in [(99, Connect(String::new())), (99, Connect("lease:π".into())),
+        (100, Post("1".repeat(MAX_WORKER_MESSAGE))), (100, Post("2".repeat(MAX_WORKER_MESSAGE - 1))),
+        (101, Disconnect)] {
+        let message = ExtensionMessage { serial, slot: Some(world), payload: payload.clone() };
+        let request = FromPage::ExtensionMessage { id: ID, message: message.clone() };
+        let packet = request.encode().unwrap();
+        assert_eq!(packet[4], tag);
+        assert_eq!(FromPage::decode(&packet), Ok(request));
+        corruptions(&packet, FromPage::decode);
+        let delivery = ToPage::ExtensionMessage { id: ID, message };
+        let sender = Some(NonZeroU32::MIN);
+        let forward = |tab| ToPage::DispatchExtension { id: ID, serial, tab, payload: payload.clone() };
+        let dispatch = if tag == 99 {
+            assert_eq!(delivery.encode(), Err(Error::InvalidWorker));
+            forward(sender)
+        } else {
+            assert_eq!(forward(sender).encode(), Err(Error::InvalidWorker));
+            let encoded = delivery.encode().unwrap();
+            assert_eq!(encoded[4], tag);
+            assert_eq!(ToPage::decode(&encoded), Ok(delivery));
+            forward(None)
+        };
+        let packet = dispatch.encode().unwrap();
+        assert_eq!(packet[4], tag + 3);
+        assert_eq!(ToPage::decode(&packet).as_ref(), Ok(&dispatch));
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&dispatch), Ok(()));
+        if packet.len() == MAX_RESOURCE_PACKET {
+            let mut full = packet;
+            full.push(0);
+            assert_eq!(ToPage::decode(&full), Err(Error::PacketTooLarge));
+        } else {
+            corruptions(&packet, ToPage::decode);
+        }
+    }
+    let dispatch = |payload| ToPage::DispatchExtension { id: ID, serial, tab: None, payload };
+    let mut packet = dispatch(Post("0".into())).encode().unwrap();
+    packet[4] = 104;
+    assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWorker));
+    assert_eq!(dispatch(Post(String::new())).encode(), Err(Error::InvalidWorker));
+    assert_eq!(dispatch(Connect("π".repeat(2049))).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn tab_notifications_have_distinct_host_only_tags_and_positive_ids() {
     let command = |tab, window, event| ToPage::ExtensionTab { id: ID, tab, window, event };
     let last = NonZeroU32::new(i32::MAX as u32).unwrap();
@@ -484,7 +532,9 @@ fn tab_notifications_have_distinct_host_only_tags_and_positive_ids() {
 
 #[test]
 fn worker_dispatch_has_a_browser_supplied_tab_number_or_a_popup() {
-    let command = |tab, json| ToPage::DispatchExtension { id: ID, serial: NonZeroU32::MAX, tab, json };
+    let command = |tab, json| ToPage::DispatchExtension {
+        id: ID, serial: NonZeroU32::MAX, tab, payload: ExtensionPayload::Message(json),
+    };
     for tab in [None, NonZeroU32::new(1), NonZeroU32::new(i32::MAX as u32)] {
         let largest = command(tab, "1".repeat(MAX_WORKER_MESSAGE));
         let mut full = largest.encode().unwrap();
@@ -913,11 +963,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

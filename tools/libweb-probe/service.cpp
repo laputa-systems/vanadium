@@ -35,7 +35,7 @@
 
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
 extern "C" bool lb_dispatch_tab(uint32_t, uint32_t, uint8_t);
-extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool);
+extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool, uint8_t);
 
 using namespace Web::ServiceWorker;
 using Slot = ServiceWorkerRegistrationSlot;
@@ -376,23 +376,23 @@ bool lb_notify_tab(uint32_t tab, uint32_t window, lb_tab_event event)
     return lb_dispatch_tab(tab, window, static_cast<uint8_t>(event));
 }
 
-static bool deliver_extension(uint32_t serial, uint32_t tab, lb_span json, bool result)
+static bool deliver_extension(uint32_t serial, uint32_t tab, lb_span text, lb_extension_kind kind, bool result)
 {
-    if (!active_extension() || !json.data || (!result && !json.length) || json.length > 4096)
+    if (!active_extension() || !text.data || (kind == LB_MESSAGE && !result && !text.length) || text.length > 4096)
         return false;
     auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
     Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-    return lb_dispatch_extension(0, serial, tab, json.data, json.length, result);
+    return lb_dispatch_extension(0, serial, tab, text.data, text.length, result, static_cast<uint8_t>(kind));
 }
 
-bool lb_extension_request(uint32_t serial, uint32_t tab, lb_span json)
+bool lb_extension_request(uint32_t serial, uint32_t tab, lb_span text, lb_extension_kind kind)
 {
-    return deliver_extension(serial, tab, json, false);
+    return deliver_extension(serial, tab, text, kind, false);
 }
 
 bool lb_script_result(uint32_t serial, lb_span json)
 {
-    return deliver_extension(serial, 0, json, true);
+    return deliver_extension(serial, 0, json, LB_MESSAGE, true);
 }
 
 
