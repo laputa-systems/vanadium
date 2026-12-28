@@ -9,7 +9,9 @@
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings and BigInts.
-//! EvaluateByValue and ByValue carry a u32 attachment byte count.
+//! EvaluateByValue, AwaitValue and ByValue carry a u32 attachment byte count.
+//! PollEvaluation and CancelEvaluation carry the original AwaitValue ID (u64).
+//! EvaluationPending and EvaluationCanceled have no payload.
 //! CreateWorld and WorldCreated carry a single slot byte. EvaluateWorld
 //! and EvaluateWorldByValue carry a slot byte and a u32 script byte count.
 //! ValueError carries a single value failure code.
@@ -117,6 +119,9 @@ const DISABLE_CHANGES: u8 = 44;
 const KEYBOARD: u8 = 45;
 const WASM_RESPONSE: u8 = 46;
 const EMULATE: u8 = 47;
+const AWAIT_VALUE: u8 = 48;
+const POLL_EVALUATION: u8 = 49;
+const CANCEL_EVALUATION: u8 = 50;
 
 const LOADED: u8 = 1;
 const FRAME: u8 = 2;
@@ -159,6 +164,8 @@ const CHANGES_DISABLED: u8 = 38;
 const WAKE_AFTER: u8 = 39;
 const KEYBOARD_PROCESSED: u8 = 40;
 const EMULATED: u8 = 41;
+const EVALUATION_PENDING: u8 = 42;
+const EVALUATION_CANCELED: u8 = 43;
 
 impl RequestState {
     const LIVE: u8 = 1;
@@ -635,6 +642,13 @@ impl ToPage {
                 out.extend_from_slice(&bytes.to_le_bytes());
                 out
             }
+            Self::AwaitValue { id, bytes } => word(Direction::To, AWAIT_VALUE, *id, *bytes),
+            Self::PollEvaluation { id, evaluation } | Self::CancelEvaluation { id, evaluation } => {
+                let tag = if matches!(self, Self::PollEvaluation { .. }) { POLL_EVALUATION } else { CANCEL_EVALUATION };
+                let mut out = header(Direction::To, tag, *id, 8);
+                out.extend_from_slice(&evaluation.get().to_le_bytes());
+                out
+            }
             Self::CheckRequest { id, serial } => {
                 let mut out = header(Direction::To, CHECK_REQUEST, *id, 8);
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -767,6 +781,9 @@ impl ToPage {
                 id, width: reader.number()?, height: reader.number()?, x: reader.number()?, y: reader.number()?,
             },
             REVEAL => Self::Reveal { id, width: reader.number()?, height: reader.number()?, node: reader.number()? },
+            AWAIT_VALUE => Self::AwaitValue { id, bytes: reader.number()? },
+            POLL_EVALUATION => Self::PollEvaluation { id, evaluation: reader.request_serial()? },
+            CANCEL_EVALUATION => Self::CancelEvaluation { id, evaluation: reader.request_serial()? },
             CHECK_REQUEST => Self::CheckRequest { id, serial: reader.request_serial()? },
             NETWORK_ERROR => Self::NetworkError { id, serial: reader.request_serial()? },
             FETCHED => Self::Fetched { id, serial: reader.serial()?, bytes: reader.number()?, path: reader.text()? },
@@ -844,6 +861,8 @@ impl FromPage {
             Self::AddressSet { id } => header(Direction::From, ADDRESS_SET, id, 0),
             Self::IdentitySet { id } => header(Direction::From, IDENTITY_SET, id, 0),
             Self::Emulated { id } => header(Direction::From, EMULATED, id, 0),
+            Self::EvaluationPending { id } => header(Direction::From, EVALUATION_PENDING, id, 0),
+            Self::EvaluationCanceled { id } => header(Direction::From, EVALUATION_CANCELED, id, 0),
             Self::GarbageCollected { id } => header(Direction::From, GARBAGE_COLLECTED, id, 0),
             Self::Viewport { id, metrics } => {
                 let ViewportMetrics { client_width, client_height, content_width, content_height, x, y } = metrics;
@@ -932,6 +951,8 @@ impl FromPage {
             ADDRESS_SET => Self::AddressSet { id },
             IDENTITY_SET => Self::IdentitySet { id },
             EMULATED => Self::Emulated { id },
+            EVALUATION_PENDING => Self::EvaluationPending { id },
+            EVALUATION_CANCELED => Self::EvaluationCanceled { id },
             GARBAGE_COLLECTED => Self::GarbageCollected { id },
             VIEWPORT => Self::Viewport {
                 id,

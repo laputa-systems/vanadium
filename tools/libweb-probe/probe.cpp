@@ -60,7 +60,9 @@ extern "C" void lb_begin_loading(Web::DOM::Document&);
 extern "C" bool lb_text_rects(Web::DOM::Node const&, uint32_t, void*, lb_rect_sink);
 extern "C" bool lb_element_rects(Web::DOM::Node const&, void*, lb_rect_sink);
 extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t, Web::DOM::Node const**);
-extern "C" int lb_read_script(Web::HTML::ClassicScript&, void*, lb_emit);
+extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, void*, lb_emit);
+extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
+extern "C" bool lb_release_awaited(uint64_t);
 #endif
 
 struct lb_page {
@@ -301,7 +303,7 @@ int lb_eval(lb_page* page, uint8_t const* source, size_t length, uint8_t* output
 }
 
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* context, lb_emit emit)
+static int inspect_script(lb_page* page, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit)
 {
     if (!is_open_page(page) || !source || length > (1u << 20) || !emit)
         return 1;
@@ -311,10 +313,30 @@ int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* contex
     auto& document = *page->document;
     auto script = Web::HTML::ClassicScript::create("evaluate.js"sv, input.release_value(),
         document.relevant_settings_object(), document.url());
-    int status = lb_read_script(*script, context, emit);
+    int status = lb_read_script(*script, id, context, emit);
     pump_requests();
     document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
     return status;
+}
+
+int lb_inspect(lb_page* page, uint8_t const* source, size_t length, void* context, lb_emit emit)
+{
+    return inspect_script(page, 0, source, length, context, emit);
+}
+
+int lb_await(lb_page* page, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit)
+{
+    return id ? inspect_script(page, id, source, length, context, emit) : 1;
+}
+
+int lb_poll_awaited(lb_page* page, uint64_t id, void* context, lb_emit emit)
+{
+    return is_open_page(page) && id && emit ? lb_read_awaited(id, context, emit) : 1;
+}
+
+bool lb_cancel_awaited(lb_page* page, uint64_t id)
+{
+    return is_open_page(page) && id && lb_release_awaited(id);
 }
 
 int lb_viewport(lb_page* page, uint32_t width, uint32_t height, lb_metrics* metrics)
@@ -775,6 +797,9 @@ void lb_close(lb_page* page)
 {
     if ((page && page != &active) || !active.traversable)
         return;
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    lb_release_awaited(0);
+#endif
 #ifdef LB_REQUESTS
     clear_requests();
 #endif

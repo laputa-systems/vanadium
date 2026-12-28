@@ -43,6 +43,13 @@ and SIGTERM tests checked child reaping and temporary file cleanup.
 
 The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6/oracle/harness/engine-js) passed 92983 cases twice in this grader with the same IDs and no lost control pass. The [LibWeb experiment](../tools/libweb-probe/README.md) at `b8f0bc2` matched all 19 local pages and passed the unchanged ten-tab Shadowdriver crawler twice through Manganese. The browser retained network and storage authority. With single-thread collection the confined renderer survived a 24 MiB typed array. Exhausting one renderer's 64 MiB trial budget left its siblings running.
 
+**P1 awaited scripts.** The [page binding](../tools/libweb-probe/README.md#awaiting-promises)
+can retain up to sixteen LibJS Promises through collection and
+check their results after normal page turns. Keep the browser and
+page protocol pinned together. The browser owns cancellation on
+detach and replacement. Verify the SDK's real render hooks with
+the combined browser. Remote handles and nested results stay open.
+
 **P1 desktop settings.** Pair the browser with the
 [static navigator binding](../tools/libweb-probe/README.md#desktop-settings)
 and the matching protocol. The browser can set a viewport, locale

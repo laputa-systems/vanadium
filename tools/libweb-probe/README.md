@@ -646,7 +646,44 @@ Run the [request fixture](requests.c) in the static replay. It checks
 a pre-script viewport, subsequent sizing and JavaScript date offsets
 in winter and summer, a non-ASCII platform and restoration of UTC.
 A refused viewport, locale, zone or identity must preserve the prior
-values. Neither emulation nor identity may outlive the page.
+values. The fixture exercises the 2,097,152 pixel limit, rejects a
+larger viewport and refuses emulation and identity after page close.
+
+### Awaiting promises
+
+Use the matching browser and [protocol](../../crates/web-protocol/src/lib.rs).
+`AwaitValue` runs one classic script. Immediate results follow the
+same rules as `lb_inspect`. A LibJS Promise gets a collector root
+and a rejection handler mark, following LibWeb's WebDriver binding.
+The facade checks the state without invoking user code or reading a
+`then` property. It releases the root on a terminal result. A pending
+reply keeps the root under the original request ID. Source, callback
+and output pointers are borrowed for one call only. The limit is
+16 outstanding waits per page. A duplicate pending ID or an extra
+wait at the limit fails before the script runs.
+
+A new `PollEvaluation` reads one earlier result. It cannot run the
+source again, pump the page or start a nested service exchange.
+`CancelEvaluation` releases the root and leaves the JavaScript
+operation alone. Polls and cancellations use fresh command IDs,
+and every reply echoes its own command ID. The host must also
+check the outstanding ID and page. The single page owns this
+thread's VM. Closing it releases every remaining root before
+heap destruction. Multithreaded or shared-heap use needs another
+lifetime review.
+
+The same primitive and flat-object limits apply after fulfillment.
+Only primitive rejection reasons cross the boundary. Rejected objects
+and script exceptions produce a generic exception. There is no remote
+object registry in this interface.
+
+Run [lifetime](lifetime.cpp) in the static browser replay. It keeps
+a Promise across young and full collections, resolves a data object,
+polls the final result once and rejects stale operations. It fills
+all slots, checks that a refused script has no side effects, reuses
+a canceled slot and closes the page with all slots occupied.
+See [host turns](requests.md#waiting-for-a-script-result) for the
+browser side.
 
 ### Viewport and interaction
 

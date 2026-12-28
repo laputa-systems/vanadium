@@ -123,6 +123,12 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x04\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::EvaluateByValue { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x24\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::AwaitValue { id, bytes: 0x0001_0204 },
+            &b"VP\x01\x01\x30\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
+        (ToPage::PollEvaluation { id, evaluation: ID },
+            &b"VP\x01\x01\x31\x01\x02\x03\x04\x05\x06\x07\x08\x01\0\0\0\0\0\0\0"[..], None),
+        (ToPage::CancelEvaluation { id, evaluation: ID },
+            &b"VP\x01\x01\x32\x01\x02\x03\x04\x05\x06\x07\x08\x01\0\0\0\0\0\0\0"[..], None),
         (ToPage::Execute { id, bytes: 0x0001_0204 },
             &b"VP\x01\x01\x0a\x01\x02\x03\x04\x05\x06\x07\x08\x04\x02\x01\x00"[..], Some(0x0001_0204)),
         (ToPage::Preload { id, bytes: 0x0001_0204 },
@@ -170,6 +176,8 @@ fn version_one_page_packets() {
             &[24, 4, 3, 2, 1, 5, 6, 7, 8][..], None),
         (FromPage::GarbageCollected { id }, &[25][..], None),
         (FromPage::Emulated { id }, &[41][..], None),
+        (FromPage::EvaluationPending { id }, &[42][..], None),
+        (FromPage::EvaluationCanceled { id }, &[43][..], None),
         (FromPage::IdentitySet { id }, &[26][..], None),
         (FromPage::AddressSet { id }, &[30][..], None),
         (FromPage::ByValue { id, bytes: 0x010203 }, &[32, 3, 2, 1, 0][..], Some(0x010203)),
@@ -258,11 +266,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !(1..=47).contains(&tag) {
+        if !(1..=50).contains(&tag) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !(1..=41).contains(&tag) {
+        if !(1..=43).contains(&tag) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -472,6 +480,42 @@ fn evaluation_replies_reject_mismatched_ids_and_operations() {
 }
 
 #[test]
+fn polls_and_cancellations_name_earlier_evaluations_without_running_script() {
+    let id = NonZeroU64::new(2).unwrap();
+    let poll = ToPage::PollEvaluation { id, evaluation: ID };
+    let cancel = ToPage::CancelEvaluation { id, evaluation: ID };
+    let serial = NonZeroU32::MIN;
+    let storage = FromPage::LocalStorage { id, serial, request: StorageRequest::Length };
+    for command in [&poll, &cancel] {
+        let mut packet = command.encode().unwrap();
+        let last = packet.len() - 8;
+        for n in [2u64, 3, u64::MAX] {
+            packet[last..].copy_from_slice(&n.to_le_bytes());
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidEvaluation));
+        }
+        packet[last..].fill(0);
+        assert_eq!(ToPage::decode(&packet), Err(Error::ZeroSerial));
+        assert_eq!(storage.validate_storage(command, serial), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::EvaluationPending { id: ID }.validate_reply(command), Err(Error::UnexpectedReply));
+    }
+    for reply in [
+        FromPage::EvaluationPending { id },
+        FromPage::ByValue { id, bytes: 8 },
+        FromPage::ValueError { id, reason: ValueFailure::Unsupported },
+        FromPage::Evaluated { id, value: Primitive::Undefined },
+        FromPage::Thrown { id, value: Primitive::Null },
+        FromPage::Failed { id, reason: Failure::Exception },
+    ] {
+        assert_eq!(reply.validate_reply(&poll), Ok(()));
+        assert_eq!(reply.validate_reply(&cancel), Err(Error::UnexpectedReply));
+    }
+    let canceled = FromPage::EvaluationCanceled { id };
+    assert_eq!(canceled.validate_reply(&poll), Err(Error::UnexpectedReply));
+    assert_eq!(canceled.validate_reply(&cancel), Ok(()));
+    assert_eq!(canceled.validate_reply(&ToPage::AwaitValue { id, bytes: 2 }), Err(Error::UnexpectedReply));
+}
+
+#[test]
 fn inspection_and_evaluation_replies_match_only_their_operations() {
     let id = ID;
     let value = Primitive::Undefined;
@@ -509,11 +553,12 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::Keyboard { id, input: KeyboardInput::Up('a') },
         ToPage::Response { id, serial: ID, status: 200, format: ResponseFormat::Wasm, bytes: 0 },
         emulation(id),
+        ToPage::AwaitValue { id, bytes: 0 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
-            | ToPage::EvaluateByValue { .. }
+            | ToPage::EvaluateByValue { .. } | ToPage::AwaitValue { .. }
             | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. }
             | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Keyboard { .. } | ToPage::TakeRequest { .. }
             | ToPage::Response { .. } | ToPage::NetworkError { .. });
@@ -564,6 +609,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::ChangesDisabled { id }, 37),
         (FromPage::KeyboardProcessed { id }, 38),
         (FromPage::Emulated { id }, 40),
+        (FromPage::EvaluationPending { id }, 41),
         (FromPage::ValueError { id, reason: ValueFailure::Internal }, 29),
         (FromPage::Selected { id, node: None }, 9),
         (FromPage::Selected { id, node: Some(NonZeroU32::MIN) }, 9),
@@ -575,10 +621,12 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
             let scroll = matches!((request, &reply),
                 (ToPage::Scroll { .. } | ToPage::Reveal { .. }, FromPage::Viewport { .. }));
             let primitive = matches!((request, &reply),
-                (ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
+                (ToPage::EvaluateByValue { .. } | ToPage::AwaitValue { .. }
+                | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
                     FromPage::Evaluated { .. } | FromPage::Thrown { .. }));
             let copied = matches!((request, &reply),
-                (ToPage::EvaluateWorldByValue { .. }, FromPage::ByValue { .. } | FromPage::ValueError { .. }));
+                (ToPage::AwaitValue { .. } | ToPage::EvaluateWorldByValue { .. },
+                    FromPage::ByValue { .. } | FromPage::ValueError { .. }));
             let baseline = matches!((request, &reply), (ToPage::ObserveChanges { .. }, FromPage::Snapshot { .. }));
             let expected = if i == request_index || outer || completed_get || scroll || primitive || copied || baseline {
                 Ok(())
@@ -589,7 +637,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
     let exception = FromPage::Failed { id, reason: Failure::Exception };
     for request in &requests {
         let expected = match request {
-            ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. } | ToPage::Execute { .. }
+            ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. } | ToPage::Execute { .. } | ToPage::AwaitValue { .. }
             | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. } => Ok(()),
             _ => Err(Error::UnexpectedReply),
         };

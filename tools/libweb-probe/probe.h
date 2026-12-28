@@ -41,6 +41,16 @@ struct lb_field {
 typedef bool (*lb_emit)(void*, const uint16_t*, size_t, const struct lb_field*);
 int lb_inspect(struct lb_page*, const uint8_t* source, size_t length, void* context, lb_emit);
 
+// Same source and callback contract as lb_inspect. The nonzero ID belongs
+// to one command in this page. Await only genuine JS promises. Status 3
+// retains a collector root until poll returns a final result, cancellation
+// or page close. Poll never runs the source again or advances the event loop.
+// Status 5 emits a primitive rejection reason. Status 6 refuses a duplicate
+// pending ID or a seventeenth outstanding evaluation before executing it.
+int lb_await(struct lb_page*, uint64_t id, const uint8_t* source, size_t length, void* context, lb_emit);
+int lb_poll_awaited(struct lb_page*, uint64_t id, void* context, lb_emit);
+bool lb_cancel_awaited(struct lb_page*, uint64_t id);
+
 // --local-page binding in the matching LibWeb variant. Install once before
 // lb_open. Borrow all UTF-16 spans only for this call. Use the sink exactly
 // once to return a cookie, key or value. Never reenter the VM. Return 0 on

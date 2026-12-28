@@ -293,8 +293,32 @@ int main(int argc, char** argv)
     EVAL("[!!seen.deref(),!!tokenSeen.deref(),delivered.sort().join(',')].join('|')", "false|false|plain,token");
     EVAL("for (const live of tokens) registry.register(key,'second',live);"
         "String(tokens.reverse().every(t=>registry.unregister(t)&&!registry.unregister(t)))", "true");
+    unsigned fields = 0;
+    CHECK(lb_await(page, 0, INPUT("1"), &fields, inspect) == 1);
+    CHECK(lb_inspect(page, INPUT("Promise.resolve(1)"), &fields, inspect) == 2 && fields == 0);
+    CHECK(lb_await(page, 1, INPUT("Promise.resolve({x:42,y:'a'})"), &fields, inspect) == 0 && fields == 3);
+    fields = 0;
+    CHECK(lb_await(page, 2, INPUT("new Promise(done => window.finishProbe = done)"), &fields, inspect) == 3);
+    CHECK(lb_await(page, 2, INPUT("finishProbe(null)"), &fields, inspect) == 6);
+    CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 3 && fields == 0);
+    heap.collect_garbage(GC::Heap::CollectionType::CollectYoungGarbage);
+    EVAL("finishProbe({x:42,y:'a'});delete window.finishProbe;'settled'", "settled");
+    heap.collect_garbage_and_return_memory_to_system();
+    CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 0 && fields == 3);
+    CHECK(lb_poll_awaited(page, 2, &fields, inspect) == 1);
+    CHECK(!lb_cancel_awaited(page, 2));
+    fields = 0;
+    for (uint64_t slot = 3; slot < 19; ++slot)
+        CHECK(lb_await(page, slot, INPUT("new Promise(() => {})"), &fields, inspect) == 3);
+    CHECK(lb_await(page, 19, INPUT("window.unexpected = 1"), &fields, inspect) == 6);
+    EVAL("typeof window.unexpected", "undefined");
+    CHECK(!lb_cancel_awaited(page, 0) && !lb_cancel_awaited(page, 19));
+    CHECK(lb_cancel_awaited(page, 10) && !lb_cancel_awaited(page, 10));
+    CHECK(lb_poll_awaited(page, 10, &fields, inspect) == 1);
+    CHECK(lb_await(page, 20, INPUT("new Promise(() => {})"), &fields, inspect) == 3 && fields == 0);
     CHECK(pending_request_count() == 2);
     lb_close(page);
+    CHECK(lb_poll_awaited(page, 20, &fields, inspect) == 1 && !lb_cancel_awaited(page, 20));
     CHECK(pending_request_count() == 0);
     heap.collect_garbage_and_return_memory_to_system();
     CHECK(lb_check_request(page, id, &active) == 1);

@@ -1,5 +1,6 @@
 
-// Adapted from Ladybird's dom/document.rs, html/running_scripts.rs and html/devtools_object_table.rs.
+// Adapted from Ladybird's dom/document.rs, html/running_scripts.rs and html/devtools_object_table.rs
+// and webdriver/bidi.rs.
 // Copyright (c) 2018-2025, Andreas Kling <andreas@ladybird.org>
 // Copyright (c) 2021-2023, Linus Groh <linusg@serenityos.org>
 // Copyright (c) 2021-2025, Luke Wilde <luke@ladybird.org>
@@ -15,9 +16,11 @@
 mod host_navigation {
     use super::run_a_classic_script;
     use crate::bindings::world::on_main_thread;
+    use core::cell::RefCell;
     use core::ffi::c_void;
+    use core::mem::ManuallyDrop;
     use core::ptr::{self, NonNull};
-    use libjs_rust::api::{Object, PropertyKey, Value, Vm};
+    use libjs_rust::api::{CellRoot, Object, Promise, PromiseState, PropertyKey, Value, Vm};
     use libjs_rust::gc::class::GcCell;
     use libweb_rust::dom::bindings;
     use libweb_rust::dom::node::NodeCell;
@@ -175,15 +178,103 @@ mod host_navigation {
         }
     }
 
+    #[repr(i32)]
+    enum Status {
+        Complete = 0,
+        Invalid = 1,
+        Unsupported = 2,
+        Pending = 3,
+        Threw = 4,
+        Rejected = 5,
+        Limit = 6,
+    }
+
+    impl ResultSink {
+        fn finish(&self, vm: &Vm, value: Value) -> Status {
+            if self.inspect(vm, value) { Status::Complete } else { Status::Unsupported }
+        }
+
+        fn settled(&self, vm: &Vm, promise: &Promise) -> Status {
+            match promise.state() {
+                PromiseState::Pending => Status::Pending,
+                PromiseState::Fulfilled => self.finish(vm, promise.result()),
+                PromiseState::Rejected => {
+                    if self.primitive(None, promise.result()) { Status::Rejected } else { Status::Threw }
+                }
+            }
+        }
+    }
+
+    struct Awaited {
+        id: u64,
+        promise: CellRoot<Promise>,
+    }
+
+    thread_local! {
+        // Cell roots must be released during page close, before the thread's heap is destroyed.
+        static AWAITED: ManuallyDrop<RefCell<Vec<Awaited>>> = const { ManuallyDrop::new(RefCell::new(Vec::new())) };
+    }
+
     /// # Safety
     /// On the main thread pass a live ClassicScript and a valid non-null emit function.
     /// The callback borrows its inputs for the duration of each call, owns no engine
     /// cells and must not reenter the VM.
     // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn lb_read_script(script: NonNull<c_void>, context: *mut c_void, emit: Emit) -> i32 {
+    unsafe extern "C" fn lb_read_script(script: NonNull<c_void>, id: u64, context: *mut c_void, emit: Emit) -> Status {
+        if id != 0 {
+            let ready = AWAITED.with(|slots| {
+                let slots = slots.borrow();
+                slots.len() < 16 && !slots.iter().any(|slot| slot.id == id)
+            });
+            if !ready { return Status::Limit; }
+        }
         let vm = Vm::of_this_thread();
-        let Ok(value) = run_a_classic_script(vm, script, false, None) else { return 4 };
-        if (ResultSink { context, emit }).inspect(vm, value) { 0 } else { 2 }
+        let Ok(value) = run_a_classic_script(vm, script, false, None) else { return Status::Threw };
+        let sink = ResultSink { context, emit };
+        if id != 0 && value.is_object() && let Some(promise) = value.as_object().downcast::<Promise>() {
+            let root = CellRoot::new(promise);
+            root.cell().mark_handled(vm);
+            let status = sink.settled(vm, &root.cell());
+            if matches!(status, Status::Pending) {
+                AWAITED.with(|slots| slots.borrow_mut().push(Awaited { id, promise: root }));
+            }
+            return status;
+        }
+        sink.finish(vm, value)
+    }
+
+    /// # Safety
+    /// Use the same live VM and non-reentrant callback contract as lb_read_script.
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_read_awaited(id: u64, context: *mut c_void, emit: Emit) -> Status {
+        let entry = AWAITED.with(|slots| {
+            let mut slots = slots.borrow_mut();
+            let index = slots.iter().position(|slot| slot.id == id).ok_or(Status::Invalid)?;
+            if slots[index].promise.cell().state() == PromiseState::Pending {
+                return Err(Status::Pending);
+            }
+            Ok(slots.swap_remove(index))
+        });
+        match entry {
+            Ok(entry) => (ResultSink { context, emit }).settled(Vm::of_this_thread(), &entry.promise.cell()),
+            Err(status) => status,
+        }
+    }
+
+    // SAFETY: This overlay owns this symbol and probe.cpp declares the same ABI.
+    #[unsafe(no_mangle)]
+    extern "C" fn lb_release_awaited(id: u64) -> bool {
+        AWAITED.with(|slots| {
+            let mut slots = slots.borrow_mut();
+            if id == 0 {
+                *slots = Vec::new();
+                return true;
+            }
+            let Some(index) = slots.iter().position(|slot| slot.id == id) else { return false };
+            slots.swap_remove(index);
+            true
+        })
     }
 }

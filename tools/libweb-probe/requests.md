@@ -128,6 +128,18 @@ closes with one in each state. The shared fixture and the static
 facade both passed the first overlap test. Run the extended checks
 with Manganese's [static runner](https://github.com/laputa-systems/manganese/blob/e1c8ea78/oracle/harness/engine-page/check-static.sh).
 
+## Waiting for a script result
+
+For an [awaited evaluation](README.md#awaiting-promises), retain
+the inspector command in the browser when the page reports
+`EvaluationPending`. Return to the ordinary request and timer loop.
+A Promise may depend on a transfer, later input, another evaluation
+or a timer. Check the result after those turns and send it to the
+originating session and command. A pending poll alone must never
+schedule another poll. When an attachment disappears, cancel its
+waits. On document replacement, reject pending commands and discard
+their IDs with the old page. The new document has a new ID space.
+
 ## Styles and scripts in the combined fixture
 
 The optional `lb_install_resources` callback lets the browser answer

@@ -212,6 +212,7 @@ pub enum Error {
     InvalidIdentity(IdentityError),
     /// A locale or time zone cannot be sent to the page.
     InvalidEmulation,
+    InvalidEvaluation,
     InvalidUtf8,
     InvalidPath,
     InvalidAddress,
@@ -257,6 +258,7 @@ impl fmt::Display for Error {
             Self::InvalidCounters => "invalid document counters",
             Self::InvalidIdentity(error) => return error.fmt(f),
             Self::InvalidEmulation => "invalid locale or time zone",
+            Self::InvalidEvaluation => "evaluation must precede its poll or cancellation",
             Self::InvalidHeapUsage => "invalid heap usage",
             Self::InvalidWorldSlot => "invalid isolated world slot",
             Self::InvalidUtf8 => "invalid UTF-8 in page data",
@@ -413,6 +415,12 @@ pub enum ToPage {
     Evaluate { id: NonZeroU64, bytes: u32 },
     /// Like [ToPage::Evaluate], also accepting [FromPage::ByValue] and [FromPage::ValueError].
     EvaluateByValue { id: NonZeroU64, bytes: u32 },
+    /// Evaluate once by value. A pending Promise keeps this ID until settlement or cancellation.
+    AwaitValue { id: NonZeroU64, bytes: u32 },
+    /// Read a previous AwaitValue result without executing its source again.
+    PollEvaluation { id: NonZeroU64, evaluation: NonZeroU64 },
+    /// Release one pending evaluation in this page, without resolving the Promise itself.
+    CancelEvaluation { id: NonZeroU64, evaluation: NonZeroU64 },
     /// Create an isolated world in a free slot of the live document without running page code.
     CreateWorld { id: NonZeroU64, slot: WorldSlot },
     /// Like [ToPage::Evaluate] in an existing isolated world.
@@ -501,6 +509,10 @@ pub enum FromPage {
     ByValue { id: NonZeroU64, bytes: u32 },
     /// Evaluation returned an object that could not be copied by value.
     ValueError { id: NonZeroU64, reason: ValueFailure },
+    /// The Promise is pending. Its original AwaitValue ID remains current across polls.
+    EvaluationPending { id: NonZeroU64 },
+    /// The worker released the pending evaluation.
+    EvaluationCanceled { id: NonZeroU64 },
     /// [ToPage::Execute] completed normally. No attachment or object handle.
     Executed { id: NonZeroU64 },
     /// One sealed [Utf16::String] attachment containing the document title.
@@ -603,7 +615,7 @@ fn validate_path(path: &str) -> Result<(), Error> {
 impl ToPage {
     fn can_run_script(&self) -> bool {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
-            | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
+            | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::Response { .. } | Self::NetworkError { .. })
     }
@@ -622,7 +634,8 @@ impl ToPage {
             | Self::Emulate { id, .. }
             | Self::SetAddress { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
-            | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. }
+            | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
+            | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
@@ -697,7 +710,11 @@ impl ToPage {
                 validate_node(*node)?;
                 Ok(None)
             }
-            Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. }
+            Self::PollEvaluation { id, evaluation } | Self::CancelEvaluation { id, evaluation } => {
+                if evaluation >= id { return Err(Error::InvalidEvaluation); }
+                Ok(None)
+            }
+            Self::Evaluate { bytes, .. } | Self::EvaluateByValue { bytes, .. } | Self::AwaitValue { bytes, .. }
             | Self::EvaluateWorld { bytes, .. } | Self::EvaluateWorldByValue { bytes, .. }
             | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
@@ -757,7 +774,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Request { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
-            | Self::Emulated { id }
+            | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::LocalStorage { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
@@ -819,7 +836,7 @@ impl FromPage {
             | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::KeyboardProcessed { .. }
             | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
-            | Self::Emulated { .. }
+            | Self::Emulated { .. } | Self::EvaluationPending { .. } | Self::EvaluationCanceled { .. }
             | Self::AddressSet { .. } => Ok(None),
             Self::HeapUsage { used, allocated, .. } => {
                 if used > allocated || *allocated > MAX_HEAP_BYTES { return Err(Error::InvalidHeapUsage); }
@@ -860,8 +877,10 @@ impl FromPage {
     /// Check a terminal reply against the browser's retained request.
     ///
     /// All evaluations accept primitive success and exception replies.
-    /// Only [`ToPage::EvaluateByValue`] and [`ToPage::EvaluateWorldByValue`]
-    /// accept [`Self::ByValue`] or [`Self::ValueError`]. World creation requires
+    /// Evaluation by value and polling its awaited result can also return
+    /// [Self::ByValue] or [Self::ValueError]. Only [ToPage::AwaitValue] and
+    /// [ToPage::PollEvaluation] accept [Self::EvaluationPending]. The host
+    /// tracks which IDs remain pending for this page. World creation requires
     /// the same slot in the acknowledgement.
     /// This checks attachment metadata only. Validate sealed content separately
     /// with [`Primitive::bigint_text`], [`Utf16::decode`], [`decode_value`] or
@@ -878,6 +897,9 @@ impl FromPage {
         self.attachment_len()?;
         if request.id() != self.id() { return Err(Error::UnexpectedReply); }
         match (request, self) {
+            (ToPage::AwaitValue { .. } | ToPage::PollEvaluation { .. },
+                Self::EvaluationPending { .. } | Self::Evaluated { .. } | Self::Thrown { .. }
+                | Self::ByValue { .. } | Self::ValueError { .. } | Self::Failed { .. }) => Ok(()),
             (ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. }
                 | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
                 Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
@@ -917,6 +939,7 @@ impl FromPage {
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
             | (ToPage::HeapUsage { .. }, Self::HeapUsage { .. } | Self::Failed { .. })
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
+            | (ToPage::CancelEvaluation { .. }, Self::EvaluationCanceled { .. } | Self::Failed { .. })
             | (ToPage::Emulate { .. }, Self::Emulated { .. } | Self::Failed { .. })
             | (ToPage::SetAddress { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })

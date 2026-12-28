@@ -188,6 +188,8 @@ int main(int argc, char** argv)
     struct lb_span us = { INPUT("en-US") };
     struct lb_span utc = { INPUT("UTC") };
     struct lb_span pacific = { INPUT("America/Los_Angeles") };
+    CHECK(lb_emulate(2048, 1024, us, utc) == 0);
+    CHECK(lb_emulate(2049, 1024, us, utc) == 1);
     CHECK(lb_emulate(1920, 947, us, utc) == 0);
 #endif
     struct lb_page* page = lb_open(INPUT("<!doctype html><title>Initial</title><div id=x>start</div>"));
@@ -325,6 +327,7 @@ int main(int argc, char** argv)
     lb_close(page);
     CHECK(lb_identity(agent, platform, languages, 2) == 1);
 #ifdef LB_MANUAL_TICK
+    CHECK(lb_emulate(640, 480, us, utc) == 1);
     CHECK(lb_next_wake(page, &delay) == 1);
 #endif
     puts("PASS");
