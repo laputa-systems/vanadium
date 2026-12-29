@@ -111,6 +111,8 @@ struct lb_service_request {
     size_t key_length;
     const uint16_t* value;
     size_t value_length;
+    // One selects the tab's session area for LB_LENGTH through LB_CLEAR. Zero otherwise.
+    uint32_t session_storage;
 };
 typedef bool (*lb_text)(void*, const uint16_t*, size_t);
 typedef int32_t (*lb_send)(const struct lb_service_request*, void*, lb_text);

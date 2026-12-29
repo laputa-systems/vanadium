@@ -50,6 +50,14 @@ static int32_t service(const struct lb_service_request* request, void* context, 
 {
     if (deny)
         return -2;
+    if (request->session_storage == 1) {
+        const uint16_t name[] = { 'q' };
+        if (request->operation == LB_LENGTH) return 1;
+        if (request->operation == LB_KEY && !request->index) return emit(context, name, 1) ? 0 : -5;
+        if (request->operation == LB_GET && request->key_length == 1 && *request->key == 'q')
+            return emit(context, name, 1) ? 0 : -5;
+        return -1;
+    }
     const uint16_t value[] = { 0xd800 };
     switch (request->operation) {
     case LB_READ_COOKIE: {
@@ -921,7 +929,12 @@ int main(int argc, char** argv)
     CHECK(size == strlen("RangeError") && !memcmp(result, "RangeError", size));
     CHECK(lb_eval(page, INPUT("String(s.missing === undefined && Object.keys(s)[0] === '\\ud800')"), result, sizeof(result), &size) == 0);
     CHECK(size == 4 && !memcmp(result, "true", size));
+    CHECK(lb_eval(page, INPUT("let tabArea=sessionStorage; [tabArea.length,tabArea.q,Object.keys(tabArea)].join()"),
+        result, sizeof(result), &size) == 0);
+    CHECK(size == 5 && !memcmp(result, "1,q,q", size));
     deny = true;
+    CHECK(lb_eval(page, INPUT("try{tabArea.q}catch(e){e.name}"), result, sizeof(result), &size) == 0);
+    CHECK(size == strlen("SecurityError") && !memcmp(result, "SecurityError", size));
     CHECK(lb_eval(page, INPUT("try{s.length}catch(e){e.name}"), result, sizeof(result), &size) == 0);
     CHECK(size == strlen("SecurityError") && !memcmp(result, "SecurityError", size));
     CHECK(lb_eval(page, INPUT("try{s.missing}catch(e){e.name}"), result, sizeof(result), &size) == 0);

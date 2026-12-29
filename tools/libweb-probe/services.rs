@@ -40,16 +40,20 @@ pub(crate) mod host {
         key_length: usize,
         value: *const u16,
         value_length: usize,
+        session_storage: u32,
     }
 
     type Text = unsafe extern "C" fn(*mut c_void, *const u16, usize) -> bool;
     type Send = unsafe extern "C" fn(&Request, *mut c_void, Text) -> i32;
 
     #[derive(Clone, Copy)]
-    pub(crate) struct Client(Send);
+    pub(crate) struct Client {
+        send: Send,
+        area: StorageType,
+    }
 
     thread_local! {
-        static CLIENT: Cell<Option<Client>> = const { Cell::new(None) };
+        static CLIENT: Cell<Option<Send>> = const { Cell::new(None) };
     }
 
     /// # Safety
@@ -64,22 +68,22 @@ pub(crate) mod host {
         if CLIENT.get().is_some() {
             return false;
         }
-        CLIENT.set(Some(Client(send)));
+        CLIENT.set(Some(send));
         true
     }
 
     pub(crate) fn client() -> Option<Client> {
-        CLIENT.get()
+        for_storage(StorageType::Local)
     }
 
-    pub(crate) fn local(kind: StorageType) -> Option<Client> {
-        CLIENT.get().filter(|_| kind == StorageType::Local)
+    pub(crate) fn for_storage(area: StorageType) -> Option<Client> {
+        CLIENT.get().map(|send| Client { send, area })
     }
 
     pub(crate) fn for_wrapper(wrapper: libjs_rust::api::Gc<libjs_rust::api::Object>) -> Option<Client> {
-        let client = CLIENT.get()?;
+        let send = CLIENT.get()?;
         let storage = crate::bindings::interface::implementation_if_wrapper::<super::Storage>(wrapper)?;
-        (storage.storage_type == StorageType::Local).then_some(client)
+        Some(Client { send, area: storage.storage_type })
     }
 
     unsafe extern "C" fn receive(context: *mut c_void, text: *const u16, len: usize) -> bool {
@@ -107,10 +111,11 @@ pub(crate) mod host {
                 operation, index,
                 key: key.as_ptr(), key_length: key.len(),
                 value: value.as_ptr(), value_length: value.len(),
+                session_storage: u32::from(self.area == StorageType::Session),
             };
             let mut text: Option<Utf16String> = None;
             // SAFETY: the valid registered callback borrows the spans and output slot synchronously.
-            let result = unsafe { (self.0)(&request, ptr::from_mut(&mut text).cast(), receive) };
+            let result = unsafe { (self.send)(&request, ptr::from_mut(&mut text).cast(), receive) };
             (result, text)
         }
 

@@ -65,7 +65,7 @@
 //!
 //! # Synchronous storage
 //!
-//! [FromPage::LocalStorage], [FromPage::ReadExtensionSetting] and
+//! [FromPage::LocalStorage], [FromPage::SessionStorage], [FromPage::ReadExtensionSetting] and
 //! [FromPage::WriteExtensionSettings] share
 //! the pending script turn's ID, serial and operation budget. Before
 //! allocating attachment buffers or touching storage, the browser checks
@@ -545,7 +545,7 @@ pub enum ToPage {
     CookieWritten { id: NonZeroU64, serial: NonZeroU32 },
     /// Report a denied or over-limit read or write without an attachment.
     CookieFailed { id: NonZeroU64, serial: NonZeroU32, reason: CookieFailure },
-    /// Complete the page's synchronous localStorage operation.
+    /// Complete the page's synchronous storage operation.
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
@@ -747,6 +747,8 @@ pub enum FromPage {
     WriteCookie { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
     /// Request a synchronous localStorage operation under the browser's authority.
     LocalStorage { id: NonZeroU64, serial: NonZeroU32, request: StorageRequest },
+    /// Request sessionStorage for the browser-selected top-level context and origin.
+    SessionStorage { id: NonZeroU64, serial: NonZeroU32, request: StorageRequest },
     /// Read one private setting by a sealed UTF-16LE key. The browser checks the
     /// installed document and storage permission and selects the namespace.
     ReadExtensionSetting { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
@@ -1045,6 +1047,7 @@ impl FromPage {
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
+            | Self::SessionStorage { id, .. }
             | Self::ReadExtensionSetting { id, .. } | Self::WriteExtensionSettings { id, .. }
             | Self::QueryActiveTab { id, .. } | Self::OpenExtensionOptions { id, .. } | Self::WebLock { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
@@ -1123,7 +1126,7 @@ impl FromPage {
                 Ok(None)
             }
             Self::WebLock { command, .. } => command.attachment_len(),
-            Self::LocalStorage { request, .. } => request.attachment_len(),
+            Self::LocalStorage { request, .. } | Self::SessionStorage { request, .. } => request.attachment_len(),
             Self::ReadExtensionSetting { bytes, .. } | Self::WriteExtensionSettings { bytes, .. } =>
                 Utf16::Storage.attachment(*bytes),
             Self::ReadCookie { .. } | Self::QueryActiveTab { .. } | Self::OpenExtensionOptions { .. } => Ok(None),

@@ -227,8 +227,12 @@ loads both sheets in a single document.
 
 [services.rs](services.rs) runs inside LibWeb's Storage binding in
 the combined experimental build. The host can install a synchronous
-callback before opening a document. Only localStorage and document
-cookie operations use it. Values travel as UTF-16 code units. See
+callback before opening a document. Document cookies, Web Storage,
+extension requests and Web Locks share it. Only sessionStorage sets
+the request's `session_storage` field to one. Both storage areas
+keep UTF-16 values and the same serial and attachment rules. The
+browser chooses the tab and origin. Rebuild both sides of the
+experimental C interface together after changing the request. See
 [probe.h](probe.h) for the callback lifetime and error table. The
 `navigation` check exercises missing keys, denial, quota errors, invalid
 output, null and duplicate installation, isolated surrogates, named

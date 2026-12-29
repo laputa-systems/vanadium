@@ -77,15 +77,15 @@ pub const MAX_STORAGE_BYTES: usize = 10 << 20;
 /// Maximum number of keys the browser may report for one storage area.
 pub const MAX_STORAGE_KEYS: u32 = 16_384;
 
-/// A localStorage operation. The browser selects the profile and origin
-/// from the pending turn, checks access and owns key order and quotas.
+/// A Web Storage operation. The browser selects the profile or tab and
+/// origin from the pending turn, checks access and owns key order and quotas.
 ///
 /// Get, Set and Remove require one sealed [`Utf16::Storage`] attachment even
 /// for empty strings. Set concatenates the key and value without separators.
 /// Each byte count and their sum must fit [`MAX_STORAGE_BYTES`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageRequest {
-    /// Read the key count, also checking access for the localStorage getter.
+    /// Read the key count, also checking access for the storage getter.
     Length,
     /// Look up a zero-based position in the host's key order.
     Key { index: u32 },
@@ -191,7 +191,8 @@ impl FromPage {
         parent.attachment_len()?;
         self.attachment_len()?;
         match self {
-            Self::LocalStorage { id, serial, .. } | Self::ReadExtensionSetting { id, serial, .. }
+            Self::LocalStorage { id, serial, .. } | Self::SessionStorage { id, serial, .. }
+            | Self::ReadExtensionSetting { id, serial, .. }
             | Self::WriteExtensionSettings { id, serial, .. }
             | Self::WebLock { id, serial, .. }
             | Self::QueryActiveTab { id, serial } | Self::OpenExtensionOptions { id, serial }
@@ -216,7 +217,8 @@ impl ToPage {
         use StorageResult::{Denied, Done, Internal, Limit, Missing, Quota, Text};
         let Self::StorageResult { id, serial, result } = self else { return Err(Error::UnexpectedReply); };
         let (expected, accepted) = match pending {
-            FromPage::LocalStorage { serial, request, .. } => (serial, result.answers(*request)),
+            FromPage::LocalStorage { serial, request, .. }
+            | FromPage::SessionStorage { serial, request, .. } => (serial, result.answers(*request)),
             FromPage::ReadExtensionSetting { serial, .. } => (serial, matches!(result, Text { .. } | Missing | Denied | Limit | Internal)),
             FromPage::WriteExtensionSettings { serial, .. } => (serial, matches!(result, Done | Quota | Denied | Limit | Internal)),
             FromPage::WebLock { serial, command, .. } => (serial, command.accepts(*result)),

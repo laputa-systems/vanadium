@@ -1085,7 +1085,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -3052,14 +3052,18 @@ fn version_one_storage_packets_require_serial_direction_and_exact_fields() {
         let message = FromPage::LocalStorage { id, serial, request };
         let mut packet = b"VP\x01\x02\x1f\xff\xff\xff\xff\xff\xff\xff\xff\x01\x02\x03\x04".to_vec();
         packet.extend_from_slice(payload);
-        assert_eq!(message.id(), id);
-        assert_eq!(message.attachment_len(), Ok(size));
-        assert_eq!(message.encode().unwrap(), packet);
-        assert_eq!(FromPage::decode(&packet), Ok(message));
-        assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
-        corruptions(&packet, FromPage::decode);
-        packet[13..17].fill(0);
-        assert_eq!(FromPage::decode(&packet), Err(Error::ZeroSerial));
+        for (tag, query) in [(31, message), (126, FromPage::SessionStorage { id, serial, request })] {
+            let mut expected = packet.clone();
+            expected[4] = tag;
+            assert_eq!(query.id(), id);
+            assert_eq!(query.attachment_len(), Ok(size));
+            assert_eq!(query.encode().unwrap(), expected);
+            assert_eq!(FromPage::decode(&expected), Ok(query));
+            assert_eq!(ToPage::decode(&expected), Err(Error::WrongDirection));
+            corruptions(&expected, FromPage::decode);
+            expected[13..17].fill(0);
+            assert_eq!(FromPage::decode(&expected), Err(Error::ZeroSerial));
+        }
     }
     for (result, payload, size) in [
         (StorageResult::Length(257), &[1, 1, 1, 0, 0][..], None),
@@ -3269,8 +3273,13 @@ fn storage_and_cookie_serials_do_not_authorize_other_operations() {
     assert_eq!(reply.validate_cookie_reply(&cookie), wrong);
     assert_eq!(reply.validate_fetch_reply(&fetch), wrong);
     assert_eq!(reply.validate_storage_reply(&pending), Ok(()));
+    let session = FromPage::SessionStorage { id, serial, request };
+    assert_eq!(session.validate_storage(&parent, serial), Ok(()));
+    assert_eq!(session.validate_storage(&parent, next), wrong);
+    assert_eq!(reply.validate_storage_reply(&session), Ok(()));
     assert_eq!(reply.cookie_text(b""), Err(Error::UnexpectedReply));
     for other in [
+        FromPage::SessionStorage { id, serial: next, request },
         FromPage::LocalStorage { id, serial: next, request },
         FromPage::LocalStorage { id: NonZeroU64::MAX, serial, request },
         cookie, fetch, FromPage::Stopped { id },

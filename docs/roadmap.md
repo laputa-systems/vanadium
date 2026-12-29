@@ -80,6 +80,14 @@ Use `navigation --extension-worker` for dispatch and teardown.
 The browser owns listener routing, identity, origin grants and
 revocation. Keep full installed-suite qualification open.
 
+**P1 session storage.** The [binding](../tools/libweb-probe/services.rs)
+and page protocol distinguish the local and session areas. The
+host selects the top-level context. Pair the `navigation` test
+with Manganese's `journey.py --case session-storage`. Hydrogen
+and direct Ladybird preserve the value on return to an origin
+inside a tab and discard it on close. Opener copies, cross-page
+storage events and crash restoration remain open.
+
 **P1 Web Locks.** On Manganese `1c6a32ee` two same-origin pages
 in different processes both took an exclusive lock. Hydrogen and
 direct Ladybird gave it to one. Use [browser arbitration](../tools/libweb-probe/README.md#web-locks)

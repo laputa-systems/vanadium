@@ -112,7 +112,7 @@
 //! (99 to 101) or DispatchExtension layout (102 to 104). A connect carries
 //! the name and only travels from a document to its installed worker via
 //! the browser. Posts carry JSON. A disconnect's string must be empty.
-//! LocalStorage and StorageResult carry a nonzero u32 serial and one tag byte.
+//! LocalStorage, SessionStorage and StorageResult carry a nonzero u32 serial and one tag byte.
 //! Key adds a u32 index. Get and Remove add a u32 key byte count. Set adds
 //! u32 key then value byte counts. Length and Text results add a u32 key
 //! count or byte count respectively. Other storage variants add no fields.
@@ -335,6 +335,7 @@ const DOWNLOAD: u8 = 122;
 const POST: u8 = 123;
 const POST_REDIRECT: u8 = 124;
 const SELECT_FILE: u8 = 125;
+const SESSION_STORAGE: u8 = 126;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -513,8 +514,8 @@ impl StorageRequest {
     const REMOVE: u8 = 5;
     const CLEAR: u8 = 6;
 
-    fn packet(self, id: NonZeroU64, serial: NonZeroU32) -> Vec<u8> {
-        let packet = |code, fields: &[u32]| storage_packet(Direction::From, LOCAL_STORAGE, id, serial, code, fields);
+    fn packet(self, tag: u8, id: NonZeroU64, serial: NonZeroU32) -> Vec<u8> {
+        let packet = |code, fields: &[u32]| storage_packet(Direction::From, tag, id, serial, code, fields);
         match self {
             Self::Length => packet(Self::LENGTH, &[]),
             Self::Key { index } => packet(Self::KEY, &[index]),
@@ -1443,7 +1444,8 @@ impl FromPage {
             Self::InspectorBounds { id, bytes } => word(Direction::From, INSPECTOR_BOUNDS, id, bytes),
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
-            Self::LocalStorage { id, serial, request } => request.packet(id, serial),
+            Self::LocalStorage { id, serial, request } => request.packet(LOCAL_STORAGE, id, serial),
+            Self::SessionStorage { id, serial, request } => request.packet(SESSION_STORAGE, id, serial),
             Self::WebLock { id, serial, command } => command.packet(id, serial),
             Self::QueryActiveTab { id, serial } => word(Direction::From, QUERY_ACTIVE_TAB, id, serial.get()),
             Self::OpenExtensionOptions { id, serial } => word(Direction::From, OPEN_EXTENSION_OPTIONS, id, serial.get()),
@@ -1758,6 +1760,9 @@ impl FromPage {
             OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },
             READ_EXTENSION_SETTING => Self::ReadExtensionSetting { id, serial: reader.serial()?, bytes: reader.number()? },
             WRITE_EXTENSION_SETTINGS => Self::WriteExtensionSettings { id, serial: reader.serial()?, bytes: reader.number()? },
+            SESSION_STORAGE => Self::SessionStorage {
+                id, serial: reader.serial()?, request: StorageRequest::read(&mut reader)?,
+            },
             LOCAL_STORAGE => Self::LocalStorage {
                 id, serial: reader.serial()?, request: StorageRequest::read(&mut reader)?,
             },
