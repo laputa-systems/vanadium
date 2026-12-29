@@ -531,6 +531,14 @@ The receiver parses JSON, so a syntax error rejects the worker's
 `response.json()` operation. The static worker test rejects invalid UTF-8
 without consuming the request and reads the replacement object's ID.
 
+For HTTPS JSON that the browser grants to an installed worker, the
+local response names the exact extension origin and permits Fetch
+credentials mode `include`. The mode changes which response headers
+the worker checks even when the browser sent no credentials.
+The host continues to send a credential-free GET. A PNG response in
+that mode still fails the worker's check. Ordinary pages do not receive
+either grant.
+
 The host can send an activated extension worker `SentHeaders`
 with a positive tab number and up to 4096 bytes of request details.
 `lb_notify_headers` borrows this browser-built record for one

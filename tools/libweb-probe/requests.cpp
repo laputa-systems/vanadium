@@ -714,6 +714,10 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
                 && (address.starts_with("https://"sv) || address.starts_with("http://"sv))) {
                 auto recipient = allowed_origin->serialize();
                 headers->append({ "Access-Control-Allow-Origin", ByteString(recipient.bytes()) });
+                // Fetch also checks this flag for credentials mode "include" when
+                // the host sent no credentials. Only the manifest JSON grant covers it.
+                if (format == LB_RESPONSE_JSON && address.starts_with("https://"sv))
+                    headers->append({ "Access-Control-Allow-Credentials", "true" });
             }
 #endif
         } else

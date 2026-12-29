@@ -15,6 +15,10 @@ as browser coverage.
 **Extension worker responses.** The static page facade can now
 preserve the JSON MIME type and UTF-8 text for the worker. Exercise
 `navigation --extension-worker` for invalid input and parsing.
+An HTTPS JSON reply to that extension can now satisfy Fetch credentials
+mode `include` without sending cookies. Keep the host's GET
+credential-free. In the local Organizer fixture the worker read
+two replies before reaching a separate preflight for a custom header.
 Manganese [exercised the installed thread archive](https://github.com/laputa-systems/manganese/commit/3258b5aa729ae8bf57a0e8dcf90c037e57b08b36)
 with the pinned worker, local replies and a real download.
 
