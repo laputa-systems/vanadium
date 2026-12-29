@@ -24,8 +24,10 @@ int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
     uint8_t* output, size_t capacity, size_t* written);
 
 // --local-page only. Run once and synchronously borrow the result as
-// a primitive, plain data object or dense array of primitive values. The
-// first callback has a null key. Object fields follow in enumeration order.
+// a primitive, plain data object or dense array. The first callback has
+// a null key. Object fields follow in enumeration order. Each nested
+// collection ends with LB_END and a non-null empty key. Only the root
+// ends implicitly. Limit the walk to 64 levels and 16384 values.
 // Array members follow in index order with a non-null, zero-length key.
 // Empty names are distinct from the null key. All strings are UTF-16 code
 // units. Do not reenter or retain pointers. Return false to stop reading.
@@ -34,7 +36,7 @@ int lb_eval(struct lb_page* page, const uint8_t* source, size_t length,
 enum lb_kind {
     LB_UNDEFINED, LB_NULL, LB_FALSE, LB_TRUE, LB_NUMBER, LB_STRING, LB_OBJECT,
     LB_REF_OBJECT, LB_REF_FUNCTION, LB_REF_ARRAY, LB_REF_NODE, LB_REF_PROMISE,
-    LB_ARRAY,
+    LB_ARRAY, LB_END,
 };
 struct lb_field {
     uint32_t kind;

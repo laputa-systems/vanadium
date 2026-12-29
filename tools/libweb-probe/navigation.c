@@ -31,6 +31,30 @@ static bool inspect_array(void* state, const uint16_t* name, size_t length, cons
     }
 }
 
+static bool nested(void* state, const uint16_t* name, size_t length, const struct lb_field* field)
+{
+    unsigned* index = state;
+    switch ((*index)++) {
+    case 0: return !name && field->kind == LB_OBJECT;
+    case 1: return length == 1 && *name == 'a' && field->kind == LB_ARRAY;
+    case 2: return name && !length && field->kind == LB_OBJECT;
+    case 3: return length == 1 && *name == 'b' && field->kind == LB_TRUE;
+    case 4:
+    case 5: return name && !length && field->kind == LB_END;
+    case 6: return length == 1 && *name == 'c' && field->kind == LB_NULL;
+    default: return false;
+    }
+}
+
+static bool count_fields(void* state, const uint16_t* name, size_t length, const struct lb_field* field)
+{
+    unsigned* count = state;
+    if (!field || (!name) != (*count == 0) || (!name && length))
+        return false;
+    ++*count;
+    return true;
+}
+
 static bool stop(void* state, const uint16_t* name, size_t length, const struct lb_field* field)
 {
     bool* observed = state;
@@ -1043,7 +1067,23 @@ int main(int argc, char** argv)
     index = 0;
     CHECK(lb_inspect(page, INPUT("new Proxy({}, {ownKeys() { ++count; return [] }})"), &index, inspect) == 2 && !index);
     CHECK(lb_inspect(page, INPUT("throw 'failure'"), &index, inspect) == 4 && !index);
-    CHECK(lb_inspect(page, INPUT("({nested:{}})"), &index, inspect) == 2 && index == 1);
+    CHECK(lb_inspect(page, INPUT("({a:[{b:true}], c:null})"), &index, nested) == 0 && index == 7);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("let part={k:true}; [part,part]"), &index, count_fields) == 0 && index == 7);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("let loop=[]; loop.push(loop); loop"), &index, count_fields) == 2 && index == 1);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("[{get value(){++count}}]"), &index, count_fields) == 2 && index == 2);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("let deep=n=>Array(n).fill(0).reduce(x=>[x],1); deep(63)"), &index, count_fields) == 0 && index == 126);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("deep(64)"), &index, count_fields) == 2 && index == 64);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("Array(8192).fill(part)"), &index, count_fields) == 2);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("({nested:{}})"), &index, count_fields) == 0 && index == 3);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("({get nope(){++count}})"), &index, count_fields) == 2 && index == 1);
     CHECK(lb_inspect(page, INPUT("\xff"), &index, inspect) == 1 && index == 1);
     bool observed = false;
     CHECK(lb_inspect(page, INPUT("++count; false"), &observed, stop) == 2 && observed);

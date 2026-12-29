@@ -23,7 +23,7 @@ mod host_navigation {
     use core::mem::ManuallyDrop;
     use core::ptr::{self, NonNull};
     use libjs_rust::api::{
-        Array, CellRoot, JSONObject, MarkedVec, Object, Promise, PromiseState, PropertyKey, Root, Utf16View, Value, Vm, call,
+        Array, CellRoot, Gc, JSONObject, MarkedVec, Object, Promise, PromiseState, PropertyKey, Root, Utf16View, Value, Vm, call,
     };
     use libjs_rust::gc::class::GcCell;
     use libweb_rust::dom::bindings;
@@ -124,6 +124,7 @@ mod host_navigation {
         RefNode,
         RefPromise,
         Array,
+        End,
     }
 
     #[repr(C)]
@@ -168,13 +169,29 @@ mod host_navigation {
         }
 
         fn inspect(&self, vm: &Vm, value: Value) -> bool {
+            let mut remaining = 16_384;
+            self.visit(vm, None, value, &mut Vec::new(), &mut remaining)
+        }
+
+        fn visit(&self, vm: &Vm, name: Option<&[u16]>, value: Value, parents: &mut Vec<*const Object>, remaining: &mut usize) -> bool {
+            if parents.len() >= 64 || *remaining == 0 { return false; }
+            *remaining -= 1;
             if !value.is_object() {
-                return self.primitive(None, value);
+                return self.primitive(name, value);
             }
             let object = value.as_object();
+            let identity = ptr::from_ref(&*object);
+            if parents.contains(&identity) { return false; }
+            parents.push(identity);
+            let accepted = self.members(vm, name, object, parents, remaining);
+            parents.pop();
+            accepted && (name.is_none() || self.send(Some(&[]), Kind::End, 0., &[]))
+        }
+
+        fn members(&self, vm: &Vm, field: Option<&[u16]>, object: Gc<Object>, parents: &mut Vec<*const Object>, remaining: &mut usize) -> bool {
             if let Some(array) = object.downcast::<Array>() {
                 let length = array.indexed_array_like_size();
-                if length >= 16_384 || !self.send(None, Kind::Array, 0., &[]) {
+                if length as usize > *remaining || !self.send(field, Kind::Array, 0., &[]) {
                     return false;
                 }
                 for index in 0..length {
@@ -182,11 +199,11 @@ mod host_navigation {
                         return false;
                     };
                     let Some(member) = property.value else { return false };
-                    if !self.primitive(Some(&[]), member) { return false; }
+                    if !self.visit(vm, Some(&[]), member, parents, remaining) { return false; }
                 }
                 return true;
             }
-            if !ptr::eq(object.class(), Object::CLASS) || !self.send(None, Kind::Object, 0., &[]) {
+            if !ptr::eq(object.class(), Object::CLASS) || !self.send(field, Kind::Object, 0., &[]) {
                 return false;
             }
             let Ok(keys) = object.internal_own_property_keys(vm) else { return false };
@@ -208,7 +225,7 @@ mod host_navigation {
                     continue;
                 }
                 let Some(member) = property.value else { return false };
-                if !self.primitive(Some(&name.to_utf16()), member) {
+                if !self.visit(vm, Some(&name.to_utf16()), member, parents, remaining) {
                     return false;
                 }
             }

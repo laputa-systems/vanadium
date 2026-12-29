@@ -96,6 +96,13 @@ with a transferred port. Exercise that path with the production
 helper in `downloads.py --onefile`. This covers one hidden client
 per installed package. General service worker clients remain open.
 
+**P1 and P2 script data.** The page facade can copy nested data
+objects and arrays under the existing depth and value limits.
+Use the native `navigation` test for sharing, rejected cycles and
+unread getters. Run the paired `promises` and `extension-scripting`
+cases for asynchronous results in both worlds. Keep this distinct
+from qualifying a full installed capture with its network requests.
+
 **P2 worker assets.** Run `navigation --extension-worker` and
 Manganese's `extension-assets` journey. An installed worker can
 fetch a bundled script and receive the original PNG bytes for

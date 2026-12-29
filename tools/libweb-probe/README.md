@@ -207,11 +207,15 @@ for local pixels with `--local-page`. The output is
 [navigation.rs](navigation.rs) runs inside the bindings crate. It sets
 the document state to loading before parsing HTTP input. LibWeb delivers
 DOMContentLoaded and load. The script entry point uses the normal
-classic script completion. The callback borrows one primitive at a
-time. Plain objects expose their own enumerable string keys and
-primitive data fields. Dense arrays expose up to 16,383 own indexed
-data values in order. Holes, accessors, proxies and nested objects
-are unsupported. Reading an array never invokes an inherited getter.
+classic script completion. Plain objects expose enumerable own
+string keys and data values. Dense arrays expose their own indexed
+data values in order. Either can contain other collections. The
+callback borrows one field at a time in depth-first order.
+`LB_END` closes each nested collection. A successful return
+closes the root. Match the protocol limits of 64 levels and
+16,384 values, including the root. A repeated object on separate
+branches is copied twice. A cycle, hole, accessor or proxy stops
+the walk. Reading an array never invokes an inherited getter.
 Any failure discards the whole result. Source must be well-formed UTF-8.
 Returned strings and keys preserve individual UTF-16 code units.
 
