@@ -455,6 +455,29 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
 }
 
 #[test]
+fn offscreen_document_requests_only_name_installed_pages() {
+    use OffscreenRequest::*;
+    let message = |request| FromPage::Offscreen { id: ID, serial: NonZeroU32::MAX, request };
+    let url = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/features/offscreen.html";
+    for (tag, request) in [(130, Contexts), (131, Create(url.into())), (132, Close)] {
+        let command = message(request);
+        let mut bytes = command.encode().unwrap();
+        assert_eq!(bytes[4], tag);
+        assert_eq!(FromPage::decode(&bytes).as_ref(), Ok(&command));
+        assert_eq!(command.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+        assert!(ToPage::decode(&bytes).is_err());
+        corruptions(&bytes, FromPage::decode);
+        bytes[13..17].fill(0);
+        assert_eq!(FromPage::decode(&bytes), Err(Error::ZeroSerial));
+    }
+    for external in ["https://example.test/page", "chrome-extension://app/\n", ""] {
+        assert_eq!(message(Create(external.into())).encode(), Err(Error::InvalidWorker));
+    }
+    let large = format!("{url}{}", "a".repeat(MAX_WORKER_MESSAGE));
+    assert_eq!(message(Create(large)).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn installed_worker_tab_requests_keep_their_kind_and_positive_target() {
     use ExtensionTabs::*;
     let request = |request| FromPage::ManageTabs { id: ID, serial: NonZeroU32::MAX, request };
@@ -1149,7 +1172,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=132) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

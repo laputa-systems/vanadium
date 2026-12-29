@@ -105,6 +105,8 @@
 //! positive signed-range u32 tab.
 //! Only setters append data. Text uses u16-sized UTF-8 and color is four
 //! straight RGBA bytes.
+//! Offscreen carries the worker's nonzero u32 serial for context discovery
+//! (130), creation with a length-prefixed extension URL (131), or close (132).
 //! ManageTabs starts with the nonzero u32 worker serial. Query (112)
 //! has no more data, open (113) adds a u16-sized extension URL, and
 //! activate (114) and focus (115) add a positive signed-range u32
@@ -158,7 +160,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, WebsiteSender,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, OffscreenRequest, WebsiteSender,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -344,6 +346,9 @@ const SESSION_STORAGE: u8 = 126;
 const ENABLE_EXTERNAL: u8 = 127;
 const DISPATCH_EXTERNAL: u8 = 128;
 const SENT_HEADERS: u8 = 129;
+const OFFSCREEN_CONTEXTS: u8 = 130;
+const OFFSCREEN_CREATE: u8 = 131;
+const OFFSCREEN_CLOSE: u8 = 132;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1532,6 +1537,17 @@ impl FromPage {
                 FrameAction::Reload => header(Direction::From, FRAME_RELOAD, id, 0),
                 FrameAction::Post(message) => frame_post(Direction::From, id, message),
             },
+            Self::Offscreen { id, serial, ref request } => {
+                let tag = match request {
+                    OffscreenRequest::Contexts => OFFSCREEN_CONTEXTS,
+                    OffscreenRequest::Create(_) => OFFSCREEN_CREATE,
+                    OffscreenRequest::Close => OFFSCREEN_CLOSE,
+                };
+                let mut out = header(Direction::From, tag, id, 4);
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                if let OffscreenRequest::Create(url) = request { append_text(&mut out, url)?; }
+                out
+            }
             Self::ManageTabs { id, serial, ref request } => {
                 let tag = match request {
                     ExtensionTabs::Query => QUERY_TABS,
@@ -1746,6 +1762,15 @@ impl FromPage {
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            OFFSCREEN_CONTEXTS..=OFFSCREEN_CLOSE => {
+                let serial = reader.serial()?;
+                let request = match tag {
+                    OFFSCREEN_CONTEXTS => OffscreenRequest::Contexts,
+                    OFFSCREEN_CREATE => OffscreenRequest::Create(reader.text()?),
+                    _ => OffscreenRequest::Close,
+                };
+                Self::Offscreen { id, serial, request }
+            }
             QUERY_TABS..=FOCUS_WINDOW => {
                 let serial = reader.serial()?;
                 let request = match tag {

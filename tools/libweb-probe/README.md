@@ -469,6 +469,16 @@ disconnect have different tags. On output, interpret `kind` as an
 must bind each serial to its document, world and worker lifetime
 and must drop that binding when either end closes.
 
+For an installed worker, `lb_take_extension` kinds 16, 17 and 18
+request the list of offscreen contexts, creation and closure.
+Only creation carries text, the extension document URL. These
+operations have no tab number. Wire tags 130 through 132 carry
+the worker serial. The host checks permission and resolves the
+URL within the active package. Reply with `ExtensionResult` using
+the same serial. An empty string rejects the request. Use
+`navigation --extension-worker` and Manganese's
+`journey.py --case extension-offscreen` to test both boundaries.
+
 The host can send an activated extension worker `SentHeaders`
 with a positive tab number and up to 4096 bytes of request details.
 `lb_notify_headers` borrows this browser-built record for one

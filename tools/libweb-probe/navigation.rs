@@ -385,6 +385,9 @@ mod host_navigation {
         OpenPage,
         Activate(std::num::NonZeroU32),
         FocusWindow(std::num::NonZeroU32),
+        OffscreenContexts,
+        CreateOffscreen,
+        CloseOffscreen,
         Tab(std::num::NonZeroU32, TabCall),
     }
 
@@ -400,6 +403,9 @@ mod host_navigation {
                     4 if slot == 0 && length == 0 => Some(Self::Unanswered),
                     12 if slot == 0 && length == 0 => Some(Self::Query),
                     13 if slot == 0 && length != 0 => Some(Self::OpenPage),
+                    16 if slot == 0 && length == 0 => Some(Self::OffscreenContexts),
+                    17 if slot == 0 && length != 0 => Some(Self::CreateOffscreen),
+                    18 if slot == 0 && length == 0 => Some(Self::CloseOffscreen),
                     3 if length == 0 => Some(Self::Disconnect),
                     _ => None,
                 },
@@ -440,6 +446,9 @@ mod host_navigation {
                 Self::OpenPage => (0, 13),
                 Self::Activate(tab) => (tab.get(), 14),
                 Self::FocusWindow(window) => (window.get(), 15),
+                Self::OffscreenContexts => (0, 16),
+                Self::CreateOffscreen => (0, 17),
+                Self::CloseOffscreen => (0, 18),
                 Self::Tab(tab, call) => (tab.get(), call as u8),
             }
         }

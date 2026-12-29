@@ -80,6 +80,12 @@ Use `navigation --extension-worker` for dispatch and teardown.
 The browser owns listener routing, identity, origin grants and
 revocation. Keep full installed-suite qualification open.
 
+**P2 offscreen documents.** A worker can ask for its package's
+offscreen contexts, creation or closure. The browser validates
+the grant and owns the hidden process. Use the paired
+`extension-offscreen` journey to check blob creation, messaging
+and teardown without a tab. Archive transfer stays open.
+
 **P2 request observation.** Tag 129 carries a browser-built request
 notification into the active extension worker. The paired
 `extension-headers` case covers a read-only listener with a host

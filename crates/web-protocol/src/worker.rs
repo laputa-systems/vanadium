@@ -31,6 +31,14 @@ pub enum ExtensionAction {
     SetBadgeBackground([u8; 4]),
 }
 
+/// Commands from a service worker for its package's single offscreen document.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OffscreenRequest {
+    Contexts,
+    Create(String),
+    Close,
+}
+
 /// Operations on the browser's tab strip from a live installed worker.
 /// Only the browser knows the worker's package and the tabs it can see.
 #[derive(Clone, Debug, Eq, PartialEq)]
