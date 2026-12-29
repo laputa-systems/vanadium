@@ -165,7 +165,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, WebsiteSender, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -565,7 +565,7 @@ pub enum ToPage {
     SentHeaders { id: NonZeroU64, tab: NonZeroU32, details: String },
     /// Deliver a website's message to an installed worker. Only the browser
     /// supplies the committed document address and tab number.
-    DispatchExternal { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, url: String, json: String },
+    DispatchExternal { id: NonZeroU64, serial: NonZeroU32, sender: WebsiteSender, json: String },
     /// Dispatch to an installed worker. Only the browser can supply the
     /// top-level sender's tab number. A popup has no tab. Expects [FromPage::Completed].
     DispatchExtension {
@@ -981,13 +981,10 @@ impl ToPage {
                 if details.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
                 Ok(None)
             }
-            Self::DispatchExternal { tab, url, json, .. } => {
-                if tab.get() > i32::MAX as u32 || json.is_empty() || url.chars().any(char::is_control)
-                    || !(url.starts_with("http://") || url.starts_with("https://"))
-                {
-                    return Err(Error::InvalidWorker);
-                }
-                if url.len() > MAX_EXTENSION_URL || json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+            Self::DispatchExternal { sender, json, .. } => {
+                sender.validate()?;
+                if json.is_empty() { return Err(Error::InvalidWorker); }
+                if json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
                 Ok(None)
             }
             Self::ExtensionTab { tab, window, .. } => {

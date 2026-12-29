@@ -76,6 +76,26 @@ impl ExtensionPayload {
     }
 }
 
+/// Browser-owned identity of a top-level website calling an installed worker.
+/// This pair comes from the committed tab, separately from the caller's payload.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WebsiteSender {
+    pub tab: NonZeroU32,
+    pub url: String,
+}
+
+impl WebsiteSender {
+    pub(crate) fn validate(&self) -> Result<(), Error> {
+        if self.tab.get() > i32::MAX as u32 || self.url.chars().any(char::is_control)
+            || !(self.url.starts_with("http://") || self.url.starts_with("https://"))
+        {
+            return Err(Error::InvalidWorker);
+        }
+        if self.url.len() > crate::MAX_EXTENSION_URL { return Err(Error::PacketTooLarge); }
+        Ok(())
+    }
+}
+
 /// Serial numbers are local to one slot and cannot be reused for a second port.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExtensionMessage {

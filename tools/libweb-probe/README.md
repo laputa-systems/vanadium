@@ -433,8 +433,9 @@ slot zero. Ports and broadcasts are unavailable on this path.
 Run `navigation --external-message` for the pre-parse check.
 
 The host selects an authorized destination for the sending document.
-A `DispatchExternal` packet carries its own positive tab number and
-committed URL separately from the caller's JSON. The static worker
+A `DispatchExternal` packet carries the positive tab number and
+committed URL together as a `WebsiteSender`. Neither comes from
+the caller's JSON or the message serial. The static worker
 receives these through `lb_external_message`. Run
 `navigation --extension-worker` for the worker dispatch check and
 the paired Manganese `extension-external` case for the full round trip.

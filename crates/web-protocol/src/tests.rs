@@ -652,13 +652,15 @@ fn external_messaging_stays_separate_from_internal_worker_calls() {
     assert!(FromPage::decode(&prepare).is_err());
 
     let command = |tab, url: &str, json: &str| ToPage::DispatchExternal {
-        id: ID, serial: NonZeroU32::MIN, tab, url: url.to_owned(), json: json.to_owned(),
+        id: ID, serial: NonZeroU32::MIN, sender: WebsiteSender { tab, url: url.to_owned() }, json: json.to_owned(),
     };
     let tab = NonZeroU32::new(i32::MAX as u32).unwrap();
     let url = "https://shop.example/menu";
     let request = command(tab, url, "\"π\"");
     let packet = request.encode().unwrap();
     assert_eq!(packet[4], 128);
+    assert_eq!(&packet[13..17], &1u32.to_le_bytes());
+    assert_eq!(&packet[17..21], &tab.get().to_le_bytes());
     assert_eq!(ToPage::decode(&packet), Ok(request.clone()));
     assert_eq!(FromPage::Completed { id: ID }.validate_reply(&request), Ok(()));
     assert!(FromPage::decode(&packet).is_err());

@@ -158,7 +158,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, WebsiteSender,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -1025,7 +1025,7 @@ impl ToPage {
                 out
             }
             Self::EnableExternal { id } => header(Direction::To, ENABLE_EXTERNAL, *id, 0),
-            Self::DispatchExternal { id, serial, tab, url, json } => {
+            Self::DispatchExternal { id, serial, sender: WebsiteSender { tab, url }, json } => {
                 let mut out = header(Direction::To, DISPATCH_EXTERNAL, *id, 12 + url.len() + json.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
                 out.extend_from_slice(&tab.get().to_le_bytes());
@@ -1290,7 +1290,8 @@ impl ToPage {
             SENT_HEADERS => Self::SentHeaders { id, tab: reader.serial()?, details: reader.text()? },
             ENABLE_EXTERNAL => Self::EnableExternal { id },
             DISPATCH_EXTERNAL => Self::DispatchExternal {
-                id, serial: reader.serial()?, tab: reader.serial()?, url: reader.text()?, json: reader.text()?,
+                id, serial: reader.serial()?,
+                sender: WebsiteSender { tab: reader.serial()?, url: reader.text()? }, json: reader.text()?,
             },
             DISPATCH_EXTENSION | DISPATCH_CONNECT..=DISPATCH_DISCONNECT => Self::DispatchExtension {
                 id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), payload: reader.extension_payload(tag)?,
