@@ -872,7 +872,9 @@ impl<'a> Reader<'a> {
         if self.read()? != MAGIC { return Err(Error::InvalidHeader); }
         if self.byte()? != direction as u8 { return Err(Error::WrongDirection); }
         let tag = self.byte()?;
-        if size > MAX_RESOURCE_PACKET && !matches!((direction, tag), (Direction::To, SET_IDENTITY | DISPATCH_EXTERNAL)) {
+        if size > MAX_RESOURCE_PACKET && !matches!((direction, tag),
+            (Direction::To, SET_IDENTITY | DISPATCH_EXTERNAL) | (Direction::From, INJECT_FUNCTION))
+        {
             return Err(Error::PacketTooLarge);
         }
         let id = NonZeroU64::new(u64::from_le_bytes(self.read()?)).ok_or(Error::ZeroId)?;

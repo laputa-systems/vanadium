@@ -458,8 +458,12 @@ Only the browser sets that sender field. The callback
 gets a positive integer or `undefined`. The JSON payload cannot
 select the sender or grant access to a tab. A one-shot message carries a JSON value.
 A zero-length reply closes the request.
-`lb_take_extension` takes one of at most 16 messages of up to 4096
-bytes each. Reset the output serial to zero before every call.
+The queue holds at most 16 messages. Each takes up to 4096 bytes
+except for isolated functions, which can take up to 8192 bytes
+including the serialized arguments. Reset the output serial to zero
+before every call to `lb_take_extension` and pass the buffer capacity.
+If the returned size exceeds it, the message stays queued and the
+outputs stay untouched. Retry with sufficient space.
 The browser assigns new serials at the worker and associates each
 reply with the original document, world and serial.
 
@@ -552,6 +556,10 @@ For files, separate requests distinguish the default isolated
 world, all frames in isolated worlds and the main world of the top
 frame. The browser must reject unsupported scopes before executing
 any code. A serialized function always targets the isolated world.
+Only wire tag 93 can carry the larger function. File names, replies,
+port traffic and other messages keep their existing limits.
+The worker check exercises both limits, including multibyte UTF-8
+and a short output buffer.
 `lb_install_extension` accepts the first installer in an empty slot.
 `lb_inspect_extension` evaluates in an extension slot with a fresh
 nonzero ID. For a pending Promise, use the same poll and cancel

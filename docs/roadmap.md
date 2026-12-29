@@ -4,11 +4,19 @@
 
 **2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) selected the embedded Ladybird engine for integration. Keep this repository's working engine as the control. The 12 builtin units stay parked even when `make next` lists them.
 
+**Installed worker functions.** Allow up to 8,192 UTF-8 bytes for
+an isolated function and its arguments inside the existing packet.
+The [facade](../tools/libweb-probe/README.md) now requires an explicit
+output capacity. Rebuild both sides of that call together. The host
+still owns the tab and the permission check. Test a complete
+transcript request through the installed package before counting it
+as browser coverage.
+
 **Extension worker responses.** The static page facade can now
 preserve the JSON MIME type and UTF-8 text for the worker. Exercise
 `navigation --extension-worker` for invalid input and parsing.
-Verify permission checks and the full installed thread archive in
-Manganese before crediting this capability to the browser.
+Manganese [exercised the installed thread archive](https://github.com/laputa-systems/manganese/commit/3258b5aa729ae8bf57a0e8dcf90c037e57b08b36)
+with the pinned worker, local replies and a real download.
 
 **Appliance HTTP.** The [embedded facade](../tools/libweb-probe/README.md#relayed-http-documents)
 now accepts a distinct browser message for top-level HTTP responses

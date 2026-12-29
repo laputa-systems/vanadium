@@ -401,6 +401,23 @@ fn worker_injection_uses_a_fresh_tab_request_and_a_separate_result_channel() {
             assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
         }
     }
+    let function = |n| FromPage::InjectScript { id, serial, tab, script: ExtensionScript::Function("x".repeat(n)) };
+    for n in [MAX_WORKER_MESSAGE, MAX_WORKER_MESSAGE + 1, MAX_EXTENSION_FUNCTION] {
+        let mut packet = function(n).encode().unwrap();
+        assert_eq!(FromPage::decode(&packet), Ok(function(n)));
+        if n > MAX_WORKER_MESSAGE {
+            for tag in [92, 95, 96] {
+                packet[4] = tag;
+                assert_eq!(FromPage::decode(&packet), Err(Error::PacketTooLarge));
+            }
+        }
+    }
+    assert_eq!(function(0).encode(), Err(Error::InvalidWorker));
+    assert_eq!(function(MAX_EXTENSION_FUNCTION + 1).encode(), Err(Error::PacketTooLarge));
+    let mut packet = function(MAX_EXTENSION_FUNCTION).encode().unwrap();
+    packet[21..23].copy_from_slice(&((MAX_EXTENSION_FUNCTION + 1) as u16).to_le_bytes());
+    packet.push(b'x');
+    assert_eq!(FromPage::decode(&packet), Err(Error::PacketTooLarge));
     let file = |n| FromPage::InjectScript { id, serial, tab, script: ExtensionScript::File("a".repeat(n)) };
     let largest = file(MAX_WORKER_MESSAGE);
     let mut packet = largest.encode().unwrap();

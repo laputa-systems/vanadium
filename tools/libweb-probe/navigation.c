@@ -441,7 +441,7 @@ static int external_message(void)
     uint8_t slot = 1, kind = 1;
     uint32_t serial = 0, tab = 1;
     uint8_t result[4096];
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 3 && !slot && !tab && !kind && serial == 7 && !memcmp(result, "abc", 3));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 3 && !slot && !tab && !kind && serial == 7 && !memcmp(result, "abc", 3));
     struct lb_span reply = { INPUT("21") };
     CHECK(!lb_extension_reply(page, 1, 7, reply, LB_MESSAGE));
     CHECK(!lb_extension_reply(page, 0, 7, reply, LB_BROADCAST));
@@ -470,9 +470,9 @@ static int extension_route(void)
     uint32_t serial = 0, tab = 0;
     uint8_t kind = 0;
     uint8_t result[4096];
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && slot == 2 && serial == 7 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && slot == 2 && serial == 7 && !memcmp(result, "21", 2));
     serial = 0;
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !serial);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !serial);
     struct lb_span reply = { INPUT("47") };
     CHECK(!lb_extension_reply(page, 0, 7, reply, LB_MESSAGE));
     CHECK(!lb_extension_reply(page, 1, 7, reply, LB_MESSAGE));
@@ -527,6 +527,13 @@ static int extension_worker(void)
         "if (event === 'disconnect') return post(0, serial, '', 3);"
         "if (event) return post(0, window, tab + ':' + event);"
         "if (reply) return post(0, serial, json);"
+        "if (serial === 16) {"
+        " const large = 'x'.repeat(4097), max = '\\u03c0'.repeat(4096);"
+        " for (const args of [[0,7,large], [0,7,large,tab,2], [0,7,large,tab,3], [0,7,large,tab,4],"
+        " [0,7,max + 'a',tab,1], [0,7,'x'.repeat(8193),tab,1]]) {"
+        "  try { post(...args); } catch (error) { if (error instanceof TypeError) continue; throw error; }"
+        "  throw new Error('accepted oversized extension data'); }"
+        " return post(0,7,max,tab,1); }"
         "if (serial === 15) { (async () => {"
         " const asset = await fetch(new URL('/inject/code.js', self.location.href));"
         " const image = await fetch('http://127.0.0.1:41237/tile.png?q=1#part');"
@@ -576,23 +583,23 @@ static int extension_worker(void)
     uint32_t serial = 0, tab = 0;
     uint8_t kind = 0;
     uint8_t result[4096];
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 7 && !memcmp(result, "21", 2));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 8 && !memcmp(result, "42", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && !slot && serial == 7 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && !slot && serial == 8 && !memcmp(result, "42", 2));
     struct lb_span empty = { INPUT("") };
     CHECK(!lb_extension_request(1, 43, input, LB_POST));
     CHECK(!lb_extension_request(1, 0, empty, LB_POST));
     CHECK(!lb_extension_request(1, 0, input, LB_DISCONNECT));
     CHECK(lb_extension_request(1, 43, input, LB_CONNECT));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 5 && !slot && serial == 1 && !tab && kind == LB_POST && !memcmp(result, "43:21", 5));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 5 && !slot && serial == 1 && !tab && kind == LB_POST && !memcmp(result, "43:21", 5));
     CHECK(lb_extension_request(1, 0, input, LB_POST));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && serial == 1 && !tab && kind == LB_POST && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && serial == 1 && !tab && kind == LB_POST && !memcmp(result, "21", 2));
     CHECK(lb_extension_request(1, 0, empty, LB_DISCONNECT));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && serial == 1 && !tab && kind == LB_DISCONNECT);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && serial == 1 && !tab && kind == LB_DISCONNECT);
     CHECK(!lb_notify_tab(0, 7, LB_TAB_LOADING) && !lb_notify_tab(123, UINT32_MAX, LB_TAB_REMOVED));
     CHECK(!lb_notify_headers(0, input) && !lb_notify_headers(UINT32_MAX, input));
     CHECK(!lb_notify_headers(123, empty));
     CHECK(lb_notify_headers(123, input));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 6 && !slot && !tab && !kind
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 6 && !slot && !tab && !kind
         && serial == 29 && !memcmp(result, "123:21", 6));
     struct lb_span site = { INPUT("https://shop.test/menu") };
     CHECK(!lb_external_message(0, 123, site, input));
@@ -601,45 +608,53 @@ static int extension_worker(void)
     CHECK(!lb_external_message(1, 123, site, empty));
     CHECK(lb_external_message(1, 123, site, input));
     char const external[] = "123:https://shop.test/menu:21";
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == sizeof(external) - 1 && !slot && !tab && !kind
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == sizeof(external) - 1 && !slot && !tab && !kind
         && serial == 1 && !memcmp(result, external, sizeof(external) - 1));
     CHECK(!lb_notify_tab(UINT32_MAX, 7, LB_TAB_COMPLETE) && !lb_notify_tab(123, 0, LB_TAB_REMOVED));
     CHECK(!lb_notify_tab(123, 7, 0));
     CHECK(lb_notify_tab(123, 7, LB_TAB_LOADING));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 11 && !slot && serial == 7 && !memcmp(result, "123:loading", 11));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 11 && !slot && serial == 7 && !memcmp(result, "123:loading", 11));
     CHECK(lb_notify_tab(123, 8, LB_TAB_COMPLETE));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 12 && !slot && serial == 8 && !memcmp(result, "123:complete", 12));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 12 && !slot && serial == 8 && !memcmp(result, "123:complete", 12));
     CHECK(lb_notify_tab(123, 9, LB_TAB_REMOVED));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 11 && !slot && serial == 9 && !memcmp(result, "123:removed", 11));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 11 && !slot && serial == 9 && !memcmp(result, "123:removed", 11));
     CHECK(lb_extension_request(9, 123, input, LB_MESSAGE) && lb_extension_request(10, 12, input, LB_MESSAGE));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 4 && !slot && serial == 1 && tab == 123 && kind == 2 && !memcmp(result, "a.js", 4));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 8 && !slot && serial == 2 && tab == 12 && kind == 1 && !memcmp(result, "() => 42", 8));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 4 && !slot && serial == 1 && tab == 123 && kind == 2 && !memcmp(result, "a.js", 4));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 8 && !slot && serial == 2 && tab == 12 && kind == 1 && !memcmp(result, "() => 42", 8));
+    CHECK(lb_extension_request(16, 12, input, LB_MESSAGE));
+    uint8_t source[8192];
+    serial = 0;
+    result[0] = 0;
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == sizeof(source) && !serial && !result[0]);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, source, sizeof(source)) == sizeof(source) && !slot && serial == 7 && tab == 12 && kind == 1);
+    for (size_t i = 0; i < sizeof(source); i += 2)
+        CHECK(source[i] == 0xcf && source[i + 1] == 0x80);
     CHECK(lb_extension_request(11, 43, input, LB_MESSAGE));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 3 && tab == 43 && kind == 8 && !memcmp(result, "ON", 2));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 4 && tab == 43 && kind == 7);
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 5 && tab == 43 && kind == 11);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && !slot && serial == 3 && tab == 43 && kind == 8 && !memcmp(result, "ON", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && serial == 4 && tab == 43 && kind == 7);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && serial == 5 && tab == 43 && kind == 11);
     CHECK(!lb_extension_request(14, 0, input, LB_BROADCAST));
     CHECK(!lb_extension_request(14, 0, input, LB_DOCUMENT_REPLY));
     CHECK(lb_extension_request(14, 0, input, LB_MESSAGE));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 11 && kind == LB_BROADCAST);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && !slot && !tab && serial == 11 && kind == LB_BROADCAST);
     CHECK(!lb_extension_request(13, 0, empty, LB_UNANSWERED));
     CHECK(lb_extension_request(13, 0, input, LB_MESSAGE));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 10 && kind == LB_UNANSWERED);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 10 && kind == LB_UNANSWERED);
     CHECK(lb_extension_request(12, 43, input, LB_MESSAGE));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 6 && kind == 12);
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 24 && !slot && !tab && serial == 7 && kind == 13 &&
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 6 && kind == 12);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 24 && !slot && !tab && serial == 7 && kind == 13 &&
           !memcmp(result, "chrome-extension://a/doc", 24));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && tab == 43 && serial == 8 && kind == 14);
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && tab == 23 && serial == 9 && kind == 15);
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 10 && kind == 16);
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 24 && !slot && !tab && serial == 11 && kind == 17 &&
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && tab == 43 && serial == 8 && kind == 14);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && tab == 23 && serial == 9 && kind == 15);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 10 && kind == 16);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 24 && !slot && !tab && serial == 11 && kind == 17 &&
           !memcmp(result, "chrome-extension://a/doc", 24));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 12 && kind == 18);
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 15 && !slot && !tab && serial == 13 && kind == 19 &&
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 12 && kind == 18);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 15 && !slot && !tab && serial == 13 && kind == 19 &&
           !memcmp(result, "a.txt\nblob:test", 15));
     CHECK(lb_extension_result(1, input) && lb_extension_result(2, (struct lb_span){ INPUT("") }));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 2);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 2);
     CHECK(lb_extension_request(15, 0, input, LB_MESSAGE));
     const char* references[] = { "/inject/code.js", "http://127.0.0.1:41237/tile.png?q=1", "https://news.test/item/21.json" };
     for (int i = 0; i < 3; ++i) {
@@ -667,7 +682,7 @@ static int extension_worker(void)
         CHECK(!lb_step_dedicated(&delay));
     }
     const char expected[] = "bundle:image/png:255:application/json:21";
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == sizeof(expected) - 1 &&
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == sizeof(expected) - 1 &&
           !slot && !tab && serial == 15 && !memcmp(result, expected, sizeof(expected) - 1));
     lb_clear_extension();
     CHECK(!lb_notify_tab(123, 7, LB_TAB_REMOVED));

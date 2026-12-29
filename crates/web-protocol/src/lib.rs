@@ -166,7 +166,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -211,6 +211,7 @@ const MAX_RESOURCE_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
 const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_SOCKET_MESSAGE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_WORKER_MESSAGE <= MAX_RESOURCE_PACKET);
+const _: () = assert!(wire::HEADER + 8 + 2 + MAX_EXTENSION_FUNCTION <= MAX_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 
 const _: () = assert!(wire::HEADER + 1 + 2 + MAX_INSERT_TEXT <= MAX_RESOURCE_PACKET);
@@ -1247,9 +1248,12 @@ impl FromPage {
                 Ok(None)
             }
             Self::InjectScript { tab, script, .. } => {
-                let (ExtensionScript::File(text) | ExtensionScript::Function(text)
-                    | ExtensionScript::MainFile(text) | ExtensionScript::AllFramesFile(text)) = script;
-                if text.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+                let (text, limit) = match script {
+                    ExtensionScript::Function(text) => (text, MAX_EXTENSION_FUNCTION),
+                    ExtensionScript::File(text) | ExtensionScript::MainFile(text)
+                    | ExtensionScript::AllFramesFile(text) => (text, MAX_WORKER_MESSAGE),
+                };
+                if text.len() > limit { return Err(Error::PacketTooLarge); }
                 if text.is_empty() || tab.get() > i32::MAX as u32 { return Err(Error::InvalidWorker); }
                 Ok(None)
             }

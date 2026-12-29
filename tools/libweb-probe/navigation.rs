@@ -452,6 +452,13 @@ mod host_navigation {
             }
         }
 
+        fn byte_limit(&self) -> usize {
+            match self {
+                Self::Tab(_, TabCall::Function) => 8192,
+                _ => 4096,
+            }
+        }
+
         fn fields(self) -> (u32, u8) {
             match self {
                 Self::Message => (0, 0),
@@ -498,10 +505,10 @@ mod host_navigation {
             let input = vm.argument(2).as_string();
             let length = input.length_in_utf16_code_units();
             if (0..=32).contains(&slot) && serial > 0. && serial == (serial as u32) as f64
-                && length <= 4096 && let Some(route) = ExtensionRoute::parse(vm, slot, length)
+                && let Some(route) = ExtensionRoute::parse(vm, slot, length) && length <= route.byte_limit()
             {
                 let text = input.to_utf8();
-                if text.len() <= 4096 && MESSAGES.with(|queue| {
+                if text.len() <= route.byte_limit() && MESSAGES.with(|queue| {
                     let mut queue = queue.borrow_mut();
                     if queue.len() >= 16 { return false; }
                     queue.push_back(Envelope { slot: slot as u8, serial: serial as u32, text, route });
@@ -522,22 +529,28 @@ mod host_navigation {
     }
 
     /// # Safety
-    /// The host lends writable slot, serial, tab, kind and 4096-byte buffer outputs for this call.
+    /// The host lends disjoint writable slot, serial, tab, kind and capacity-byte
+    /// buffer outputs for this call.
     // SAFETY: This overlay owns this symbol and probe.h declares the same ABI.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn lb_take_extension(
-        slot: *mut u8, serial: *mut u32, tab: *mut u32, kind: *mut u8, buffer: *mut u8,
+        slot: *mut u8, serial: *mut u32, tab: *mut u32, kind: *mut u8, buffer: *mut u8, capacity: usize,
     ) -> usize {
-        let Some(message) = MESSAGES.with(|queue| queue.borrow_mut().pop_front()) else { return 0 };
-        // SAFETY: the producer caps each message at 4096 bytes and the host
-        // lends disjoint output slots for one synchronous copy.
-        unsafe {
-            *slot = message.slot;
-            *serial = message.serial;
-            (*tab, *kind) = message.route.fields();
-            ptr::copy_nonoverlapping(message.text.as_ptr(), buffer, message.text.len());
-        }
-        message.text.len()
+        MESSAGES.with(|queue| {
+            let mut queue = queue.borrow_mut();
+            let Some(message) = queue.front() else { return 0 };
+            let size = message.text.len();
+            if size > capacity { return size; }
+            let message = queue.pop_front().unwrap();
+            // SAFETY: the host lends disjoint outputs and the message fits the checked span.
+            unsafe {
+                *slot = message.slot;
+                *serial = message.serial;
+                (*tab, *kind) = message.route.fields();
+                ptr::copy_nonoverlapping(message.text.as_ptr(), buffer, size);
+            }
+            size
+        })
     }
 
     /// # Safety

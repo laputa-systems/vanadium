@@ -170,6 +170,9 @@ pub struct ExtensionMessage {
     pub payload: ExtensionPayload,
 }
 
+/// Maximum UTF-8 bytes of an installed worker's serialized function and arguments.
+pub const MAX_EXTENSION_FUNCTION: usize = 8192;
+
 /// Maximum inline bytes of one structured clone, without descriptors.
 pub const MAX_WORKER_MESSAGE: usize = 4096;
 

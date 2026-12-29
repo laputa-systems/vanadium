@@ -286,14 +286,16 @@ bool lb_extension_result(uint32_t serial, struct lb_span json);
 // A grant or displacement runs on the active page's VM thread.
 bool lb_web_lock_notice(struct lb_page*, uint32_t number, bool stolen);
 bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span text, enum lb_extension_kind);
-// The caller initializes *serial to zero and supplies 4096 writable bytes.
+// The caller initializes *serial to zero and supplies capacity writable bytes.
+// If the result exceeds capacity, nothing was written or removed. Retry with
+// that many bytes. Functions take up to 8192 bytes, other messages up to 4096.
 // With tab zero, kind is an lb_extension_kind. An empty LB_MESSAGE closes a
 // request without a reply value. A nonzero tab is a worker request with a function
 // (1), an isolated file for the top frame (2) or all frames (3), or a
 // main-world file for the top frame (4). Per-tab action calls use a get/set
 // pair for title (5/6), badge text (7/8) and background (9/10). Getters
 // pass empty text. A color setter supplies eight hex digits in RGBA order.
-size_t lb_take_extension(uint8_t* slot, uint32_t* serial, uint32_t* tab, uint8_t* kind, uint8_t* buffer);
+size_t lb_take_extension(uint8_t* slot, uint32_t* serial, uint32_t* tab, uint8_t* kind, uint8_t* buffer, size_t capacity);
 void lb_clear_extension(void);
 // Borrow the worker realm, client identity, URL and origin only for delivery.
 typedef bool (*lb_service_receive)(void* settings, void* global, struct lb_span id, struct lb_span url, void const* origin, void* channel, struct lb_span data);
