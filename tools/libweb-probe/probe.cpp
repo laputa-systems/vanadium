@@ -75,6 +75,7 @@ extern "C" bool lb_query_selector(Web::DOM::Node const&, uint16_t const*, size_t
 extern "C" int lb_read_script(Web::HTML::ClassicScript&, uint64_t, lb_invocation const*, void*, lb_emit);
 extern "C" bool lb_drop_object(uint64_t);
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
+extern "C" bool lb_dispatch_lock_notice(uint32_t, bool);
 extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool, uint8_t);
 extern "C" int lb_read_awaited(uint64_t, void*, lb_emit);
 extern "C" bool lb_release_awaited(uint64_t);
@@ -1100,6 +1101,14 @@ bool lb_take_popup_close(lb_page* page)
         return false;
     page->close_reported = true;
     return true;
+}
+
+bool lb_web_lock_notice(lb_page* page, uint32_t number, bool stolen)
+{
+    if (!is_open_page(page) || number == 0)
+        return false;
+    Web::HTML::TemporaryExecutionContext execution { page->document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    return lb_dispatch_lock_notice(number, stolen);
 }
 
 bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span text, lb_extension_kind kind)

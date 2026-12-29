@@ -379,6 +379,8 @@ isolated worlds, checks that scripts in one world share globals and
 wrapper properties and verifies that the page and the other world
 cannot see them. Slot 33 invalidates the whole batch.
 
+For locks shared across page processes see [Web Locks](#web-locks).
+
 For an installed extension document, the static browser may pass an
 exact `chrome-extension://` URL with a 32-character extension ID.
 This requires the browser's LibURL overlay for Chrome tuple origins.
@@ -603,6 +605,32 @@ with this test. It checks the indexed path with repeated symbol and
 object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
+
+### Web Locks
+
+A separate renderer has its own LibWeb lock table. In the static
+embedding, append [the adapter](web-locks.rs) to LibWeb's lock table
+and apply the matching Manganese binding patch. The lock manager
+still creates the request, retains the callback and settles the
+promise. The host selects the partition from the committed document.
+Neither a renderer number nor the introspection label identifies
+a client across processes.
+
+[Lock commands](../../crates/web-protocol/src/storage.rs) use the
+nested storage exchange. An acquisition carries a nonzero local
+number, a name of at most 2,048 UTF-16 units and a client label of
+at most 128 units. A successful reply admits the request to the
+queue. A conditional miss invokes the callback with null. Each
+grant or displacement arrives in a fresh turn as
+`lb_web_lock_notice`. The browser removes all entries for a client
+when it retires and all entries for a renderer on teardown.
+
+A snapshot is a sequence of records. Each starts with four UTF-16
+units giving the held and shared flags (zero or one), the name
+length and the client label length. The two strings follow in
+that order. Rejection or malformed snapshot data must reject the
+promise. The static bridge keeps the original table when no host
+service is installed.
 
 ### Local child documents
 

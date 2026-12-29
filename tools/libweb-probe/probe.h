@@ -99,6 +99,10 @@ enum lb_service {
     LB_EXTENSION_GET, LB_EXTENSION_SET,
     // No arguments. Query emits one JSON array. Open returns no data.
     LB_QUERY_ACTIVE_TAB, LB_OPEN_EXTENSION_OPTIONS,
+    // Acquire with index = request number, key = name and value = client label.
+    LB_LOCK_EXCLUSIVE, LB_LOCK_SHARED, LB_TRY_EXCLUSIVE, LB_TRY_SHARED, LB_LOCK_STEAL,
+    // Abort/release take an index. Retire takes a label. Query emits the snapshot.
+    LB_LOCK_ABORT, LB_LOCK_RELEASE, LB_LOCK_RETIRE, LB_LOCK_QUERY,
 };
 struct lb_service_request {
     uint32_t operation;
@@ -256,6 +260,8 @@ bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span text, en
 // Consume at most one script close request from this installed document.
 bool lb_take_popup_close(struct lb_page*);
 bool lb_extension_result(uint32_t serial, struct lb_span json);
+// A grant or displacement runs on the active page's VM thread.
+bool lb_web_lock_notice(struct lb_page*, uint32_t number, bool stolen);
 bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span text, enum lb_extension_kind);
 // The caller initializes *serial to zero and supplies 4096 writable bytes.
 // With tab zero, kind is an lb_extension_kind. An empty LB_MESSAGE closes a

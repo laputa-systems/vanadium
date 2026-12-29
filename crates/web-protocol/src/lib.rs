@@ -167,7 +167,7 @@ pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport
 #[doc(inline)]
 pub use worker::{ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
-pub use storage::{MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
+pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
 #[doc(inline)]
 pub use world::{MAX_WORLDS, WorldSlot};
@@ -559,6 +559,8 @@ pub enum ToPage {
     ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
     /// Start a worker or deliver one event. Expects [FromPage::Completed].
     Worker { id: NonZeroU64, serial: NonZeroU64, event: WorkerEvent },
+    /// Deliver the outcome of an earlier lock request. Expects [FromPage::Completed].
+    WebLock { id: NonZeroU64, notice: LockNotice },
     /// Deliver a message or a child load notification from the browser.
     RemoteFrame { id: NonZeroU64, event: FrameEvent },
     /// Check a taken GET without completing it or authorizing any transfer.
@@ -703,7 +705,7 @@ pub enum FromPage {
     /// a relative delay. This replaces any earlier hint for this document.
     /// The browser owns the clock, coalesces hints and may defer background work.
     WakeAfter { id: NonZeroU64, milliseconds: NonZeroU32 },
-    /// Acknowledge [ToPage::Response], [ToPage::NetworkError], [ToPage::Socket], [ToPage::Worker] or [ToPage::RemoteFrame].
+    /// Acknowledge [ToPage::Response], [ToPage::NetworkError], [ToPage::Socket], [ToPage::Worker], [ToPage::WebLock] or [ToPage::RemoteFrame].
     Completed { id: NonZeroU64 },
     /// Echo the serial from [`ToPage::CheckRequest`] with the current state.
     RequestState { id: NonZeroU64, serial: NonZeroU64, state: RequestState },
@@ -734,6 +736,8 @@ pub enum FromPage {
     /// Atomically set the entries in one sealed UTF-16LE JSON object.
     /// The renderer supplies neither an extension ID nor a web origin.
     WriteExtensionSettings { id: NonZeroU64, serial: NonZeroU32, bytes: u32 },
+    /// Request a Web Lock operation in this page's browser-selected partition.
+    WebLock { id: NonZeroU64, serial: NonZeroU32, command: LockCommand },
     /// Query the active tab in the extension's current window. The browser
     /// supplies public fields and applies the action grant to URL and title.
     QueryActiveTab { id: NonZeroU64, serial: NonZeroU32 },
@@ -795,7 +799,7 @@ impl ToPage {
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
             | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::DispatchExtension { .. }
-            | Self::RemoteFrame { .. })
+            | Self::RemoteFrame { .. } | Self::WebLock { .. })
     }
 
     /// Return the request identifier.
@@ -813,7 +817,7 @@ impl ToPage {
             | Self::SetAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
             | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::DispatchExtension { id, .. }
-            | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
+            | Self::WebLock { id, .. } | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
@@ -924,7 +928,7 @@ impl ToPage {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
             }
-            Self::RemoteFrame { .. } => Ok(None),
+            Self::RemoteFrame { .. } | Self::WebLock { .. } => Ok(None),
             Self::ExtensionTab { tab, window, .. } => {
                 if tab.get().max(window.get()) > i32::MAX as u32 { return Err(Error::InvalidWorker); }
                 Ok(None)
@@ -1006,7 +1010,7 @@ impl FromPage {
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
             | Self::AddressSet { id } | Self::FragmentNavigated { id } | Self::LocalStorage { id, .. }
             | Self::ReadExtensionSetting { id, .. } | Self::WriteExtensionSettings { id, .. }
-            | Self::QueryActiveTab { id, .. } | Self::OpenExtensionOptions { id, .. }
+            | Self::QueryActiveTab { id, .. } | Self::OpenExtensionOptions { id, .. } | Self::WebLock { id, .. }
             | Self::ReadCookie { id, .. } | Self::WriteCookie { id, .. }
             | Self::Selected { id, .. } | Self::Fetch { id, .. } | Self::RequestState { id, .. } => *id,
         }
@@ -1082,6 +1086,7 @@ impl FromPage {
                 }
                 Ok(None)
             }
+            Self::WebLock { command, .. } => command.attachment_len(),
             Self::LocalStorage { request, .. } => request.attachment_len(),
             Self::ReadExtensionSetting { bytes, .. } | Self::WriteExtensionSettings { bytes, .. } =>
                 Utf16::Storage.attachment(*bytes),
@@ -1218,7 +1223,7 @@ impl FromPage {
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
                 | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
-                | ToPage::RemoteFrame { .. }, Self::Completed { .. } | Self::Failed { .. })
+                | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })

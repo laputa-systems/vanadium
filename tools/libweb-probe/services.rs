@@ -7,6 +7,7 @@ pub(crate) mod host {
     use core::ptr;
 
     #[repr(u32)]
+    #[derive(Clone, Copy)]
     pub(crate) enum Operation {
         ReadCookie,
         WriteCookie,
@@ -20,6 +21,15 @@ pub(crate) mod host {
         ExtensionSet,
         QueryActiveTab,
         OpenExtensionOptions,
+        LockExclusive,
+        LockShared,
+        TryExclusive,
+        TryShared,
+        LockSteal,
+        LockAbort,
+        LockRelease,
+        LockRetire,
+        LockQuery,
     }
 
     #[repr(C)]
@@ -84,18 +94,15 @@ pub(crate) mod host {
     }
 
     impl Client {
-        fn send(
+        fn invoke(
             self,
             operation: Operation,
             index: u32,
             key: Option<&Utf16String>,
             value: Option<&Utf16String>,
-        ) -> WebIdlResult<(u32, Option<Utf16String>)> {
+        ) -> (i32, Option<Utf16String>) {
             let key = key.map(Utf16String::to_utf16).unwrap_or_default();
             let value = value.map(Utf16String::to_utf16).unwrap_or_default();
-            let length = matches!(operation, Operation::Length);
-            let optional = matches!(operation, Operation::Key | Operation::Get | Operation::ExtensionGet);
-            let needs_text = optional || matches!(operation, Operation::ReadCookie | Operation::QueryActiveTab);
             let request = Request {
                 operation, index,
                 key: key.as_ptr(), key_length: key.len(),
@@ -104,6 +111,32 @@ pub(crate) mod host {
             let mut text: Option<Utf16String> = None;
             // SAFETY: the valid registered callback borrows the spans and output slot synchronously.
             let result = unsafe { (self.0)(&request, ptr::from_mut(&mut text).cast(), receive) };
+            (result, text)
+        }
+
+        pub(crate) fn web_lock(self, operation: Operation, number: u32, name: Option<&Utf16String>, label: Option<&Utf16String>) -> Option<bool> {
+            match self.invoke(operation, number, name, label) {
+                (0, None) => Some(true),
+                (-1, None) if matches!(operation, Operation::TryExclusive | Operation::TryShared | Operation::LockAbort) => Some(false),
+                _ => None,
+            }
+        }
+
+        pub(crate) fn lock_snapshot(self) -> Option<Utf16String> {
+            self.send(Operation::LockQuery, 0, None, None).ok()?.1
+        }
+
+        fn send(
+            self,
+            operation: Operation,
+            index: u32,
+            key: Option<&Utf16String>,
+            value: Option<&Utf16String>,
+        ) -> WebIdlResult<(u32, Option<Utf16String>)> {
+            let (result, text) = self.invoke(operation, index, key, value);
+            let length = matches!(operation, Operation::Length);
+            let optional = matches!(operation, Operation::Key | Operation::Get | Operation::ExtensionGet);
+            let needs_text = optional || matches!(operation, Operation::ReadCookie | Operation::QueryActiveTab | Operation::LockQuery);
             match result {
                 0..=16_384 if length && text.is_none() => Ok((result as u32, None)),
                 0 if !length && text.is_some() == needs_text => Ok((0, text)),

@@ -80,6 +80,14 @@ Use `navigation --extension-worker` for dispatch and teardown.
 The browser owns listener routing, identity, origin grants and
 revocation. Keep full installed-suite qualification open.
 
+**P1 Web Locks.** On Manganese `1c6a32ee` two same-origin pages
+in different processes both took an exclusive lock. Hydrogen and
+direct Ladybird gave it to one. Use [browser arbitration](../tools/libweb-probe/README.md#web-locks)
+for separate page processes. Keep grants, callbacks, abort and
+promise settlement in the owning VM. Run `journey.py --case web-locks`
+in Manganese to check exclusion, close, shared mode, abort and
+steal. Worker and remote-frame clients need separate qualification.
+
 **P1 WebSocket protocol.** Direct Ladybird and Hydrogen agreed on a
 loopback upgrade, masked UTF-8 and binary frames, ping and pong,
 buffered bytes and close code 3000 with a reason. At Manganese

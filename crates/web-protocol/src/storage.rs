@@ -1,8 +1,76 @@
-//! Nested exchanges with separate web and extension storage areas.
+//! Nested exchanges for storage and Web Locks.
 
 use std::num::NonZeroU32;
 
 use crate::{Error, FromPage, ToPage, Utf16};
+
+/// How the browser should handle conflicts with earlier requests.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockMode {
+    /// Wait for all earlier holders.
+    Exclusive,
+    /// Join other readers in queue order.
+    Shared,
+    /// Return missing rather than queue for exclusive use.
+    TryExclusive,
+    /// Return missing rather than queue for shared use.
+    TryShared,
+    /// Displace current holders and take the exclusive lock.
+    Steal,
+}
+
+/// An operation on the caller's lock manager. The browser owns the
+/// partition and scopes each request number to this renderer. Client IDs
+/// are labels for introspection and retirement within that renderer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockCommand {
+    /// One UTF-16LE attachment, name followed by client label.
+    Acquire { number: NonZeroU32, mode: LockMode, name_bytes: u32, client_bytes: u32 },
+    /// Remove a queued request. A grant already in flight takes precedence.
+    Abort(NonZeroU32),
+    /// Release a held lock. An already stolen lock has no effect.
+    Release(NonZeroU32),
+    /// Discard this client's held and pending locks before document teardown.
+    Retire { client_bytes: u32 },
+    /// Snapshot this partition's held and pending entries.
+    Query,
+}
+
+/// Notification for a request the browser previously accepted.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LockNotice {
+    /// The agent can run the callback.
+    Grant(NonZeroU32),
+    /// Another request displaced this lock.
+    Stolen(NonZeroU32),
+}
+
+impl LockCommand {
+    pub(super) fn attachment_len(self) -> Result<Option<usize>, Error> {
+        match self {
+            Self::Acquire { name_bytes, client_bytes, .. } => {
+                if name_bytes > 4096 || client_bytes > 256 { return Err(Error::AttachmentTooLarge); }
+                text_pair(name_bytes, client_bytes)
+            }
+            Self::Retire { client_bytes } => {
+                if client_bytes > 256 { return Err(Error::AttachmentTooLarge); }
+                Utf16::Storage.attachment(client_bytes)
+            }
+            Self::Abort(_) | Self::Release(_) | Self::Query => Ok(None),
+        }
+    }
+
+    fn accepts(self, result: StorageResult) -> bool {
+        use StorageResult::{Denied, Done, Internal, Limit, Missing, Text};
+        match result {
+            Denied | Limit | Internal => true,
+            Text { .. } => self == Self::Query,
+            Done => self != Self::Query,
+            Missing => matches!(self, Self::Abort(_) | Self::Acquire { mode: LockMode::TryExclusive | LockMode::TryShared, .. }),
+            _ => false,
+        }
+    }
+}
 
 /// Maximum bytes of UTF-16LE text in one sealed storage attachment.
 pub const MAX_STORAGE_BYTES: usize = 10 << 20;
@@ -39,9 +107,9 @@ pub enum StorageResult {
     Length(u32),
     /// One sealed [`Utf16::Storage`] attachment, even for an empty string.
     Text { bytes: u32 },
-    /// No key at that index or no value for that key.
+    /// Absent key, unsuccessful conditional acquisition or request no longer queued.
     Missing,
-    /// Successful Set, Remove or Clear.
+    /// Successful storage update or accepted lock operation.
     Done,
     /// Access denied for this document.
     Denied,
@@ -53,17 +121,19 @@ pub enum StorageResult {
     Internal,
 }
 
+fn text_pair(first: u32, second: u32) -> Result<Option<usize>, Error> {
+    let bytes = first.checked_add(second).ok_or(Error::AttachmentTooLarge)?;
+    Utf16::Storage.attachment(first)?;
+    Utf16::Storage.attachment(second)?;
+    Utf16::Storage.attachment(bytes)
+}
+
 impl StorageRequest {
     pub(super) fn attachment_len(self) -> Result<Option<usize>, Error> {
         match self {
             Self::Length | Self::Key { .. } | Self::Clear => Ok(None),
             Self::Get { key_bytes } | Self::Remove { key_bytes } => Utf16::Storage.attachment(key_bytes),
-            Self::Set { key_bytes, value_bytes } => {
-                let bytes = key_bytes.checked_add(value_bytes).ok_or(Error::AttachmentTooLarge)?;
-                Utf16::Storage.attachment(key_bytes)?;
-                Utf16::Storage.attachment(value_bytes)?;
-                Utf16::Storage.attachment(bytes)
-            }
+            Self::Set { key_bytes, value_bytes } => text_pair(key_bytes, value_bytes),
         }
     }
 }
@@ -123,6 +193,7 @@ impl FromPage {
         match self {
             Self::LocalStorage { id, serial, .. } | Self::ReadExtensionSetting { id, serial, .. }
             | Self::WriteExtensionSettings { id, serial, .. }
+            | Self::WebLock { id, serial, .. }
             | Self::QueryActiveTab { id, serial } | Self::OpenExtensionOptions { id, serial }
                 if parent.can_run_script() && *id == parent.id() && *serial == expected_serial => Ok(()),
             _ => Err(Error::UnexpectedReply),
@@ -148,6 +219,7 @@ impl ToPage {
             FromPage::LocalStorage { serial, request, .. } => (serial, result.answers(*request)),
             FromPage::ReadExtensionSetting { serial, .. } => (serial, matches!(result, Text { .. } | Missing | Denied | Limit | Internal)),
             FromPage::WriteExtensionSettings { serial, .. } => (serial, matches!(result, Done | Quota | Denied | Limit | Internal)),
+            FromPage::WebLock { serial, command, .. } => (serial, command.accepts(*result)),
             FromPage::QueryActiveTab { serial, .. } => (serial, matches!(result, Text { .. } | Denied | Limit | Internal)),
             FromPage::OpenExtensionOptions { serial, .. } => (serial, matches!(result, Done | Denied | Limit | Internal)),
             _ => return Err(Error::UnexpectedReply),

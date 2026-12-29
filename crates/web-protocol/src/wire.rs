@@ -64,6 +64,13 @@
 //! ReadCookie and CookieWritten carry only the serial.
 //! ReadExtensionSetting (82) and WriteExtensionSettings (83) carry a
 //! nonzero u32 storage serial and a u32 byte count for the key or JSON object.
+//! WebLock (119) uses a storage exchange serial and a one-byte operation.
+//! Acquire (1 exclusive, 2 shared, 3 and 4 conditional, 5 steal) carries a
+//! nonzero renderer-local number and the name and client byte counts.
+//! Abort (6) and release (7) carry the number. Retire (8) carries the
+//! client byte count. Query (9) has no fields. The browser sends grant
+//! (120) or stolen (121) with the request number in a separate turn.
+//!
 //! QueryActiveTab (84) and OpenExtensionOptions (85) carry only a nonzero
 //! u32 serial. They share storage's serial, reply and transfer budget.
 //! Success is Text (UTF-16LE JSON tab list) or Done respectively.
@@ -136,6 +143,7 @@
 
 use crate::{
     CookieFailure, Destination, Error, Failure, FetchFailure, FromPage, Identity, MAX_PACKET,
+    LockCommand, LockMode, LockNotice,
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
@@ -314,6 +322,9 @@ const FOCUS_WINDOW: u8 = 115;
 const UNANSWERED: u8 = 116;
 const BROADCAST: u8 = 117;
 const DOCUMENT_REPLY: u8 = 118;
+const WEB_LOCK: u8 = 119;
+const LOCK_GRANT: u8 = 120;
+const LOCK_STOLEN: u8 = 121;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -434,6 +445,54 @@ fn storage_packet(
     out.push(code);
     for field in fields { out.extend_from_slice(&field.to_le_bytes()); }
     out
+}
+
+impl LockCommand {
+    const EXCLUSIVE: u8 = 1;
+    const SHARED: u8 = 2;
+    const TRY_EXCLUSIVE: u8 = 3;
+    const TRY_SHARED: u8 = 4;
+    const STEAL: u8 = 5;
+    const ABORT: u8 = 6;
+    const RELEASE: u8 = 7;
+    const RETIRE: u8 = 8;
+    const QUERY: u8 = 9;
+
+    fn packet(self, id: NonZeroU64, serial: NonZeroU32) -> Vec<u8> {
+        let packet = |code, fields: &[u32]| storage_packet(Direction::From, WEB_LOCK, id, serial, code, fields);
+        match self {
+            Self::Acquire { number, mode, name_bytes, client_bytes } => {
+                let code = match mode {
+                    LockMode::Exclusive => Self::EXCLUSIVE,
+                    LockMode::Shared => Self::SHARED,
+                    LockMode::TryExclusive => Self::TRY_EXCLUSIVE,
+                    LockMode::TryShared => Self::TRY_SHARED,
+                    LockMode::Steal => Self::STEAL,
+                };
+                packet(code, &[number.get(), name_bytes, client_bytes])
+            }
+            Self::Abort(number) => packet(Self::ABORT, &[number.get()]),
+            Self::Release(number) => packet(Self::RELEASE, &[number.get()]),
+            Self::Retire { client_bytes } => packet(Self::RETIRE, &[client_bytes]),
+            Self::Query => packet(Self::QUERY, &[]),
+        }
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, Error> {
+        let mode = match reader.byte()? {
+            Self::EXCLUSIVE => LockMode::Exclusive,
+            Self::SHARED => LockMode::Shared,
+            Self::TRY_EXCLUSIVE => LockMode::TryExclusive,
+            Self::TRY_SHARED => LockMode::TryShared,
+            Self::STEAL => LockMode::Steal,
+            Self::ABORT => return Ok(Self::Abort(reader.serial()?)),
+            Self::RELEASE => return Ok(Self::Release(reader.serial()?)),
+            Self::RETIRE => return Ok(Self::Retire { client_bytes: reader.number()? }),
+            Self::QUERY => return Ok(Self::Query),
+            code => return Err(Error::UnknownStorageRequest(code)),
+        };
+        Ok(Self::Acquire { number: reader.serial()?, mode, name_bytes: reader.number()?, client_bytes: reader.number()? })
+    }
 }
 
 impl StorageRequest {
@@ -911,6 +970,10 @@ impl ToPage {
                 out
             }
             Self::CollectGarbage { id } => header(Direction::To, COLLECT_GARBAGE, *id, 0),
+            Self::WebLock { id, notice } => match notice {
+                LockNotice::Grant(number) => word(Direction::To, LOCK_GRANT, *id, number.get()),
+                LockNotice::Stolen(number) => word(Direction::To, LOCK_STOLEN, *id, number.get()),
+            },
             Self::RemoteFrame { id, event } => match event {
                 FrameEvent::Post(message) => frame_post(Direction::To, *id, message),
                 FrameEvent::Loaded => header(Direction::To, FRAME_LOADED, *id, 0),
@@ -1156,6 +1219,8 @@ impl ToPage {
                 id, bytes: reader.number()?, referrer: reader.text()?,
             },
             FRAME_POST => Self::RemoteFrame { id, event: FrameEvent::Post(FrameMessage::parse(reader.payload()?)?) },
+            LOCK_GRANT => Self::WebLock { id, notice: LockNotice::Grant(reader.serial()?) },
+            LOCK_STOLEN => Self::WebLock { id, notice: LockNotice::Stolen(reader.serial()?) },
             FRAME_LOADED => Self::RemoteFrame { id, event: FrameEvent::Loaded },
             FRAME_BEFORE_UNLOAD => Self::RemoteFrame { id, event: FrameEvent::BeforeUnload },
             SET_IDENTITY => Self::SetIdentity { id, identity: Identity::read(&mut reader)? },
@@ -1353,6 +1418,7 @@ impl FromPage {
             Self::Counters { id, nodes, listeners } => pair(Direction::From, COUNTERS, id, nodes, listeners),
             Self::HeapUsage { id, used, allocated } => pair(Direction::From, HEAP_USAGE, id, used, allocated),
             Self::LocalStorage { id, serial, request } => request.packet(id, serial),
+            Self::WebLock { id, serial, command } => command.packet(id, serial),
             Self::QueryActiveTab { id, serial } => word(Direction::From, QUERY_ACTIVE_TAB, id, serial.get()),
             Self::OpenExtensionOptions { id, serial } => word(Direction::From, OPEN_EXTENSION_OPTIONS, id, serial.get()),
             Self::ReadExtensionSetting { id, serial, bytes } => pair(Direction::From, READ_EXTENSION_SETTING, id, serial.get(), bytes),
@@ -1641,6 +1707,7 @@ impl FromPage {
             }
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
             EXTENSION_MESSAGE | UNANSWERED | BROADCAST | DOCUMENT_REPLY | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
+            WEB_LOCK => Self::WebLock { id, serial: reader.serial()?, command: LockCommand::read(&mut reader)? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },
             OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },
             READ_EXTENSION_SETTING => Self::ReadExtensionSetting { id, serial: reader.serial()?, bytes: reader.number()? },

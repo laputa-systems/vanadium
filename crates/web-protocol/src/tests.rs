@@ -1081,11 +1081,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=118) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -3010,6 +3010,66 @@ fn storage_results_match_only_the_pending_operation() {
             let expected = if success { Ok(()) } else { Err(Error::UnexpectedReply) };
             assert_eq!(storage_result(result).validate_storage_reply(&pending), expected, "{operation:?} {result:?}");
         }
+    }
+}
+
+#[test]
+fn lock_exchange_checks_modes_identifiers_lengths_and_operation_specific_results() {
+    use LockCommand::{Abort, Acquire, Query, Release, Retire};
+    use LockMode::{Exclusive, Shared, Steal, TryExclusive, TryShared};
+    use StorageResult::{Denied, Done, Internal, Length, Limit, Missing, Quota, Text};
+    let serial = NonZeroU32::MIN;
+    let number = NonZeroU32::MAX;
+    let exchange = |command| FromPage::WebLock { id: ID, serial, command };
+    let parent = ToPage::Evaluate { id: ID, bytes: 0 };
+    let text = Text { bytes: 8 };
+    let acquire = |mode| Acquire { number, mode, name_bytes: 12, client_bytes: 4 };
+    for (code, command, size, answers) in [
+        (1, acquire(Exclusive), Some(16), &[Done][..]),
+        (2, acquire(Shared), Some(16), &[Done]),
+        (3, acquire(TryExclusive), Some(16), &[Missing, Done]),
+        (4, acquire(TryShared), Some(16), &[Missing, Done]),
+        (5, acquire(Steal), Some(16), &[Done]),
+        (6, Abort(number), None, &[Missing, Done]),
+        (7, Release(number), None, &[Done]),
+        (8, Retire { client_bytes: 4 }, Some(4), &[Done]),
+        (9, Query, None, &[text]),
+    ] {
+        let request = exchange(command);
+        let mut bytes = request.encode().unwrap();
+        assert_eq!((bytes[4], bytes[17]), (119, code));
+        assert_eq!(request.attachment_len(), Ok(size));
+        assert_eq!(request.validate_storage(&parent, serial), Ok(()));
+        assert_eq!(request.validate_storage(&parent, number), Err(Error::UnexpectedReply));
+        assert_eq!(request.validate_storage(&ToPage::Stop { id: ID }, serial), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::decode(&bytes), Ok(request.clone()));
+        assert_eq!(ToPage::decode(&bytes), Err(Error::WrongDirection));
+        corruptions(&bytes, FromPage::decode);
+        for result in [Done, Missing, text, Length(1), Denied, Quota, Internal, Limit] {
+            let permitted = answers.contains(&result) || matches!(result, Denied | Internal | Limit);
+            assert_eq!(storage_result(result).validate_storage_reply(&request).is_ok(), permitted);
+        }
+        bytes[17] = 0;
+        assert_eq!(FromPage::decode(&bytes), Err(Error::UnknownStorageRequest(0)));
+        if code <= 7 {
+            bytes[17] = code;
+            bytes[18..22].fill(0);
+            assert_eq!(FromPage::decode(&bytes), Err(Error::ZeroSerial));
+        }
+    }
+    for (name_bytes, client_bytes) in [(1, 3), (4098, 0), (0, 258), (u32::MAX, 2)] {
+        assert!(exchange(Acquire { number, mode: Shared, name_bytes, client_bytes }).encode().is_err());
+    }
+    for (tag, notice) in [(120, LockNotice::Grant(number)), (121, LockNotice::Stolen(number))] {
+        let event = ToPage::WebLock { id: ID, notice };
+        let mut bytes = event.encode().unwrap();
+        assert_eq!(bytes[4], tag);
+        assert_eq!(ToPage::decode(&bytes), Ok(event.clone()));
+        corruptions(&bytes, ToPage::decode);
+        assert_eq!(FromPage::decode(&bytes), Err(Error::WrongDirection));
+        assert_eq!(exchange(Query).validate_storage(&event, serial), Ok(()));
+        bytes[13..].fill(0);
+        assert_eq!(ToPage::decode(&bytes), Err(Error::ZeroSerial));
     }
 }
 
