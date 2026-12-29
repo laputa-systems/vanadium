@@ -394,6 +394,36 @@ static uint32_t extension_asset(uint32_t kind, const uint8_t* path, size_t size,
     return fetch(kind, path, size, context, emit);
 }
 
+static int external_message(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://localhost/menu")) == 0);
+    const struct lb_preload external = {
+        { INPUT("(storage, query, options, post, slot) => {"
+                "if (storage || query || options || slot !== 0) throw Error('internal API');"
+                "globalThis.order = () => post(slot, 7, 'abc');"
+                "return (serial, text) => document.title = serial + ':' + text }") }, LB_EXTERNAL_WORLD
+    };
+    const struct lb_preload invalid[] = { { { INPUT("1") }, 0 }, external };
+    CHECK(!lb_open_with_scripts(INPUT("<title>Tea</title>"), invalid, 2));
+    struct lb_page* page = lb_open_with_scripts(INPUT("<title>Tea</title><script>order()</script>"), &external, 1);
+    CHECK(page);
+    uint8_t slot = 1, kind = 1;
+    uint32_t serial = 0, tab = 1;
+    uint8_t result[4096];
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 3 && !slot && !tab && !kind && serial == 7 && !memcmp(result, "abc", 3));
+    struct lb_span reply = { INPUT("21") };
+    CHECK(!lb_extension_reply(page, 1, 7, reply, LB_MESSAGE));
+    CHECK(!lb_extension_reply(page, 0, 7, reply, LB_BROADCAST));
+    CHECK(!lb_extension_reply(page, 0, 7, reply, LB_POST));
+    CHECK(lb_extension_reply(page, 0, 7, reply, LB_MESSAGE));
+    size_t n;
+    CHECK(lb_eval(page, INPUT("document.title"), result, sizeof(result), &n) == 0);
+    CHECK(n == 4 && !memcmp(result, "7:21", 4));
+    lb_close(page);
+    return 0;
+}
+
 static int extension_route(void)
 {
     CHECK(lb_initialize() == 0);
@@ -451,6 +481,7 @@ static int extension_worker(void)
 {
     CHECK(lb_initialize_service() == 0);
     struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab, reply, event, window) => {"
+        "if (event === 'external') return post(0, serial, tab + ':' + window + ':' + json);"
         "if (event === 'connect') return post(0, serial, tab + ':' + json, 2);"
         "if (event === 'post') return post(0, serial, json, 2);"
         "if (event === 'disconnect') return post(0, serial, '', 3);"
@@ -508,6 +539,15 @@ static int extension_worker(void)
     CHECK(lb_extension_request(1, 0, empty, LB_DISCONNECT));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && serial == 1 && !tab && kind == LB_DISCONNECT);
     CHECK(!lb_notify_tab(0, 7, LB_TAB_LOADING) && !lb_notify_tab(123, UINT32_MAX, LB_TAB_REMOVED));
+    struct lb_span site = { INPUT("https://shop.test/menu") };
+    CHECK(!lb_external_message(0, 123, site, input));
+    CHECK(!lb_external_message(1, 0, site, input));
+    CHECK(!lb_external_message(1, 123, empty, input));
+    CHECK(!lb_external_message(1, 123, site, empty));
+    CHECK(lb_external_message(1, 123, site, input));
+    char const external[] = "123:https://shop.test/menu:21";
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == sizeof(external) - 1 && !slot && !tab && !kind
+        && serial == 1 && !memcmp(result, external, sizeof(external) - 1));
     CHECK(!lb_notify_tab(UINT32_MAX, 7, LB_TAB_COMPLETE) && !lb_notify_tab(123, 0, LB_TAB_REMOVED));
     CHECK(!lb_notify_tab(123, 7, 0));
     CHECK(lb_notify_tab(123, 7, LB_TAB_LOADING));
@@ -818,6 +858,8 @@ int main(int argc, char** argv)
 #ifdef LB_MANUAL_TICK
     if (argc == 2 && !strcmp(argv[1], "--extension-worker"))
         return extension_worker();
+    if (argc == 2 && !strcmp(argv[1], "--external-message"))
+        return external_message();
     if (argc == 2 && !strcmp(argv[1], "--extension-route"))
         return extension_route();
     if (argc == 2 && !strcmp(argv[1], "--extension"))

@@ -89,6 +89,9 @@
 //! Broadcast (117) and DocumentReply (118) reuse that envelope with slot
 //! zero. The host assigns a fresh serial per destination document. Only
 //! the document may return a reply and empty text means no response.
+//! EnableExternal (127) is empty. DispatchExternal (128) carries the
+//! serial and sending tab as nonzero u32s, then the committed URL and
+//! message JSON as two u16-length UTF-8 strings.
 //! DispatchExtension (89) sends a nonzero u32 serial, browser-assigned
 //! u32 tab number (zero for a popup) and u16-sized UTF-8 JSON to the worker.
 //! InstallExtension (90) and EvaluateExtension (91) have the same fields
@@ -336,6 +339,8 @@ const POST: u8 = 123;
 const POST_REDIRECT: u8 = 124;
 const SELECT_FILE: u8 = 125;
 const SESSION_STORAGE: u8 = 126;
+const ENABLE_EXTERNAL: u8 = 127;
+const DISPATCH_EXTERNAL: u8 = 128;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -841,7 +846,7 @@ impl<'a> Reader<'a> {
         if self.read()? != MAGIC { return Err(Error::InvalidHeader); }
         if self.byte()? != direction as u8 { return Err(Error::WrongDirection); }
         let tag = self.byte()?;
-        if size > MAX_RESOURCE_PACKET && !matches!((direction, tag), (Direction::To, SET_IDENTITY)) {
+        if size > MAX_RESOURCE_PACKET && !matches!((direction, tag), (Direction::To, SET_IDENTITY | DISPATCH_EXTERNAL)) {
             return Err(Error::PacketTooLarge);
         }
         let id = NonZeroU64::new(u64::from_le_bytes(self.read()?)).ok_or(Error::ZeroId)?;
@@ -1007,6 +1012,15 @@ impl ToPage {
             Self::ExtensionResult { id, serial, json } => {
                 let mut out = header(Direction::To, EXTENSION_RESULT, *id, 6 + json.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
+                append_text(&mut out, json)?;
+                out
+            }
+            Self::EnableExternal { id } => header(Direction::To, ENABLE_EXTERNAL, *id, 0),
+            Self::DispatchExternal { id, serial, tab, url, json } => {
+                let mut out = header(Direction::To, DISPATCH_EXTERNAL, *id, 12 + url.len() + json.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.extend_from_slice(&tab.get().to_le_bytes());
+                append_text(&mut out, url)?;
                 append_text(&mut out, json)?;
                 out
             }
@@ -1264,6 +1278,10 @@ impl ToPage {
                 },
             },
             EXTENSION_RESULT => Self::ExtensionResult { id, serial: reader.serial()?, json: reader.text()? },
+            ENABLE_EXTERNAL => Self::EnableExternal { id },
+            DISPATCH_EXTERNAL => Self::DispatchExternal {
+                id, serial: reader.serial()?, tab: reader.serial()?, url: reader.text()?, json: reader.text()?,
+            },
             DISPATCH_EXTENSION | DISPATCH_CONNECT..=DISPATCH_DISCONNECT => Self::DispatchExtension {
                 id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), payload: reader.extension_payload(tag)?,
             },

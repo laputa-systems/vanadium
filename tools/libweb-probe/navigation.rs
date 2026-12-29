@@ -544,6 +544,32 @@ mod host_navigation {
         })
     }
 
+    /// # Safety
+    /// The activated worker lends both byte spans until this synchronous turn returns.
+    // SAFETY: service.cpp enters the worker context and declares this ABI.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_dispatch_external(
+        serial: u32, tab: u32, url: *const u8, url_len: usize, json: *const u8, json_len: usize,
+    ) -> bool {
+        use libjs_rust::api::PrimitiveString;
+        if serial == 0 || tab == 0 || tab > i32::MAX as u32 || url.is_null() || json.is_null()
+            || !(1..=4096).contains(&url_len) || !(1..=4096).contains(&json_len)
+        {
+            return false;
+        }
+        // SAFETY: the non-null address and message are borrowed only for this call.
+        let Ok(address) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(url, url_len) }) else { return false };
+        // SAFETY: same lifetime and validated bounds for the second span.
+        let Ok(message) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(json, json_len) }) else { return false };
+        deliver(0, |vm| {
+            let string = |s: &str| Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(s)));
+            let text = Root::new(vm, string(message));
+            let source = Root::new(vm, string(address));
+            [Value::from_f64(serial as f64), text.value(), Value::from_f64(tab as f64), Value::from_bool(false),
+                string("external"), source.value()]
+        })
+    }
+
     // SAFETY: service.cpp enters the activated worker's settings on this thread.
     #[unsafe(no_mangle)]
     extern "C" fn lb_dispatch_tab(tab: u32, window: u32, event: u8) -> bool {
@@ -586,7 +612,7 @@ mod host_navigation {
         let vm = Vm::of_this_thread();
         let settings = current_settings_object(vm);
         let Ok(install) = run_a_classic_script(vm, script, true, None) else { return false };
-        if !install.is_function() { return install.is_undefined(); }
+        if !install.is_function() { return slot != u8::MAX && install.is_undefined(); }
         let install = Root::new(vm, install);
         prepare_to_run_script(vm, &settings);
         fn bind<'a, F>(vm: &'a Vm, name: &str, length: i32, callback: F) -> Root<'a, Value>
@@ -600,7 +626,9 @@ mod host_navigation {
         let query = bind(vm, "queryActiveTab", 0, query_active_tab);
         let options = bind(vm, "openOptionsPage", 0, open_extension_options);
         let post = bind(vm, "postMessage", 3, post_extension);
-        let args = if slot == 0 {
+        let external = slot == u8::MAX;
+        let slot = if external { 0 } else { slot };
+        let args = if slot == 0 && !external {
             [storage.value(), query.value(), options.value(), post.value(), Value::from_i32(0)]
         } else {
             [Value::UNDEFINED, Value::UNDEFINED, Value::UNDEFINED, post.value(), Value::from_i32(slot.into())]
@@ -612,7 +640,7 @@ mod host_navigation {
                 entries.push((slot, CellRoot::new(value.as_object())));
                 true
             }),
-            Ok(value) => value.is_undefined(),
+            Ok(value) => !external && value.is_undefined(),
             Err(_) => false,
         };
         clean_up_after_running_script(vm, &settings);

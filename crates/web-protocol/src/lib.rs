@@ -216,6 +216,9 @@ const _: () = assert!(wire::HEADER + 1 + 2 + MAX_INSERT_TEXT <= MAX_RESOURCE_PAC
 const _: () = assert!(wire::HEADER + 8 + 1 + 4 + 2 + MAX_POST_PATH <= MAX_RESOURCE_PACKET);
 const MAX_BLOB_URL: usize = 2048;
 const MAX_FILENAME: usize = 255;
+/// Limit on a committed URL forwarded with a website message, in UTF-8 bytes.
+pub const MAX_EXTENSION_URL: usize = 4096;
+const _: () = assert!(wire::HEADER + 12 + MAX_EXTENSION_URL + MAX_WORKER_MESSAGE <= MAX_PACKET);
 const _: () = assert!(wire::HEADER + 4 + 4 + 2 + MAX_FILENAME <= MAX_PACKET);
 const _: () = assert!(wire::HEADER + 4 + 2 + MAX_BLOB_URL + 2 + MAX_FILENAME <= MAX_RESOURCE_PACKET);
 const _: () = assert!(MAX_RESOURCE_PACKET <= MAX_PACKET);
@@ -528,6 +531,9 @@ pub enum ToPage {
     /// the source and sends a basename and one sealed copy of the bytes.
     /// Expects [FromPage::Completed] or [FromPage::Failed].
     SelectFile { id: NonZeroU64, key: NonZeroU32, filename: String, bytes: u32 },
+    /// Before commit, enable the page's external messaging entry point.
+    /// The host checks the destination against this document on every send.
+    EnableExternal { id: NonZeroU64 },
     /// Install one main-world initialization script before commit. Supply
     /// a sealed UTF-16LE attachment, even if the script is empty.
     Preload { id: NonZeroU64, bytes: u32 },
@@ -554,6 +560,9 @@ pub enum ToPage {
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
     Socket { id: NonZeroU64, serial: NonZeroU64, event: SocketEvent },
+    /// Deliver a website's message to an installed worker. Only the browser
+    /// supplies the committed document address and tab number.
+    DispatchExternal { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, url: String, json: String },
     /// Dispatch to an installed worker. Only the browser can supply the
     /// top-level sender's tab number. A popup has no tab. Expects [FromPage::Completed].
     DispatchExtension {
@@ -822,7 +831,8 @@ impl ToPage {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::Retain { .. } | Self::CallFunction { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
-            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::ExtensionTab { .. } | Self::ExtensionResult { .. }
+            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::EnableExternal { .. } | Self::DispatchExternal { .. }
+            | Self::ExtensionTab { .. } | Self::ExtensionResult { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
             | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::DispatchExtension { .. }
@@ -848,7 +858,8 @@ impl ToPage {
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
-            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::ExtensionTab { id, .. } | Self::ExtensionResult { id, .. }
+            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. }
+            | Self::ExtensionTab { id, .. } | Self::ExtensionResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
@@ -961,7 +972,16 @@ impl ToPage {
                 validate_path(path)?;
                 attachment(*bytes, MAX_RESOURCE)
             }
-            Self::RemoteFrame { .. } | Self::WebLock { .. } => Ok(None),
+            Self::RemoteFrame { .. } | Self::WebLock { .. } | Self::EnableExternal { .. } => Ok(None),
+            Self::DispatchExternal { tab, url, json, .. } => {
+                if tab.get() > i32::MAX as u32 || json.is_empty() || url.chars().any(char::is_control)
+                    || !(url.starts_with("http://") || url.starts_with("https://"))
+                {
+                    return Err(Error::InvalidWorker);
+                }
+                if url.len() > MAX_EXTENSION_URL || json.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+                Ok(None)
+            }
             Self::ExtensionTab { tab, window, .. } => {
                 if tab.get().max(window.get()) > i32::MAX as u32 { return Err(Error::InvalidWorker); }
                 Ok(None)
@@ -1272,7 +1292,7 @@ impl FromPage {
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
-                | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
+                | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
                 | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. } | ToPage::SelectFile { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })
@@ -1297,7 +1317,7 @@ impl FromPage {
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
-            | (ToPage::Preload { .. } | ToPage::PreloadWorld { .. }, Self::Prepared { .. } | Self::Failed { .. })
+            | (ToPage::EnableExternal { .. } | ToPage::Preload { .. } | ToPage::PreloadWorld { .. }, Self::Prepared { .. } | Self::Failed { .. })
             | (ToPage::Title { .. }, Self::Title { .. } | Self::Failed { .. })
             | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Render { .. } | ToPage::Capture { .. }, Self::Failed { .. })

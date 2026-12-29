@@ -473,7 +473,7 @@ static bool execute_script(Web::DOM::Document& document, Utf16String source, uin
 {
     GC::Ptr<GC::Cell> realm;
 #ifdef LB_MANUAL_TICK
-    if (slot) {
+    if (slot && slot != LB_EXTERNAL_WORLD) {
         first_preload = active.worlds[slot - 1] == World::Empty;
         active.worlds[slot - 1] = World::Extension;
         realm = isolated_realm(document, slot);
@@ -522,7 +522,15 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload con
     auto remaining = max_script_units;
     for (size_t i = 0; i < count; ++i) {
 #ifdef LB_MANUAL_TICK
-        if (scripts[i].world > active.worlds.size())
+        if (scripts[i].world == LB_EXTERNAL_WORLD) {
+#    if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+            auto scheme = active.document->url().scheme();
+            if (i || (scheme != "http"sv && scheme != "https"sv))
+                return nullptr;
+#    else
+            return nullptr;
+#    endif
+        } else if (scripts[i].world > active.worlds.size())
 #else
         if (scripts[i].world)
 #endif
@@ -551,8 +559,11 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload con
         lb_begin_loading(*active.document);
     }
 #endif
-    for (size_t i = 0; i < count; ++i)
-        execute_script(*active.document, move(preloads[i]), scripts[i].world, i == 0);
+    for (size_t i = 0; i < count; ++i) {
+        auto ok = execute_script(*active.document, move(preloads[i]), scripts[i].world, i == 0);
+        if (!ok && scripts[i].world == LB_EXTERNAL_WORLD)
+            return nullptr;
+    }
     active.document->parse_html_from_a_string(input.value());
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     pump_requests(true);
@@ -1182,7 +1193,11 @@ bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span te
 {
     if (kind == LB_CONNECT || !is_open_page(page) || slot > page->worlds.size())
         return false;
-    if (slot ? page->worlds[slot - 1] != World::Extension : page->document->url().scheme() != "chrome-extension"sv)
+    if (slot && page->worlds[slot - 1] != World::Extension)
+        return false;
+    // A website has no slot-zero receiver unless its external preload ran.
+    if (!slot && page->document->url().scheme() != "chrome-extension"sv
+        && kind != LB_MESSAGE && kind != LB_UNANSWERED)
         return false;
     Web::HTML::TemporaryExecutionContext execution { page->document->relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
     return lb_dispatch_extension(slot, serial, 0, text.data, text.length, false, static_cast<uint8_t>(kind));

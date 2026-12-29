@@ -418,10 +418,26 @@ value must be ignored.
 The fourth callback posts a message. The first preload in each
 isolated extension world receives only this capability and its own
 slot. It may return a function for dispatch. The facade keeps a
-separate GC root per receiver until `lb_clear_extension`. Nothing is
-installed in a web page's main world. Run `navigation --extension-route`
+separate GC root per receiver until `lb_clear_extension`. An isolated
+injection alone never installs a receiver in the web page's main
+world. Run `navigation --extension-route`
 to check two scripts in the same world, dispatch after load and
 refusal of a reply to a different slot or the web page itself.
+
+A matching `externally_connectable` declaration lets the browser
+send `EnableExternal` before commit. On HTTP(S), the renderer then
+prepends its own `LB_EXTERNAL_WORLD` installer. Only the first
+preload may use this value. It receives the posting function,
+without storage, active-tab or options functions. Replies use
+slot zero. Ports and broadcasts are unavailable on this path.
+Run `navigation --external-message` for the pre-parse check.
+
+The host selects an authorized destination for the sending document.
+A `DispatchExternal` packet carries its own positive tab number and
+committed URL separately from the caller's JSON. The static worker
+receives these through `lb_external_message`. Run
+`navigation --extension-worker` for the worker dispatch check and
+the paired Manganese `extension-external` case for the full round trip.
 
 The browser selects a worker for that slot from its own record of
 injections at commit. Only the browser can send a

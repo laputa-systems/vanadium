@@ -620,6 +620,46 @@ fn named_ports_preserve_the_world_and_restrict_connections_to_documents() {
 }
 
 #[test]
+fn external_messaging_stays_separate_from_internal_worker_calls() {
+    let enable = ToPage::EnableExternal { id: ID };
+    let prepare = enable.encode().unwrap();
+    assert_eq!(prepare[4], 127);
+    assert_eq!(ToPage::decode(&prepare), Ok(enable.clone()));
+    assert_eq!(FromPage::Prepared { id: ID }.validate_reply(&enable), Ok(()));
+    assert!(FromPage::Completed { id: ID }.validate_reply(&enable).is_err());
+    assert!(FromPage::decode(&prepare).is_err());
+
+    let command = |tab, url: &str, json: &str| ToPage::DispatchExternal {
+        id: ID, serial: NonZeroU32::MIN, tab, url: url.to_owned(), json: json.to_owned(),
+    };
+    let tab = NonZeroU32::new(i32::MAX as u32).unwrap();
+    let url = "https://shop.example/menu";
+    let request = command(tab, url, "\"π\"");
+    let packet = request.encode().unwrap();
+    assert_eq!(packet[4], 128);
+    assert_eq!(ToPage::decode(&packet), Ok(request.clone()));
+    assert_eq!(FromPage::Completed { id: ID }.validate_reply(&request), Ok(()));
+    assert!(FromPage::decode(&packet).is_err());
+    corruptions(&packet, ToPage::decode);
+    for start in [13, 17] {
+        let mut bad = packet.clone();
+        bad[start..start + 4].fill(0);
+        assert_eq!(ToPage::decode(&bad), Err(Error::ZeroSerial));
+    }
+    for bad in [command(NonZeroU32::MAX, url, "1"), command(tab, url, ""),
+        command(tab, "chrome-extension://order/", "0"), command(tab, "http://shop/\n", "0")]
+    {
+        assert_eq!(bad.encode(), Err(Error::InvalidWorker));
+    }
+    let long = format!("http://{}", "x".repeat(MAX_EXTENSION_URL - 7));
+    let data = "0".repeat(MAX_WORKER_MESSAGE);
+    let full = command(tab, &long, &data);
+    assert_eq!(ToPage::decode(&full.encode().unwrap()), Ok(full));
+    assert_eq!(command(tab, &(long + "a"), "1").encode(), Err(Error::PacketTooLarge));
+    assert_eq!(command(tab, url, &(data + "0")).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn tab_notifications_have_distinct_host_only_tags_and_positive_ids() {
     let command = |tab, window, event| ToPage::ExtensionTab { id: ID, tab, window, event };
     let last = NonZeroU32::new(i32::MAX as u32).unwrap();
@@ -1081,7 +1121,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=128) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }

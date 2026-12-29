@@ -80,6 +80,13 @@ Use `navigation --extension-worker` for dispatch and teardown.
 The browser owns listener routing, identity, origin grants and
 revocation. Keep full installed-suite qualification open.
 
+**P2 website messages.** The [static facade](../tools/libweb-probe/README.md)
+accepts a browser-selected main-world messaging installer before
+parsing. Wire tags 127 and 128 separate enabling the API from
+delivery to an installed worker. Pair with Manganese's
+`extension-external` case. This covers top-level one-shot
+messages. External ports and subframe senders remain open.
+
 **P1 session storage.** The [binding](../tools/libweb-probe/services.rs)
 and page protocol distinguish the local and session areas. The
 host selects the top-level context. Pair the `navigation` test

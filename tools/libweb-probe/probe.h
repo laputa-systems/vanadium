@@ -269,6 +269,9 @@ bool lb_notify_tab(uint32_t tab, uint32_t window, enum lb_tab_event event);
 // or connection. Later events on the same port name just the worker's serial.
 enum lb_extension_kind { LB_MESSAGE, LB_CONNECT, LB_POST, LB_DISCONNECT, LB_UNANSWERED, LB_BROADCAST, LB_DOCUMENT_REPLY };
 bool lb_extension_request(uint32_t serial, uint32_t tab, struct lb_span text, enum lb_extension_kind);
+// For a website caller, deliver the browser's tab and committed URL separately
+// from the caller's JSON. Borrow both UTF-8 spans (1..4096 bytes) until return.
+bool lb_external_message(uint32_t serial, uint32_t tab, struct lb_span url, struct lb_span json);
 // Consume at most one script close request from this installed document.
 bool lb_take_popup_close(struct lb_page*);
 bool lb_extension_result(uint32_t serial, struct lb_span json);
@@ -303,6 +306,9 @@ int lb_step_dedicated(uint32_t* delay);
 
 // Slot zero runs in the page. Slots 1..32 select document-local wrapper
 // worlds on the static page. No slot conveys a browser permission.
+// Only the first preload on an HTTP(S) document may use LB_EXTERNAL_WORLD.
+// It installs the website messaging API in the main world before page scripts.
+enum { LB_EXTERNAL_WORLD = 255 };
 struct lb_preload {
     struct lb_span source;
     uint8_t world;
