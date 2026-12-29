@@ -105,6 +105,9 @@
 //! positive signed-range u32 tab.
 //! Only setters append data. Text uses u16-sized UTF-8 and color is four
 //! straight RGBA bytes.
+//! SetOffscreenClient (136) has a presence byte and, when set, a
+//! document ID and URL. ClientPost (137) carries a u32 attachment
+//! length. DeliverClient (138) adds the host's worker URL after it.
 //! Offscreen download (133) carries a worker serial, blob URL and basename.
 //! ReadExtensionBlob (134) carries only the URL. ExtensionBlob (135)
 //! returns a u32 attachment length. The browser owns the file name.
@@ -163,7 +166,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, OffscreenRequest, WebsiteSender,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, OffscreenClient, OffscreenRequest, WebsiteSender,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -355,6 +358,9 @@ const OFFSCREEN_CLOSE: u8 = 132;
 const OFFSCREEN_DOWNLOAD: u8 = 133;
 const READ_EXTENSION_BLOB: u8 = 134;
 const EXTENSION_BLOB: u8 = 135;
+const SET_OFFSCREEN_CLIENT: u8 = 136;
+const CLIENT_POST: u8 = 137;
+const DELIVER_CLIENT: u8 = 138;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1029,6 +1035,22 @@ impl ToPage {
                 append_text(&mut out, json)?;
                 out
             }
+            Self::SetOffscreenClient { id, client } => {
+                let len = 1 + client.as_ref().map_or(0, |c| 4 + c.document.as_str().len() + c.url.len());
+                let mut out = header(Direction::To, SET_OFFSCREEN_CLIENT, *id, len);
+                out.push(u8::from(client.is_some()));
+                if let Some(client) = client {
+                    append_text(&mut out, client.document.as_str())?;
+                    append_text(&mut out, &client.url)?;
+                }
+                out
+            }
+            Self::DeliverClient { id, source, bytes } => {
+                let mut out = header(Direction::To, DELIVER_CLIENT, *id, 6 + source.len());
+                out.extend_from_slice(&bytes.to_le_bytes());
+                append_text(&mut out, source)?;
+                out
+            }
             Self::ReadExtensionBlob { id, address } => {
                 let mut out = header(Direction::To, READ_EXTENSION_BLOB, *id, 2 + address.len());
                 append_text(&mut out, address)?;
@@ -1303,6 +1325,15 @@ impl ToPage {
                 },
             },
             EXTENSION_RESULT => Self::ExtensionResult { id, serial: reader.serial()?, json: reader.text()? },
+            SET_OFFSCREEN_CLIENT => Self::SetOffscreenClient {
+                id,
+                client: match reader.byte()? {
+                    0 => None,
+                    1 => Some(OffscreenClient { document: reader.text()?.try_into()?, url: reader.text()? }),
+                    _ => return Err(Error::InvalidWorker),
+                },
+            },
+            DELIVER_CLIENT => Self::DeliverClient { id, bytes: reader.number()?, source: reader.text()? },
             READ_EXTENSION_BLOB => Self::ReadExtensionBlob { id, address: reader.text()? },
             SENT_HEADERS => Self::SentHeaders { id, tab: reader.serial()?, details: reader.text()? },
             ENABLE_EXTERNAL => Self::EnableExternal { id },
@@ -1530,6 +1561,11 @@ impl FromPage {
                 out
             }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
+            Self::ClientPost { id, bytes } => {
+                let mut out = header(Direction::From, CLIENT_POST, id, 4);
+                out.extend_from_slice(&bytes.to_le_bytes());
+                out
+            }
             Self::ExtensionBlob { id, bytes } => {
                 let mut out = header(Direction::From, EXTENSION_BLOB, id, 4);
                 out.extend_from_slice(&bytes.to_le_bytes());
@@ -1567,7 +1603,7 @@ impl FromPage {
                     OffscreenRequest::Create(url) => append_text(&mut out, url)?,
                     OffscreenRequest::Download { address, filename } => {
                         append_text(&mut out, address)?;
-                        append_text(&mut out, filename)?;
+                        append_text(&mut out, filename.as_str())?;
                     }
                     OffscreenRequest::Contexts | OffscreenRequest::Close => {}
                 }
@@ -1755,6 +1791,7 @@ impl FromPage {
                 id, serial: reader.request_serial()?, content: reader.byte()?.try_into()?,
                 bytes: reader.number()?, reference: reader.text()?,
             },
+            CLIENT_POST => Self::ClientPost { id, bytes: reader.number()? },
             EXTENSION_BLOB => Self::ExtensionBlob { id, bytes: reader.number()? },
             DOWNLOAD => Self::Download { id, bytes: reader.number()?, address: reader.text()?, filename: reader.text()? },
             FRAME_POST => Self::RemoteFrame { id, action: FrameAction::Post(FrameMessage::parse(reader.payload()?)?) },
@@ -1794,7 +1831,7 @@ impl FromPage {
                     OFFSCREEN_CONTEXTS => OffscreenRequest::Contexts,
                     OFFSCREEN_CREATE => OffscreenRequest::Create(reader.text()?),
                     OFFSCREEN_CLOSE => OffscreenRequest::Close,
-                    _ => OffscreenRequest::Download { address: reader.text()?, filename: reader.text()? },
+                    _ => OffscreenRequest::Download { address: reader.text()?, filename: reader.text()?.try_into()? },
                 };
                 Self::Offscreen { id, serial, request }
             }

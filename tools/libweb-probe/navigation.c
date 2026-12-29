@@ -601,6 +601,15 @@ static int extension_worker(void)
     return 0;
 }
 
+static bool client_record(void* settings, struct lb_span source, struct lb_span origin, void* context, struct lb_span data)
+{
+    const char site[] = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+    ++*(unsigned*)context;
+    return settings && data.length == 3 && !memcmp(data.data, "tea", 3)
+        && origin.length == sizeof(site) - 1 && !memcmp(origin.data, site, origin.length)
+        && source.length == origin.length + 10 && !memcmp(source.data + origin.length, "/orders.js", 10);
+}
+
 static bool copy_receipt(void* context, const uint8_t* bytes, size_t size)
 {
     ++*(unsigned*)context;
@@ -632,6 +641,13 @@ static int extension_document(void)
     CHECK(lb_eval(page, INPUT("[location.origin, document.title, resourceWidth, imported].join('|')"), result, sizeof(result), &n) == 0);
     const char* expected = "chrome-extension://abcdefghijklmnopabcdefghijklmnop|Options|31|29";
     CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    unsigned deliveries = 0;
+    struct lb_span origin_worker = { INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/orders.js") };
+    struct lb_span foreign_worker = { INPUT("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/orders.js") };
+    struct lb_span body = { INPUT("tea") };
+    CHECK(!lb_client_message(page, foreign_worker, &deliveries, body, client_record));
+    CHECK(!lb_client_message(page, origin_worker, &deliveries, (struct lb_span){ 0 }, client_record));
+    CHECK(lb_client_message(page, origin_worker, &deliveries, body, client_record) && deliveries == 1);
     unsigned copies = 0;
     CHECK(lb_eval(page, INPUT("globalThis.receipt=URL.createObjectURL(new Blob([new Uint8Array([1,0,255])]))"), result, sizeof(result), &n) == 0);
     CHECK(n && n <= sizeof(result));

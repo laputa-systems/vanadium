@@ -87,8 +87,11 @@ the grant and owns the hidden process. Use the paired
 and teardown without a tab. Workers can also request a download
 from a local blob. The host asks the owning document to read it,
 checks the response and controls publication. Use the paired
-`downloads.py --extension` check. Transfer of archive bytes from
-the service worker to the offscreen document remains open.
+`downloads.py --extension` check. The host can expose the live
+document to its installed worker and route a structured clone
+with a transferred port. Exercise that path with the production
+helper in `downloads.py --onefile`. This covers one hidden client
+per installed package. General service worker clients remain open.
 
 **P2 request observation.** Tag 129 carries a browser-built request
 notification into the active extension worker. The paired

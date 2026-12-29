@@ -439,6 +439,23 @@ lb_registration lb_take_service_state()
     return exchange(agent.report, LB_SERVICE_IDLE);
 }
 
+bool lb_client_message(lb_page* page, lb_span source, void* channel, lb_span data, lb_client_receive receive)
+{
+    auto* document = open_document(page);
+    if (!document || !installed_origin(document->url()) || !source.data || !source.length || source.length > 4096
+        || !channel || !data.data || !data.length || data.length > (16u << 20) || !receive)
+        return false;
+    StringView address { source.data, source.length };
+    auto script = URL::Parser::basic_parse(address);
+    if (!script.has_value() || !installed_origin(*script) || !document->origin().is_same_origin(script->origin())
+        || script->fragment().has_value() || script->query().has_value() || script->serialize() != address)
+        return false;
+    auto& settings = document->relevant_settings_object();
+    auto origin = document->origin().serialize();
+    Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    return receive(&settings, source, { origin.bytes().data(), origin.bytes().size() }, channel, data);
+}
+
 bool lb_service_message(void* channel, lb_span data, lb_service_receive receive)
 {
     if (!agent.scope || agent.failed || agent.descriptor.state != State::Activated || installed_origin(agent.url)

@@ -489,6 +489,20 @@ owned by that document's settings object. Return its bytes in
 or report a resource failure. The cap is 16 MiB. The engine
 neither chooses a directory nor writes the file.
 
+For the installed worker, `SetOffscreenClient` (136) replaces or
+clears the live window snapshot. Its document identifier and URL
+come from the browser. A worker may send a sealed structured clone
+in `ClientPost` (137), with a limit of 16 MiB. Only the host chooses
+the recipient. Drop a post if its original document has gone away.
+`DeliverClient` (138) gives the recipient the browser's worker URL
+and clone. `lb_client_message` checks a canonical same-origin
+extension URL and lends the document's settings object to the
+receiver for the call. Replies on the transferred port use the
+ordinary worker message limit. Keep that channel private to the
+sending worker and document. Run `navigation --extension-worker`
+and the paired `downloads.py --onefile` check with the installed
+helper and a transferred buffer.
+
 The host can send an activated extension worker `SentHeaders`
 with a positive tab number and up to 4096 bytes of request details.
 `lb_notify_headers` borrows this browser-built record for one

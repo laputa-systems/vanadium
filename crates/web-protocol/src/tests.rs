@@ -455,11 +455,53 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
 }
 
 #[test]
+fn client_posts_have_no_destination_and_require_a_sealed_body() {
+    let url = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/helper.html";
+    let document = "11ff2244-0000-0000-9a02-313131313131";
+    let update = |name: &str, url: &str| ToPage::SetOffscreenClient {
+        id: ID, client: Some(OffscreenClient { document: ClientId::try_from(name.to_owned()).unwrap(), url: url.into() }),
+    };
+    let deliver = |source: &str, bytes| ToPage::DeliverClient { id: ID, source: source.into(), bytes };
+    let post = |bytes| FromPage::ClientPost { id: ID, bytes };
+    for command in [update(document, url), ToPage::SetOffscreenClient { id: ID, client: None }, deliver(url, 1)] {
+        let body = command.encode().unwrap();
+        assert_eq!(body[4], if matches!(command, ToPage::SetOffscreenClient { .. }) { 136 } else { 138 });
+        assert_eq!(ToPage::decode(&body), Ok(command.clone()));
+        corruptions(&body, ToPage::decode);
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&command), Ok(()));
+        assert_eq!(post(1).validate_reply(&command), Err(Error::UnexpectedReply));
+    }
+    for len in [1, MAX_RESOURCE as u32] {
+        let message = post(len);
+        let body = message.encode().unwrap();
+        assert_eq!(body[4], 137);
+        assert_eq!(FromPage::decode(&body), Ok(message.clone()));
+        corruptions(&body, FromPage::decode);
+        assert_eq!(message.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+        assert_eq!(message.attachment_len(), Ok(Some(len as usize)));
+        assert_eq!(deliver(url, len).attachment_len(), Ok(Some(len as usize)));
+    }
+    for len in [0, MAX_RESOURCE as u32 + 1] {
+        assert!(post(len).encode().is_err());
+        assert!(deliver(url, len).encode().is_err());
+    }
+    assert_eq!(ClientId::try_from("bad id".to_owned()), Err(Error::InvalidWorker));
+    let mut invalid = update(document, url).encode().unwrap();
+    let start = invalid.windows(document.len()).position(|v| v == document.as_bytes()).unwrap();
+    invalid[start] = b'z';
+    assert_eq!(ToPage::decode(&invalid), Err(Error::InvalidWorker));
+    for address in ["https://site.test/x", "chrome-extension://example/x", &format!("{url}?foreign")] {
+        assert!(update(document, address).encode().is_err());
+        assert!(deliver(address, 1).encode().is_err());
+    }
+}
+
+#[test]
 fn offscreen_download_keeps_the_destination_in_the_browser() {
     let address = "blob:chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/a0-b5";
     let save = |address: &str, filename: &str| FromPage::Offscreen {
         id: ID, serial: NonZeroU32::MIN,
-        request: OffscreenRequest::Download { address: address.into(), filename: filename.into() },
+        request: OffscreenRequest::Download { address: address.into(), filename: DownloadName::try_from(filename.to_owned()).unwrap() },
     };
     let load = |url: &str| ToPage::ReadExtensionBlob { id: ID, address: url.into() };
     let offer = save(address, "資料.html");
@@ -491,8 +533,12 @@ fn offscreen_download_keeps_the_destination_in_the_browser() {
         assert_eq!(save(invalid, "tea.txt").encode(), Err(Error::InvalidReference));
     }
     for name in ["", "/name", ".hidden", "folder/name", "../tea.html", "a\nb"] {
-        assert_eq!(save(address, name).encode(), Err(Error::InvalidReference));
+        assert_eq!(DownloadName::try_from(name.to_owned()), Err(Error::InvalidReference));
     }
+    let mut invalid = save(address, "tea.txt").encode().unwrap();
+    let index = invalid.len() - 7;
+    invalid[index] = b'/';
+    assert_eq!(FromPage::decode(&invalid), Err(Error::InvalidReference));
 }
 
 #[test]
@@ -1209,11 +1255,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

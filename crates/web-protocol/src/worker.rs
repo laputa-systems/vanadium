@@ -31,13 +31,70 @@ pub enum ExtensionAction {
     SetBadgeBackground([u8; 4]),
 }
 
+/// A browser-issued document UUID. Reopening a document changes its ID.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ClientId(String);
+
+impl ClientId {
+    pub fn as_str(&self) -> &str { &self.0 }
+}
+
+impl TryFrom<String> for ClientId {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Error> {
+        if value.len() != 36 || !value.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+        }) {
+            return Err(Error::InvalidWorker);
+        }
+        Ok(Self(value))
+    }
+}
+
+/// A live offscreen window exposed to its package's service worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OffscreenClient {
+    pub document: ClientId,
+    pub url: String,
+}
+
+pub(super) fn check_extension_address(url: &str) -> Result<(), Error> {
+    let Some((package, path)) = url.strip_prefix("chrome-extension://").and_then(|s| s.split_once('/'))
+        else { return Err(Error::InvalidWorker); };
+    if url.len() > MAX_WORKER_MESSAGE || package.len() != 32 || !package.bytes().all(|b| (b'a'..=b'p').contains(&b))
+        || path.is_empty() || path.contains(['#', '?', '\\']) || path.chars().any(char::is_control)
+    {
+        return Err(Error::InvalidWorker);
+    }
+    Ok(())
+}
+
+/// A single filename proposed by an extension, never a filesystem path.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DownloadName(String);
+
+impl DownloadName {
+    pub fn as_str(&self) -> &str { &self.0 }
+    pub fn into_string(self) -> String { self.0 }
+}
+
+impl TryFrom<String> for DownloadName {
+    type Error = Error;
+
+    fn try_from(value: String) -> Result<Self, Error> {
+        crate::validate_filename(&value)?;
+        Ok(Self(value))
+    }
+}
+
 /// Commands from a service worker for its package's single offscreen document.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OffscreenRequest {
     Contexts,
     Create(String),
     Close,
-    Download { address: String, filename: String },
+    Download { address: String, filename: DownloadName },
 }
 
 /// Operations on the browser's tab strip from a live installed worker.

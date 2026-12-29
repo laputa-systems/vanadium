@@ -165,7 +165,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenRequest, WebsiteSender, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -555,11 +555,15 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Offscreen], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Offscreen], [FromPage::ClientPost], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
     Socket { id: NonZeroU64, serial: NonZeroU64, event: SocketEvent },
+    /// Replace the installed worker's single offscreen window snapshot, or revoke it.
+    SetOffscreenClient { id: NonZeroU64, client: Option<OffscreenClient> },
+    /// Deliver a structured clone from the browser-authenticated worker to its offscreen client.
+    DeliverClient { id: NonZeroU64, source: String, bytes: u32 },
     /// Request a local blob from the extension document that created it.
     ReadExtensionBlob { id: NonZeroU64, address: String },
     /// Notify an observing extension worker of an outgoing request. The
@@ -717,6 +721,9 @@ pub enum FromPage {
     /// The current document requested a close. The browser may close
     /// only the caller's own live extension popup.
     ClosePopup { id: NonZeroU64 },
+    /// A structured clone for this worker's current offscreen client.
+    /// The worker cannot supply a routing address or transfer a descriptor.
+    ClientPost { id: NonZeroU64, bytes: u32 },
     /// Return a sealed attachment only in response to [ToPage::ReadExtensionBlob].
     ExtensionBlob { id: NonZeroU64, bytes: u32 },
     /// Offer local blob bytes. The browser checks origin and policy and owns the destination.
@@ -799,6 +806,11 @@ fn frame_bytes(width: u32, height: u32) -> Result<usize, Error> {
     usize::try_from(area * 4).map_err(|_| Error::InvalidDimensions)
 }
 
+fn client_record(bytes: u32) -> Result<Option<usize>, Error> {
+    if bytes == 0 { return Err(Error::InvalidWorker); }
+    attachment(bytes, MAX_RESOURCE)
+}
+
 fn validate_extension_blob(address: &str) -> Result<(), Error> {
     let Some((id, token)) = address.strip_prefix("blob:chrome-extension://").and_then(|s| s.split_once('/'))
         else { return Err(Error::InvalidReference); };
@@ -879,6 +891,7 @@ impl ToPage {
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
             | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. } | Self::SentHeaders { id, .. } | Self::ReadExtensionBlob { id, .. }
+            | Self::SetOffscreenClient { id, .. } | Self::DeliverClient { id, .. }
             | Self::ExtensionTab { id, .. } | Self::ExtensionResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
@@ -993,6 +1006,14 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::RemoteFrame { .. } | Self::WebLock { .. } | Self::EnableExternal { .. } => Ok(None),
+            Self::SetOffscreenClient { client, .. } => {
+                if let Some(client) = client { worker::check_extension_address(&client.url)?; }
+                Ok(None)
+            }
+            Self::DeliverClient { source, bytes, .. } => {
+                worker::check_extension_address(source)?;
+                client_record(*bytes)
+            }
             Self::ReadExtensionBlob { address, .. } => validate_extension_blob(address).map(|()| None),
             Self::SentHeaders { tab, details, .. } => {
                 if tab.get() > i32::MAX as u32 || details.is_empty() { return Err(Error::InvalidWorker); }
@@ -1085,7 +1106,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Offscreen { id, .. } | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
             | Self::Request { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
-            | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::ClientPost { id, .. } | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
@@ -1188,8 +1209,7 @@ impl FromPage {
                 if *x >= frame::MAX_FRAME_AXIS || *y >= frame::MAX_FRAME_AXIS { return Err(Error::InvalidFrame); }
                 Ok(None)
             }
-            Self::Offscreen { request: OffscreenRequest::Download { address, filename }, .. } => {
-                validate_filename(filename)?;
+            Self::Offscreen { request: OffscreenRequest::Download { address, .. }, .. } => {
                 validate_extension_blob(address).map(|()| None)
             }
             Self::Offscreen { request: OffscreenRequest::Create(url), .. }
@@ -1225,6 +1245,7 @@ impl FromPage {
             Self::Worker { action, .. } => action.check().map(|()| None),
             Self::Socket { action, .. } => action.check().map(|()| None),
             Self::Navigate { reference, .. } => validate_relative_url(reference).map(|()| None),
+            Self::ClientPost { bytes, .. } => client_record(*bytes),
             Self::ExtensionBlob { bytes, .. } => attachment(*bytes, MAX_RESOURCE),
             Self::Download { address, filename, bytes, .. } => {
                 validate_filename(filename)?;
@@ -1317,9 +1338,10 @@ impl FromPage {
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
-                | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::Offscreen { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
+                | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::Offscreen { .. } | Self::ClientPost { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
+                | ToPage::SetOffscreenClient { .. } | ToPage::DeliverClient { .. }
                 | ToPage::SentHeaders { .. } | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
                 | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. } | ToPage::SelectFile { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })

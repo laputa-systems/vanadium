@@ -56,6 +56,11 @@ void bind_service_scope(Web::HTML::WorkerGlobalScope& scope, Web::HTML::MessageP
     worker.relay = relay;
 }
 
+void* lb_worker_relay()
+{
+    return worker.relay.ptr();
+}
+
 void* lb_run_dedicated(lb_span address, lb_span label, lb_span environment, lb_span source, bool module)
 {
     if (!worker.page || worker.scope || !address.data || !environment.data || !source.data

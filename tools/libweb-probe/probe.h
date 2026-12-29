@@ -296,12 +296,19 @@ void lb_clear_extension(void);
 typedef bool (*lb_service_receive)(void* settings, void* global, struct lb_span id, struct lb_span url, void const* origin, void* channel, struct lb_span data);
 bool lb_service_message(void* channel, struct lb_span data, lb_service_receive receive);
 
+// The caller selects the live extension document. The callback borrows its
+// settings, the same-origin worker URL, the serialized origin and record.
+typedef bool (*lb_client_receive)(void* settings, struct lb_span source, struct lb_span origin, void* channel, struct lb_span data);
+bool lb_client_message(struct lb_page*, struct lb_span source, void* channel, struct lb_span data, lb_client_receive receive);
+
 // Static dedicated-worker role, mutually exclusive with lb_initialize.
 // Initialize once before confinement. Then borrow a verified HTTP address,
 // a descriptor-free owner snapshot and UTF-8 entry script for one call.
 // The returned opaque relay port stays rooted for the life of this process.
 // A null port indicates failure. Never start a second agent in this process.
 int lb_initialize_dedicated(void);
+// Borrow the current worker's GC-rooted port on its owning thread.
+void* lb_worker_relay(void);
 void* lb_run_dedicated(struct lb_span address, struct lb_span name, struct lb_span environment, struct lb_span source, bool module);
 // Same borrowed value sink as lb_inspect. Its only realm is this worker's.
 int lb_inspect_dedicated(const uint8_t* source, size_t length, void* context, lb_emit);
