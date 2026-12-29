@@ -20,11 +20,17 @@ mode `include` without sending cookies. Keep the host's GET
 credential-free. The [local read](../tools/libweb-probe/README.md) for a worker GET
 with a caller-supplied Authorization header now uses its own request
 type. Do not forward the header or let a local read reach the network.
-The installed Organizer read three synthetic chats and opened a filtered
-preview in Tinyland and headless development builds. Replay that check
-and a listener control with both static runtimes before promotion.
+The [installed Organizer](https://github.com/laputa-systems/manganese/commit/2ff9dd98eefec94cfd538fed414b5dfebd696bf7)
+read three synthetic chats and opened a filtered preview in Tinyland
+and headless builds on both static runtimes. A listener verified that
+the browser kept the read local.
 Manganese [exercised the installed thread archive](https://github.com/laputa-systems/manganese/commit/3258b5aa729ae8bf57a0e8dcf90c037e57b08b36)
 with the pinned worker, local replies and a real download.
+
+**Local images.** The [page facade](../tools/libweb-probe/README.md)
+restores the JPEG or PNG content type from the image signature.
+Keep the existing synchronous, borrowed decoder input and sealed
+pixel file. Qualify real JPEG pixels and rejected input in Manganese.
 
 **Appliance HTTP.** The [embedded facade](../tools/libweb-probe/README.md#relayed-http-documents)
 now accepts a distinct browser message for top-level HTTP responses

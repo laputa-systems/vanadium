@@ -70,7 +70,7 @@ struct ModuleWorker {
 };
 Optional<ModuleWorker> module_worker;
 bool image_unavailable;
-lb_decode_png decode_png;
+lb_decode_image decode_image;
 CanvasCallbacks canvas;
 #endif
 
@@ -243,9 +243,18 @@ public:
             }
             fetched_resource = true;
             auto fields = HTTP::HeaderList::create();
-            if (image)
-                fields->append({ "Content-Type", "image/png" });
-            else if (kind == LB_STYLE)
+            if (image) {
+                static constexpr uint8_t png[] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
+                static constexpr uint8_t jpeg[] = { 0xff, 0xd8, 0xff };
+                if (body->bytes().starts_with(png))
+                    fields->append({ "Content-Type", "image/png" });
+                else if (body->bytes().starts_with(jpeg))
+                    fields->append({ "Content-Type", "image/jpeg" });
+                else {
+                    complete(false, {}, "unknown image type"sv, {});
+                    return nullptr;
+                }
+            } else if (kind == LB_STYLE)
                 fields->append({ "Content-Type", "text/css;charset=utf-8" });
             else
                 fields->append({ "Content-Type", "text/javascript;charset=utf-8" });
@@ -572,22 +581,22 @@ bool lb_install_canvas(lb_blank_pixels blank, lb_encode_jpeg encode)
     return true;
 }
 
-bool lb_install_image_decoder(lb_decode_png decode)
+bool lb_install_image_decoder(lb_decode_image decode)
 {
-    if (!decode || decode_png || allowed_origin.has_value())
+    if (!decode || decode_image || allowed_origin.has_value())
         return false;
-    decode_png = decode;
+    decode_image = decode;
     return true;
 }
 
 extern "C" void* lb_local_image(uint8_t const* bytes, size_t size)
 {
     auto guard = ArmedScopeGuard([] { image_unavailable = true; });
-    if (!bytes || !size || !decode_png)
+    if (!bytes || !size || !decode_image)
         return nullptr;
     uint32_t width = 0;
     uint32_t height = 0;
-    int fd = decode_png(bytes, size, &width, &height);
+    int fd = decode_image(bytes, size, &width, &height);
     if (fd < 0)
         return nullptr;
     auto handle = Core::Handle::adopt(fd);

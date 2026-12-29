@@ -275,9 +275,14 @@ Both static `requests` runs check the rejected bytes for an HTTPS
 URL with a query and fragment and a 4,096-byte HTTP URL on another
 loopback port. Neither a 4,097-byte address nor a URL with a username
 reaches the hook.
-All four images finish with no intrinsic width.
+Two same-origin requests supply a truncated JPEG and an unknown
+signature. Only the JPEG reaches an installed decoder. All six images
+finish with no intrinsic width.
 
-For a single PNG the page calls the installed Rust decoder synchronously
+For a single PNG or JPEG the host checks the MIME type against the
+body. The resource callback carries only bytes, so the facade restores
+the type from the signature and rejects other formats. The page calls
+the installed Rust decoder synchronously
 and lends it the encoded bytes. A successful call transfers a local,
 size-sealed pixel file. The facade maps it as straight RGBA and hands
 one owned frame to [LibWeb's local binding](local-image.rs). The
@@ -293,8 +298,9 @@ Manganese's `oracle/harness/engine-page/replay.sh --static` appends
 of the interface. The standalone C request checks reject missing,
 duplicate and late registration. Run Manganese's `journey.py --case png`
 with the resulting browser to test real PNG and indexed pixels, bad
-bytes, MIME mismatches and missing responses. Vanadium's Cargo tests
-alone do not build the donor bindings.
+bytes, MIME mismatches and missing responses. Use `--case jpeg-image`
+for a baseline JPEG and a solid reference frame. Vanadium's Cargo
+tests alone do not build the donor bindings.
 
 On Threadripper use the same system-allocator checkout and wrappers as
 for local replay. This Linux build uses GNU patch (verified with 2.8.1)

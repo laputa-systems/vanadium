@@ -125,7 +125,7 @@ bool lb_install_services(lb_send);
 // It handles same-origin requests through lb_take_request below. For
 // parser resources, call the sink once synchronously and return its result,
 // or return false on failure. Styles and scripts require UTF-8. Images carry
-// a complete PNG in the static page. An absolute HTTP(S) image URL is a
+// a complete PNG or JPEG in the static page. An absolute HTTP(S) URL is a
 // refused parser request for observation only. Its sink rejects all bytes,
 // even when the host continues the request. For a child document the callback
 // receives the serialized path and optional query and returns UTF-8 HTML.
@@ -139,8 +139,8 @@ bool lb_install_resources(lb_fetch);
 // Static page only. Decode synchronously without reentering the page. Borrow
 // the input for this call. Transfer a size-sealed, non-executable local file
 // with width * height * 4 straight RGBA bytes, or return -1 on failure.
-typedef int (*lb_decode_png)(const uint8_t*, size_t, uint32_t* width, uint32_t* height);
-bool lb_install_image_decoder(lb_decode_png);
+typedef int (*lb_decode_image)(const uint8_t*, size_t, uint32_t* width, uint32_t* height);
+bool lb_install_image_decoder(lb_decode_image);
 
 // Return a newly zeroed local pixel file of exactly the
 // requested byte length with the same size and execution seals, or -1.
