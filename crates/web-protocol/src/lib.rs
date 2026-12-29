@@ -205,9 +205,13 @@ pub const MAX_LISTENERS: u32 = i32::MAX as u32;
 pub const MAX_HEAP_BYTES: u32 = 512 << 20;
 /// Maximum area of a frame at scale one.
 pub const MAX_PIXELS: usize = 2_097_152;
+/// A page supplies ten milliseconds of 48 kHz signed 16-bit little-endian
+/// stereo PCM, left sample first in each frame.
+pub const AUDIO_BYTES: usize = 480 * 2 * 2;
 /// Largest packet, including its header and excluding sealed attachments.
 pub const MAX_PACKET: usize = wire::HEADER + identity::MAX_PAYLOAD;
 const MAX_RESOURCE_PACKET: usize = wire::HEADER + 4 + 4 + 2 + MAX_PATH;
+const _: () = assert!(wire::HEADER + 4 + AUDIO_BYTES <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_SOCKET_MESSAGE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_WORKER_MESSAGE <= MAX_RESOURCE_PACKET);
@@ -560,7 +564,7 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Notify], [FromPage::Offscreen], [FromPage::ClientPost], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Notify], [FromPage::Offscreen], [FromPage::ClientPost], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle], [FromPage::Audio] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
@@ -761,6 +765,9 @@ pub enum FromPage {
     /// a relative delay. This replaces any earlier hint for this document.
     /// The browser owns the clock, coalesces hints and may defer background work.
     WakeAfter { id: NonZeroU64, milliseconds: NonZeroU32 },
+    /// One block of mixed samples with the next wake hint, as in [FromPage::WakeAfter].
+    /// The browser decides whether this document may play sound and chooses the device.
+    Audio { id: NonZeroU64, milliseconds: NonZeroU32, pcm: Box<[u8; AUDIO_BYTES]> },
     /// Acknowledge [ToPage::Response], [ToPage::NetworkError], [ToPage::Socket], [ToPage::Worker], [ToPage::WebLock] or [ToPage::RemoteFrame].
     Completed { id: NonZeroU64 },
     /// Echo the serial from [`ToPage::CheckRequest`] with the current state.
@@ -1132,7 +1139,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Offscreen { id, .. } | Self::Notify { id, .. } | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
             | Self::Request { id, .. } | Self::InterceptExtensionRead { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
-            | Self::ClientPost { id, .. } | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::ClientPost { id, .. } | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::Audio { id, .. } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
@@ -1200,7 +1207,7 @@ impl FromPage {
             Self::Failed { .. } | Self::Stopped { .. } | Self::Prepared { .. } | Self::Executed { .. }
             | Self::WorldCreated { .. }
             | Self::MouseProcessed { .. } | Self::WheelProcessed { .. } | Self::KeyboardProcessed { .. }
-            | Self::Idle { .. } | Self::ClosePopup { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
+            | Self::Idle { .. } | Self::ClosePopup { .. } | Self::Audio { .. } | Self::WakeAfter { .. } | Self::Completed { .. }
             | Self::RequestState { .. } | Self::GarbageCollected { .. } | Self::IdentitySet { .. }
             | Self::Retained { .. } | Self::ObjectReleased { .. }
             | Self::Emulated { .. } | Self::EvaluationPending { .. } | Self::EvaluationCanceled { .. }
@@ -1372,7 +1379,7 @@ impl FromPage {
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::InterceptExtensionRead { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::Offscreen { .. } | Self::Notify { .. } | Self::ClientPost { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
-                | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
+                | Self::Idle { .. } | Self::Audio { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
                 | ToPage::SetOffscreenClient { .. } | ToPage::DeliverClient { .. }
                 | ToPage::SentHeaders { .. } | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }

@@ -44,7 +44,9 @@
 //! A remote hit instead returns FrameInput (88), two child-local u32
 //! coordinates. It is valid only in reply to Mouse or Wheel.
 //! TakeRequest, Idle and Completed have no payload. WakeAfter carries one
-//! nonzero u32 delay in milliseconds. Request carries a nonzero
+//! nonzero u32 delay in milliseconds. Audio (146) carries the same
+//! delay followed by exactly [crate::AUDIO_BYTES] inline bytes.
+//! Request carries a nonzero
 //! u64 serial and a u16-length UTF-8 reference. Tags 16 (fetch), 45 (style),
 //! 46 (script) and 143 (local extension read) use the same layout.
 //! NetworkError carries only that serial. Response adds a u16 status
@@ -375,6 +377,7 @@ const JSON_RESPONSE: u8 = 142;
 const INTERCEPT_EXTENSION_READ: u8 = 143;
 const NOTIFY: u8 = 144;
 const WRITE_CLIPBOARD: u8 = 145;
+const AUDIO: u8 = 146;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1542,6 +1545,12 @@ impl FromPage {
             Self::ClosePopup { id } => header(Direction::From, CLOSE_POPUP, id, 0),
             Self::Idle { id } => header(Direction::From, IDLE, id, 0),
             Self::WakeAfter { id, milliseconds } => word(Direction::From, WAKE_AFTER, id, milliseconds.get()),
+            Self::Audio { id, milliseconds, ref pcm } => {
+                let mut out = header(Direction::From, AUDIO, id, 4 + pcm.len());
+                out.extend_from_slice(&milliseconds.get().to_le_bytes());
+                out.extend_from_slice(pcm.as_slice());
+                out
+            }
             Self::HitTest { id, node } => word(Direction::From, HIT, id, node.map_or(0, NonZeroU32::get)),
             Self::ClientRects { id, bytes } => word(Direction::From, RECTS, id, bytes),
             Self::ContentQuads { id, bytes } => word(Direction::From, CONTENT_QUADS, id, bytes),
@@ -1865,6 +1874,11 @@ impl FromPage {
             CLOSE_POPUP => Self::ClosePopup { id },
             IDLE => Self::Idle { id },
             WAKE_AFTER => Self::WakeAfter { id, milliseconds: NonZeroU32::new(reader.number()?).ok_or(Error::ZeroWakeDelay)? },
+            AUDIO => Self::Audio {
+                id,
+                milliseconds: NonZeroU32::new(reader.number()?).ok_or(Error::ZeroWakeDelay)?,
+                pcm: Box::new(reader.read()?),
+            },
             HIT => Self::HitTest { id, node: NonZeroU32::new(reader.number()?) },
             RECTS => Self::ClientRects { id, bytes: reader.number()? },
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },

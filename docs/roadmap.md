@@ -4,6 +4,12 @@
 
 **2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) selected the embedded Ladybird engine for integration. Keep this repository's working engine as the control. The 12 builtin units stay parked even when `make next` lists them.
 
+**Real-time Web Audio.** The [page mixer](../tools/libweb-probe/README.md#live-web-audio)
+can return one stereo block with its next wake deadline. The host
+chooses whether to play it. Rebuild both sides before enabling
+the trial. Check suspend, resume, completion and close in both
+window modes, then check the samples on the guest sound device.
+
 **Clipboard requests.** The [isolated world](../tools/libweb-probe/README.md)
 can request one plain text copy on its own reply channel.
 Require a browser check of the extension, the active document and

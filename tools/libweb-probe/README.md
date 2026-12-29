@@ -11,6 +11,27 @@ and a host callback to deliver an asynchronous response to Fetch.
 Its event loop, origin setup and resource requirements differ from
 the default probe below.
 
+## Live Web Audio
+
+In the Manganese static trial, apply its `realtime-audio.patch` and
+append [audio.rs](audio.rs) to LibWeb's `realtime_audio_renderer.rs`.
+The patch keeps the graph and rate conversion on the page thread.
+The mixer holds weak references to the renderers. Suspension stops
+that context's clock. With no active contexts there is no audio
+deadline. A late poll advances one block and skips missed deadlines.
+
+Call `lb_poll_audio` from the event loop with a 1,920-byte buffer
+and a separate millisecond delay. Zero means no existing deadline.
+The mixer shortens that delay when it has work. It returns 1 for a
+filled block, 0 for no block or -1 for an invalid buffer. Only
+`TakeRequest` can receive an `Audio` reply. It contains the request
+ID, a nonzero delay and 480 stereo frames of signed little-endian
+16-bit PCM at 48 kHz. No handle changes hands. Update both peers
+together and run Manganese's `journey.py --case realtime-audio`.
+Output policy and access to a sound device belong to the browser.
+
+## Standalone probe
+
 On Threadripper, set `LADYBIRD` to the absolute checkout path. From this
 worktree with its scratch directory in place, run
 

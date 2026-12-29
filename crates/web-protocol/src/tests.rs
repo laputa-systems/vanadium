@@ -1328,6 +1328,31 @@ fn a_wake_hint_requires_a_positive_delay_and_an_outstanding_poll() {
 }
 
 #[test]
+fn audio_is_one_inline_stereo_block_for_an_outstanding_poll() {
+    let mut pcm = Box::new([0; AUDIO_BYTES]);
+    pcm[..4].copy_from_slice(&[0, 128, 255, 127]);
+    pcm[AUDIO_BYTES - 1] = 41;
+    let block = FromPage::Audio { id: ID, milliseconds: NonZeroU32::new(7).unwrap(), pcm };
+    let mut packet = block.encode().unwrap();
+    assert_eq!(packet[4], 146);
+    assert_eq!(packet.len(), 13 + 4 + 1920);
+    assert_eq!(packet[13..21], [7, 0, 0, 0, 0, 128, 255, 127]);
+    assert_eq!(packet.last(), Some(&41));
+    assert_eq!(FromPage::decode(&packet), Ok(block.clone()));
+    assert_eq!(block.attachment_len(), Ok(None));
+    assert_eq!(block.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+    let other = NonZeroU64::new(2).unwrap();
+    assert_eq!(block.validate_reply(&ToPage::TakeRequest { id: other }), Err(Error::UnexpectedReply));
+    assert_eq!(block.validate_reply(&ToPage::Stop { id: ID }), Err(Error::UnexpectedReply));
+    assert_eq!(FromPage::decode(&packet[..packet.len() - 1]), Err(Error::Truncated));
+    packet.push(0);
+    assert_eq!(FromPage::decode(&packet), Err(Error::TrailingData));
+    packet.pop();
+    packet[13] = 0;
+    assert_eq!(FromPage::decode(&packet), Err(Error::ZeroWakeDelay));
+}
+
+#[test]
 fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut request = ToPage::Stop { id: ID }.encode().unwrap();
     let mut reply = FromPage::Stopped { id: ID }.encode().unwrap();
@@ -1348,7 +1373,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=145) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=146) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
