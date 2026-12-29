@@ -275,11 +275,12 @@ Both static `requests` runs check the rejected bytes for an HTTPS
 URL with a query and fragment and a 4,096-byte HTTP URL on another
 loopback port. Neither a 4,097-byte address nor a URL with a username
 reaches the hook.
-Two same-origin requests supply a truncated JPEG and an unknown
-signature. Only the JPEG reaches an installed decoder. All six images
+Three same-origin requests supply truncated JPEG and WebP files and
+an unknown signature. Only the two recognized formats reach an
+installed decoder. All seven images
 finish with no intrinsic width.
 
-For a single PNG or JPEG the host checks the MIME type against the
+For a single PNG, JPEG or WebP the host checks the MIME type against the
 body. The resource callback carries only bytes, so the facade restores
 the type from the signature and rejects other formats. The page calls
 the installed Rust decoder synchronously
@@ -1011,18 +1012,18 @@ Registration drops the temporary second reference. Only
 [create_from_anon_fd](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Libraries/LibCore/AnonymousBuffer.cpp)
 adopts the descriptor before attempting the mapping.
 
-Install both callbacks with `lb_install_canvas` before setting the
+Install all three callbacks with `lb_install_canvas_codecs` before setting the
 page URL. A readback needs a new, zero-filled file that can neither
 grow nor shrink and has the execution seal. It remains writable
 inside this process. The [CPU painter](local-canvas.h) copies the
 rectangle synchronously. Subsequent drawing cannot change an earlier
 snapshot. Blank canvases use the same allocation. Limit each bitmap
 to 8,192 pixels per side and 2,097,152 pixels total. Only sRGB is
-supported. The JPEG callback borrows tightly packed premultiplied
-BGRA and delivers a single encoded stream to the caller's sink.
+supported. The JPEG and WebP callbacks borrow tightly packed
+premultiplied BGRA. Each delivers one stream to the caller's sink.
 
 Use Manganese's matching static overlay for the transport, registration
-and encoder. The [static checks](https://github.com/laputa-systems/manganese/blob/e23c37fd/oracle/harness/engine-page/check-static.sh)
+and encoders. The [static checks](https://github.com/laputa-systems/manganese/blob/e23c37fd/oracle/harness/engine-page/check-static.sh)
 build `requests.c` with `LB_MANUAL_TICK` and run both overlapping
 GET variants to check partial, duplicate and late installation.
 The same runner links `lifetime.o` to exercise maximum dimensions,
@@ -1030,7 +1031,8 @@ pixel limits and allocation refusal. Run `journey.py --case canvas` for blank ex
 readback, save and restore, clipping, a second canvas, offscreen
 drawing, reset and page pixels. Run `--case jpeg` to compare the
 exact bytes with Hydrogen across three sources and six quality
-settings. Do not infer GPU, video, worker or wide-gamut support.
+settings. Run `--case webp` to check display and export of a still image.
+Do not infer GPU, video, worker or wide-gamut support.
 
 ### Same-document history
 

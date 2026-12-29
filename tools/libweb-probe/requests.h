@@ -37,7 +37,8 @@ bool& frame_requested(Web::DOM::Document&);
 bool missing_image();
 struct CanvasCallbacks {
     lb_blank_pixels blank;
-    lb_encode_jpeg encode_jpeg;
+    lb_encode_canvas encode_jpeg;
+    lb_encode_canvas encode_webp;
 };
 CanvasCallbacks const& canvas_callbacks();
 // The bindings take ownership of the returned Gfx::DecodedImageFrame.

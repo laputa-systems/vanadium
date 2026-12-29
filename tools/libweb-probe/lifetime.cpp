@@ -169,9 +169,8 @@ static int check_canvas_bounds()
 {
     static size_t requested;
     CHECK(!lb_canvas_blank(1, 1));
-    CHECK(lb_install_canvas(
-        [](size_t bytes) { requested = bytes; return -1; },
-        [](uint8_t const*, uint32_t, uint32_t, uint8_t, void*, lb_resource_sink) { return false; }));
+    auto refuse = [](uint8_t const*, uint32_t, uint32_t, uint8_t, void*, lb_resource_sink) { return false; };
+    CHECK(lb_install_canvas_codecs([](size_t bytes) { requested = bytes; return -1; }, refuse, refuse));
     CHECK(!lb_canvas_blank(0, 1));
     CHECK(!lb_canvas_blank(1, -1));
     CHECK(!lb_canvas_blank(8193, 1));

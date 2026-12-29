@@ -20,6 +20,7 @@ bool lb_canvas_put_frame(Gfx::PaintingSurface* surface, Gfx::DecodedImageFrame c
 bool lb_canvas_put_pixels(Gfx::PaintingSurface* surface, uint32_t const* words, int x, int y, int width, int height);
 Gfx::DecodedImageFrame* lb_canvas_snapshot(Gfx::PaintingSurface* surface, int x, int y, int width, int height, bool straight);
 
+bool lb_canvas_webp(Gfx::DecodedImageFrame const*, uint8_t, void*, lb_resource_sink);
 Gfx::DecodedImageFrame* lb_canvas_blank(int width, int height);
 Gfx::DecodedImageFrame* lb_canvas_blank(int width, int height)
 {
@@ -108,13 +109,27 @@ Gfx::DecodedImageFrame* lb_canvas_snapshot(Gfx::PaintingSurface* surface, int x,
     return new Gfx::DecodedImageFrame(frame.release_value());
 }
 
+static bool packed_canvas(Gfx::Bitmap const& bitmap)
+{
+    return fits_canvas(bitmap.width(), bitmap.height())
+        && bitmap.format() == Gfx::BitmapFormat::BGRA8888 && bitmap.alpha_type() == Gfx::AlphaType::Premultiplied
+        && bitmap.pitch() == static_cast<size_t>(bitmap.width()) * 4;
+}
+
+bool lb_canvas_webp(Gfx::DecodedImageFrame const* frame, uint8_t quality, void* sink, lb_resource_sink emit)
+{
+    auto encode = canvas_callbacks().encode_webp;
+    if (!encode || !frame || !emit || quality > 100)
+        return false;
+    auto bitmap = frame->bitmap_sharing_pixels();
+    return packed_canvas(*bitmap) && encode(bitmap->scanline_u8(0), bitmap->width(), bitmap->height(), quality, sink, emit);
+}
+
 }
 ErrorOr<void> Gfx::JPEGWriter::encode(Stream& stream, Bitmap const& bitmap, Options const& options)
 {
     auto encode_jpeg = canvas_callbacks().encode_jpeg;
-    if (!encode_jpeg || options.icc_data.has_value() || !fits_canvas(bitmap.width(), bitmap.height())
-        || bitmap.format() != BitmapFormat::BGRA8888 || bitmap.alpha_type() != AlphaType::Premultiplied
-        || bitmap.pitch() != static_cast<size_t>(bitmap.width()) * 4)
+    if (!encode_jpeg || options.icc_data.has_value() || !packed_canvas(bitmap))
         return Error::from_string_literal("expected a local sRGB canvas");
     auto emit = [](void* sink, uint8_t const* bytes, size_t size) {
         return !static_cast<Stream*>(sink)->write_until_depleted(ReadonlyBytes { bytes, size }).is_error();

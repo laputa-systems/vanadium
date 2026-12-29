@@ -28,9 +28,11 @@ Manganese [exercised the installed thread archive](https://github.com/laputa-sys
 with the pinned worker, local replies and a real download.
 
 **Local images.** The [page facade](../tools/libweb-probe/README.md)
-restores the JPEG or PNG content type from the image signature.
+restores the JPEG, PNG or WebP content type from the image signature.
 Keep the existing synchronous, borrowed decoder input and sealed
-pixel file. Qualify real JPEG pixels and rejected input in Manganese.
+pixel file. Register the readback allocator and both canvas encoders
+together. Qualify WebP pixels, export and refusal with the matching
+Manganese overlay.
 
 **Appliance HTTP.** The [embedded facade](../tools/libweb-probe/README.md#relayed-http-documents)
 now accepts a distinct browser message for top-level HTTP responses

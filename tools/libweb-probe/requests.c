@@ -25,6 +25,8 @@ static bool input_id(void* context, const struct lb_node* node)
 static unsigned observed_images;
 static unsigned decoded_images;
 static bool received_jpeg;
+static bool received_webp;
+static const uint8_t short_webp[] = "RIFF\x04\0\0\0WEBP";
 static const uint8_t short_jpeg[] = { 0xff, 0xd8, 0xff, 0xe0 };
 static bool refused_https;
 static bool refused_http;
@@ -39,6 +41,8 @@ static uint32_t reject_resource(uint32_t kind, const uint8_t* path, size_t size,
         ++observed_images;
         if (size == sizeof("/short") - 1 && !memcmp(path, "/short", size))
             return emit(context, short_jpeg, sizeof(short_jpeg)) ? 1 : 0;
+        if (size == sizeof("/webp") - 1 && !memcmp(path, "/webp", size))
+            return emit(context, short_webp, sizeof(short_webp) - 1) ? 1 : 0;
         if (size == sizeof("/unknown") - 1 && !memcmp(path, "/unknown", size))
             return emit(context, INPUT("not an image")) ? 2 : 0;
         if (!emit(context, INPUT("not an image"))) {
@@ -62,7 +66,8 @@ static uint32_t reject_resource(uint32_t kind, const uint8_t* path, size_t size,
 static int reject_image(const uint8_t* bytes, size_t size, uint32_t* width, uint32_t* height)
 {
     ++decoded_images;
-    received_jpeg = size == sizeof(short_jpeg) && !memcmp(bytes, short_jpeg, size);
+    received_webp |= size == sizeof(short_webp) - 1 && !memcmp(bytes, short_webp, size);
+    received_jpeg |= size == sizeof(short_jpeg) && !memcmp(bytes, short_jpeg, size);
     (void)width;
     (void)height;
     return -1;
@@ -74,7 +79,7 @@ static int reject_pixels(size_t size)
     return -1;
 }
 
-static bool reject_jpeg(const uint8_t* pixels, uint32_t width, uint32_t height, uint8_t quality, void* context, lb_resource_sink emit)
+static bool reject_encode(const uint8_t* pixels, uint32_t width, uint32_t height, uint8_t quality, void* context, lb_resource_sink emit)
 {
     (void)pixels;
     (void)width;
@@ -96,11 +101,12 @@ static int overlap(bool named)
     CHECK(lb_initialize() == 0 && lb_install_resources(reject_resource));
 #ifdef LB_MANUAL_TICK
     CHECK(!lb_install_image_decoder(NULL));
-    CHECK(!lb_install_canvas(NULL, reject_jpeg));
-    CHECK(!lb_install_canvas(reject_pixels, NULL));
+    CHECK(!lb_install_canvas_codecs(NULL, reject_encode, reject_encode));
+    CHECK(!lb_install_canvas_codecs(reject_pixels, NULL, reject_encode));
+    CHECK(!lb_install_canvas_codecs(reject_pixels, reject_encode, NULL));
     if (!named) {
-        CHECK(lb_install_canvas(reject_pixels, reject_jpeg));
-        CHECK(!lb_install_canvas(reject_pixels, reject_jpeg));
+        CHECK(lb_install_canvas_codecs(reject_pixels, reject_encode, reject_encode));
+        CHECK(!lb_install_canvas_codecs(reject_pixels, reject_encode, reject_encode));
         CHECK(lb_install_image_decoder(reject_image));
         CHECK(!lb_install_image_decoder(reject_image));
     }
@@ -113,7 +119,7 @@ static int overlap(bool named)
         CHECK(lb_address(INPUT("https://localhost:8000/menu")) == 1);
         CHECK(lb_address(INPUT("http://localhost:8000/menu")) == 0);
 #ifdef LB_MANUAL_TICK
-        CHECK(!lb_install_canvas(reject_pixels, reject_jpeg));
+        CHECK(!lb_install_canvas_codecs(reject_pixels, reject_encode, reject_encode));
         CHECK(!lb_install_image_decoder(reject_image));
 #endif
     } else {
@@ -127,12 +133,12 @@ static int overlap(bool named)
     int length = snprintf(markup, sizeof(markup), "<!doctype html><p>orders</p>"
         "<img src='%s#section'><img src='%s'><img src='%sy'>"
         "<img src='https://user@outside.example.invalid/private.png'>"
-        "<img src='/short'><img src='/unknown'>", https_image, http_image, http_image);
+        "<img src='/short'><img src='/webp'><img src='/unknown'>", https_image, http_image, http_image);
     CHECK(length > 0 && (size_t)length < sizeof(markup));
     struct lb_page* page = lb_open((const uint8_t*)markup, (size_t)length);
-    CHECK(page && observed_images == 4 && refused_http && refused_https);
-    EVAL("String(document.images.length===6 && Array.from(document.images).every(i=>i.complete && !i.naturalWidth))", "true");
-    CHECK(named ? !decoded_images : decoded_images == 1 && received_jpeg);
+    CHECK(page && observed_images == 5 && refused_http && refused_https);
+    EVAL("String(document.images.length===7 && Array.from(document.images).every(i=>i.complete && !i.naturalWidth))", "true");
+    CHECK(named ? !decoded_images : decoded_images == 2 && received_jpeg && received_webp);
 #else
     struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"));
     CHECK(page);

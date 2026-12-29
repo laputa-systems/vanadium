@@ -250,6 +250,8 @@ public:
                     fields->append({ "Content-Type", "image/png" });
                 else if (body->bytes().starts_with(jpeg))
                     fields->append({ "Content-Type", "image/jpeg" });
+                else if (body->size() >= 12 && !memcmp(body->data(), "RIFF", 4) && !memcmp(body->data() + 8, "WEBP", 4))
+                    fields->append({ "Content-Type", "image/webp" });
                 else {
                     complete(false, {}, "unknown image type"sv, {});
                     return nullptr;
@@ -573,11 +575,11 @@ CanvasCallbacks const& canvas_callbacks()
     return canvas;
 }
 
-bool lb_install_canvas(lb_blank_pixels blank, lb_encode_jpeg encode)
+bool lb_install_canvas_codecs(lb_blank_pixels blank, lb_encode_canvas jpeg, lb_encode_canvas webp)
 {
-    if (!blank || !encode || canvas.blank || allowed_origin.has_value())
+    if (!blank || !jpeg || !webp || canvas.blank || allowed_origin.has_value())
         return false;
-    canvas = { blank, encode };
+    canvas = { blank, jpeg, webp };
     return true;
 }
 
