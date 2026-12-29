@@ -157,7 +157,8 @@ bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String c
         || !start.source_snapshot_params.source_policy_container.csp_list.is_empty()
         || start.source_snapshot_params.source_policy_container.referrer_policy != Policy::StrictOriginWhenCrossOrigin
         || (start.request_referrer_policy != Policy::EmptyString && start.request_referrer_policy != Policy::StrictOriginWhenCrossOrigin)
-        || active.document->url().scheme() != "http"sv || url.scheme() != "http"sv
+        || url.scheme() != active.document->url().scheme()
+        || (url.scheme() != "http"sv && !(url.scheme() == "https"sv && url.origin().is_same_origin(active.document->origin())))
         || !start.initiator_origin.is_same_origin(active.document->origin())
         || url.includes_credentials() || url.fragment().has_value())
         return false;
@@ -1245,8 +1246,17 @@ bool lb_extension_reply(lb_page* page, uint8_t slot, uint32_t serial, lb_span te
 
 int lb_address_with_referrer(uint8_t const* address, size_t length, lb_span referrer)
 {
-    if (!referrer.data || !referrer.length || referrer.length > 4096 || lb_address(address, length))
+    if (!referrer.data || !referrer.length || referrer.length > 4096)
         return 1;
+    StringView source { referrer.data, referrer.length };
+    if (source.starts_with("https://"sv)) {
+        auto url = URL::Parser::basic_parse(source);
+        if (!url.has_value() || url->includes_credentials() || url->fragment().has_value() || url->serialize() != source
+            || lb_https_address(address, length) || !url->origin().is_same_origin(active.document->origin()))
+            return 1;
+    } else if (lb_address(address, length)) {
+        return 1;
+    }
     return lb_set_document_referrer(*active.document, referrer.data, referrer.length) ? 0 : 1;
 }
 

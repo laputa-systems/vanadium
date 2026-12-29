@@ -32,7 +32,8 @@ impl ToPage {
     ///
     /// # Errors
     /// Rejects other operations, zero or excessive byte counts, mismatched
-    /// lengths, invalid UTF-8 and control characters. Fragment navigation also
+    /// lengths, invalid UTF-8, control characters and a switch to or from
+    /// HTTPS with an attached referrer. Fragment navigation also
     /// requires a nonempty base and a '#' delimiter. Each endpoint checks
     /// the parsed URL against its own active document.
     pub fn address_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
@@ -43,6 +44,11 @@ impl ToPage {
         if body.len() > len { return Err(Error::TrailingData); }
         let text = std::str::from_utf8(body).map_err(|_| Error::InvalidUtf8)?;
         if text.chars().any(char::is_control) { return Err(Error::InvalidAddress); }
+        if let Self::SetAddressWithReferrer { referrer, .. } = self
+            && referrer.starts_with("https://") != text.starts_with("https://")
+        {
+            return Err(Error::InvalidAddress);
+        }
         if matches!(self, Self::SetRelayedAddress { .. }) && !text.starts_with("http://") {
             return Err(Error::InvalidAddress);
         }

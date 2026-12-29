@@ -617,8 +617,9 @@ pub enum ToPage {
     /// Install the top-level HTTP URL the browser accepted through its relay.
     /// It retains the server's origin and grants no direct network access.
     SetRelayedAddress { id: NonZeroU64, bytes: u32 },
-    /// Install the sealed URL and a browser-selected HTTP referrer on the initial document.
-    /// The browser strips the fragment and limits cross-origin disclosure to the source origin.
+    /// Install the sealed URL and a browser-selected HTTP or HTTPS referrer before parsing.
+    /// The browser strips the fragment. HTTPS requires the same origin and cross-origin
+    /// HTTP discloses only the source origin.
     SetAddressWithReferrer { id: NonZeroU64, bytes: u32, referrer: String },
     /// Push a fragment on the current document. The sealed URL must match
     /// the active address up to the fragment and include a '#' delimiter.
@@ -1016,7 +1017,7 @@ impl ToPage {
             | Self::SetAddress { bytes: 0, .. } | Self::SetRelayedAddress { bytes: 0, .. }
             | Self::NavigateFragment { bytes: 0, .. } => Err(Error::InvalidAddress),
             Self::SetAddressWithReferrer { bytes, referrer, .. } => {
-                validate_navigation_url(referrer)?;
+                validate_web_url(referrer)?;
                 attachment(*bytes, MAX_ADDRESS)
             }
             Self::SetAddress { bytes, .. } | Self::SetRelayedAddress { bytes, .. }

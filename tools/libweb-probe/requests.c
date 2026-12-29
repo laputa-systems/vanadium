@@ -377,8 +377,40 @@ static int https(void)
     EVAL("fetch('https://other.test/order',{method:'POST',body:'tea'}).catch(()=>answer='blocked');'sent'", "sent");
     CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
     EVAL("answer", "blocked");
+    uint32_t mode;
+    EVAL("location.assign('http://127.0.0.1/menu'); 'blocked'", "blocked");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+    EVAL("location.replace('https://localhost/other'); 'blocked'", "blocked");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+    EVAL("location.assign('/receipt?q=1'); 'sent'", "sent");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_PUSH);
+    CHECK(n == 12 && !memcmp(result, "/receipt?q=1", n));
+    EVAL("location.replace('/paid'); 'sent'", "sent");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_REPLACE);
+    CHECK(n == 5 && !memcmp(result, "/paid", n));
     lb_close(page);
     puts("PASS HTTPS document");
+    return 0;
+}
+
+static int https_receipt(bool other_origin)
+{
+    uint8_t result[1024];
+    size_t n;
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_install_resources(reject_resource));
+    struct lb_span source = { INPUT("https://shop.test:8443/menu?order=tea") };
+    if (other_origin) {
+        CHECK(lb_address_with_referrer(INPUT("https://shop.test/receipt"), source) == 1);
+        puts("PASS HTTPS refused a different referrer origin");
+        return 0;
+    }
+    CHECK(lb_address_with_referrer(INPUT("https://shop.test:8443/receipt"), source) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><script>document.title=document.referrer</script>"));
+    CHECK(page);
+    EVAL("document.title + ':' + isSecureContext", "https://shop.test:8443/menu?order=tea:true");
+    lb_close(page);
+    puts("PASS HTTPS receipt");
     return 0;
 }
 #endif
@@ -390,6 +422,10 @@ int main(int argc, char** argv)
         return relayed_http();
     if (argc == 2 && !strcmp(argv[1], "--https"))
         return https();
+    if (argc == 2 && !strcmp(argv[1], "--https-receipt"))
+        return https_receipt(false);
+    if (argc == 2 && !strcmp(argv[1], "--https-refused"))
+        return https_receipt(true);
 #endif
     if (argc == 2 && !strcmp(argv[1], "--overlap"))
         return overlap(false);

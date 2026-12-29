@@ -2415,8 +2415,18 @@ fn referred_address_binds_browser_metadata_to_a_sealed_address() {
         assert_eq!(FromPage::IdentitySet { id: ID }.validate_reply(&request), Err(Error::UnexpectedReply));
         corruptions(&packet, ToPage::decode);
     }
+    let secure = "https://shop.test:8443/receipt";
+    let source = "https://shop.test:8443/menu?order=tea";
+    let with_referrer = message(source, secure.len() as u32);
+    let packet = with_referrer.encode().unwrap();
+    assert_eq!(ToPage::decode(&packet), Ok(with_referrer.clone()));
+    assert_eq!(with_referrer.address_text(secure.as_bytes()), Ok(secure));
+    assert_eq!(message(source, bytes).address_text(address), Err(Error::InvalidAddress));
+    assert_eq!(message("http://shop.test/", secure.len() as u32).address_text(secure.as_bytes()), Err(Error::InvalidAddress));
+    corruptions(&packet, ToPage::decode);
     assert_eq!(message("http://a/", 0).encode(), Err(Error::InvalidAddress));
-    for bad in ["", "/relative", "http://x/path#token", "http://u:p@x/", "http://x/\n"] {
+    for bad in ["", "/relative", "http://x/path#token", "http://u:p@x/", "http://x/\n",
+                "https://x/path#token", "https://u:p@x/", "https:///missing"] {
         assert_eq!(message(bad, bytes).encode(), Err(Error::InvalidReference));
     }
 }

@@ -800,10 +800,12 @@ scheme. No certificate or trust setting crosses this interface.
 
 Run the static `requests --https` check. It verifies document
 identity, secure context, a text POST and its response, cross-origin
-rejection and refusal to replace the initial address. The Manganese
-tests separately exercise certificate verification and HTTP/2
-uploads. HTTPS child creation and script-initiated cross-document
-navigation remain open.
+rejection and refusal to replace the initial address. A script can
+push or replace a same-origin document by path and query. Run
+`requests --https-receipt` and `requests --https-refused` to check
+a filtered referrer before the first script and refusal across ports.
+The Manganese tests separately exercise certificate verification
+and HTTP/2 uploads. HTTPS child creation remains open.
 
 ### Document HTTP POST
 
@@ -1078,9 +1080,10 @@ page's pixels as a completed unsupported navigation.
 For a [script-initiated document load](requests.md), the static host
 can start a fresh renderer at another loopback origin. Use
 `lb_address_with_referrer` in place of `lb_address` to set the browser's
-filtered referrer before document-start scripts. A page with no referrer
-keeps the original address call. Both paths still admit the same URL
-set. Run the embedded `navigation` and `origin-navigation` journeys.
+filtered referrer before document-start scripts. HTTPS requests must
+stay on the same origin and have the resource callback. A page with no
+referrer keeps the original address call. Run the embedded `navigation`,
+`origin-navigation` and `https` journeys.
 
 The browser can also send `NavigateFragment` with a sealed URL.
 Both sides check that only the fragment changes. The page refuses

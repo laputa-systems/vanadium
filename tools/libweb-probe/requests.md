@@ -64,8 +64,10 @@ storage and execution limits. The fixture itself provides no confinement.
    no source identity, target ID, request headers or method. The
    browser must check both hosts, the committed document, the target
    lifetime and each redirect before loading into a fresh renderer.
-   Send its filtered HTTP referrer in `SetAddressWithReferrer`. The
-   new renderer calls `lb_address_with_referrer` before scripts. The overlap checks cover
+   HTTPS allows only a same-origin path and query. Keep the origin
+   and port through the handoff. Send the filtered referrer in
+   `SetAddressWithReferrer`. The new renderer calls
+   `lb_address_with_referrer` before scripts. The overlap checks cover
    replacement, supersession, a push and a refused origin. Reject
    repeated path separators at both ends of the wire. They remain
    valid in a query. The [browser journey](https://github.com/laputa-systems/manganese/tree/026ebed7cfc5fd6d4ec0455b8010ffc4654c887b/oracle/harness/engine-page#page-initiated-document-navigation)

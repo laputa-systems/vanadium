@@ -141,7 +141,7 @@
 //! Emulate carries u32 width and height followed by u16-prefixed ASCII locale
 //! and time zone identifiers. Emulated is empty.
 //! SetAddress, SetRelayedAddress (141) and NavigateFragment carry the u32 byte count of the UTF-8
-//! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP
+//! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP or HTTPS
 //! referrer after that count. AddressSet and FragmentNavigated are empty.
 //! Retain (77) carries a u32 source length, ObjectReleased (79) acknowledges
 //! ReleaseObject's (79) u64 result number. Retained (77) carries one kind

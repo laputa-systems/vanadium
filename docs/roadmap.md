@@ -204,8 +204,9 @@ control. Keep multiple files, directories and a desktop picker open.
 
 **P1 HTTPS documents.** The [static client](../tools/libweb-probe/README.md#https-documents)
 can commit a browser-supplied HTTPS top-level address and use
-same-origin Fetch and XHR. Pair `requests --https` with the host
-transport tests and the intercepted HTTPS order. Keep live site
+same-origin Fetch, XHR and script-initiated document navigation.
+Pair `requests --https`, `--https-receipt` and `--https-refused` with
+the host transport tests and intercepted HTTPS order. Keep live site
 qualification separate from these local conditions.
 
 **P1 HTTP submissions.** The [document POST](../tools/libweb-probe/README.md#document-http-post)
