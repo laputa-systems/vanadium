@@ -620,6 +620,28 @@ fn named_ports_preserve_the_world_and_restrict_connections_to_documents() {
 }
 
 #[test]
+fn sent_headers_are_bounded_host_notifications() {
+    let notify = |tab, details: &str| ToPage::SentHeaders { id: ID, tab, details: details.to_owned() };
+    let tab = NonZeroU32::new(i32::MAX as u32).unwrap();
+    let request = notify(tab, r#"{"url":"http://shop.test/menu"}"#);
+    let packet = request.encode().unwrap();
+    assert_eq!(packet[4], 129);
+    assert_eq!(ToPage::decode(&packet), Ok(request.clone()));
+    assert!(FromPage::decode(&packet).is_err());
+    assert_eq!(FromPage::Completed { id: ID }.validate_reply(&request), Ok(()));
+    assert!(FromPage::Prepared { id: ID }.validate_reply(&request).is_err());
+    corruptions(&packet, ToPage::decode);
+    let mut zero = packet;
+    zero[13..17].fill(0);
+    assert_eq!(ToPage::decode(&zero), Err(Error::ZeroSerial));
+    assert_eq!(notify(tab, "").encode(), Err(Error::InvalidWorker));
+    assert_eq!(notify(NonZeroU32::MAX, "{}").encode(), Err(Error::InvalidWorker));
+    let full = notify(tab, &"a".repeat(MAX_WORKER_MESSAGE));
+    assert_eq!(ToPage::decode(&full.encode().unwrap()), Ok(full));
+    assert_eq!(notify(tab, &"a".repeat(MAX_WORKER_MESSAGE + 1)).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn external_messaging_stays_separate_from_internal_worker_calls() {
     let enable = ToPage::EnableExternal { id: ID };
     let prepare = enable.encode().unwrap();
@@ -1121,7 +1143,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=128) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }

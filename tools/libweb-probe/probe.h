@@ -265,6 +265,8 @@ enum lb_registration lb_take_service_state(void);
 void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source);
 enum lb_tab_event { LB_TAB_LOADING = 1, LB_TAB_COMPLETE = 2, LB_TAB_REMOVED = 3 };
 bool lb_notify_tab(uint32_t tab, uint32_t window, enum lb_tab_event event);
+// Notify the active worker only. Borrow 1..4096 UTF-8 bytes until return.
+bool lb_notify_headers(uint32_t tab, struct lb_span details);
 // The browser supplies the sender's tab number (zero for a popup) on a message
 // or connection. Later events on the same port name just the worker's serial.
 enum lb_extension_kind { LB_MESSAGE, LB_CONNECT, LB_POST, LB_DISCONNECT, LB_UNANSWERED, LB_BROADCAST, LB_DOCUMENT_REPLY };

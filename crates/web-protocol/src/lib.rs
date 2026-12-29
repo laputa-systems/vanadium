@@ -560,6 +560,9 @@ pub enum ToPage {
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
     Socket { id: NonZeroU64, serial: NonZeroU64, event: SocketEvent },
+    /// Notify an observing extension worker of an outgoing request. The
+    /// browser supplies the tab and builds the bounded JSON details.
+    SentHeaders { id: NonZeroU64, tab: NonZeroU32, details: String },
     /// Deliver a website's message to an installed worker. Only the browser
     /// supplies the committed document address and tab number.
     DispatchExternal { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, url: String, json: String },
@@ -831,7 +834,7 @@ impl ToPage {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::Retain { .. } | Self::CallFunction { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
-            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::EnableExternal { .. } | Self::DispatchExternal { .. }
+            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::EnableExternal { .. } | Self::DispatchExternal { .. } | Self::SentHeaders { .. }
             | Self::ExtensionTab { .. } | Self::ExtensionResult { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
@@ -858,7 +861,7 @@ impl ToPage {
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
-            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. }
+            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. } | Self::SentHeaders { id, .. }
             | Self::ExtensionTab { id, .. } | Self::ExtensionResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
@@ -973,6 +976,11 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::RemoteFrame { .. } | Self::WebLock { .. } | Self::EnableExternal { .. } => Ok(None),
+            Self::SentHeaders { tab, details, .. } => {
+                if tab.get() > i32::MAX as u32 || details.is_empty() { return Err(Error::InvalidWorker); }
+                if details.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+                Ok(None)
+            }
             Self::DispatchExternal { tab, url, json, .. } => {
                 if tab.get() > i32::MAX as u32 || json.is_empty() || url.chars().any(char::is_control)
                     || !(url.starts_with("http://") || url.starts_with("https://"))
@@ -1292,7 +1300,7 @@ impl FromPage {
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
-                | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
+                | ToPage::SentHeaders { .. } | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
                 | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. } | ToPage::SelectFile { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })

@@ -545,6 +545,22 @@ mod host_navigation {
     }
 
     /// # Safety
+    /// The active worker lends the event details until this synchronous turn returns.
+    // SAFETY: service.cpp enters the worker context and declares this ABI.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_dispatch_headers(tab: u32, data: *const u8, length: usize) -> bool {
+        use libjs_rust::api::PrimitiveString;
+        if tab == 0 || tab > i32::MAX as u32 || data.is_null() || !(1..=4096).contains(&length) { return false; }
+        // SAFETY: the caller supplies a readable span for this call.
+        let Ok(details) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
+        deliver(0, |vm| {
+            let json = Root::new(vm, Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(details))));
+            let event = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8("sent")));
+            [Value::UNDEFINED, json.value(), Value::from_f64(tab as f64), Value::from_bool(false), event]
+        })
+    }
+
+    /// # Safety
     /// The activated worker lends both byte spans until this synchronous turn returns.
     // SAFETY: service.cpp enters the worker context and declares this ABI.
     #[unsafe(no_mangle)]

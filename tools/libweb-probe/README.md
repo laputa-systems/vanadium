@@ -468,6 +468,14 @@ disconnect have different tags. On output, interpret `kind` as an
 must bind each serial to its document, world and worker lifetime
 and must drop that binding when either end closes.
 
+The host can send an activated extension worker `SentHeaders`
+with a positive tab number and up to 4096 bytes of request details.
+`lb_notify_headers` borrows this browser-built record for one
+notification. It has no response channel. The host owns observation
+grants and header selection. Run `navigation --extension-worker`
+for inactive, invalid and live calls, then the paired Manganese
+`extension-headers` case for matching and delivery.
+
 An activated extension worker accepts `lb_notify_tab`. Only the
 browser can send `ExtensionTab` (98) with a tab number, a window
 number and loading, complete or removed. Both numbers must fit

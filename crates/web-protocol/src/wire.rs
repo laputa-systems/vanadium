@@ -89,6 +89,8 @@
 //! Broadcast (117) and DocumentReply (118) reuse that envelope with slot
 //! zero. The host assigns a fresh serial per destination document. Only
 //! the document may return a reply and empty text means no response.
+//! SentHeaders (129) carries a positive tab number and a u16-length
+//! UTF-8 JSON record. No page can send this notification.
 //! EnableExternal (127) is empty. DispatchExternal (128) carries the
 //! serial and sending tab as nonzero u32s, then the committed URL and
 //! message JSON as two u16-length UTF-8 strings.
@@ -341,6 +343,7 @@ const SELECT_FILE: u8 = 125;
 const SESSION_STORAGE: u8 = 126;
 const ENABLE_EXTERNAL: u8 = 127;
 const DISPATCH_EXTERNAL: u8 = 128;
+const SENT_HEADERS: u8 = 129;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1015,6 +1018,12 @@ impl ToPage {
                 append_text(&mut out, json)?;
                 out
             }
+            Self::SentHeaders { id, tab, details } => {
+                let mut out = header(Direction::To, SENT_HEADERS, *id, 6 + details.len());
+                out.extend_from_slice(&tab.get().to_le_bytes());
+                append_text(&mut out, details)?;
+                out
+            }
             Self::EnableExternal { id } => header(Direction::To, ENABLE_EXTERNAL, *id, 0),
             Self::DispatchExternal { id, serial, tab, url, json } => {
                 let mut out = header(Direction::To, DISPATCH_EXTERNAL, *id, 12 + url.len() + json.len());
@@ -1278,6 +1287,7 @@ impl ToPage {
                 },
             },
             EXTENSION_RESULT => Self::ExtensionResult { id, serial: reader.serial()?, json: reader.text()? },
+            SENT_HEADERS => Self::SentHeaders { id, tab: reader.serial()?, details: reader.text()? },
             ENABLE_EXTERNAL => Self::EnableExternal { id },
             DISPATCH_EXTERNAL => Self::DispatchExternal {
                 id, serial: reader.serial()?, tab: reader.serial()?, url: reader.text()?, json: reader.text()?,

@@ -80,6 +80,12 @@ Use `navigation --extension-worker` for dispatch and teardown.
 The browser owns listener routing, identity, origin grants and
 revocation. Keep full installed-suite qualification open.
 
+**P2 request observation.** Tag 129 carries a browser-built request
+notification into the active extension worker. The paired
+`extension-headers` case covers a read-only listener with a host
+grant on one of two loopback sites. Request modification, blocking
+and responses stay outside this event.
+
 **P2 website messages.** The [static facade](../tools/libweb-probe/README.md)
 accepts a browser-selected main-world messaging installer before
 parsing. Wire tags 127 and 128 separate enabling the API from
