@@ -47,6 +47,12 @@ pub enum ExtensionTabs {
 pub enum ExtensionPayload {
     /// A single JSON value. An empty reply closes the request without a value.
     Message(String),
+    /// A worker asks the browser to contact this package's extension documents.
+    Broadcast(String),
+    /// The addressed document replies using its browser-supplied delivery number.
+    DocumentReply(String),
+    /// The worker dispatched the message but no listener supplied a response.
+    Unanswered,
     /// A UTF-8 name, possibly empty.
     Connect(String),
     /// A single JSON value on an established port.
@@ -57,14 +63,15 @@ pub enum ExtensionPayload {
 impl ExtensionPayload {
     pub fn text(&self) -> &str {
         match self {
-            Self::Message(text) | Self::Connect(text) | Self::Post(text) => text,
-            Self::Disconnect => "",
+            Self::Message(text) | Self::Connect(text) | Self::Post(text)
+                | Self::Broadcast(text) | Self::DocumentReply(text) => text,
+            Self::Disconnect | Self::Unanswered => "",
         }
     }
 
     pub(super) fn check(&self) -> Result<(), Error> {
         if self.text().len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
-        if matches!(self, Self::Post(text) if text.is_empty()) { return Err(Error::InvalidWorker); }
+        if matches!(self, Self::Post(text) | Self::Broadcast(text) if text.is_empty()) { return Err(Error::InvalidWorker); }
         Ok(())
     }
 }

@@ -387,6 +387,8 @@ static bool deliver_extension(uint32_t serial, uint32_t tab, lb_span text, lb_ex
 
 bool lb_extension_request(uint32_t serial, uint32_t tab, lb_span text, lb_extension_kind kind)
 {
+    if (kind == LB_UNANSWERED || kind == LB_BROADCAST || kind == LB_DOCUMENT_REPLY)
+        return false;
     return deliver_extension(serial, tab, text, kind, false);
 }
 

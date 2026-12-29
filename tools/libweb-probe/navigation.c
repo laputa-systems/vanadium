@@ -392,7 +392,7 @@ static int extension_route(void)
     CHECK(lb_address(INPUT("http://localhost/menu")) == 0);
     const struct lb_preload scripts[] = {
         { { INPUT("(_s, _q, _o, post, slot) => { globalThis.order = () => post(slot, 7, '21');"
-                  "return (serial, json) => { document.title = serial + ':' + JSON.parse(json) }; }") }, 2 },
+                  "return (serial, json, _t, _r, kind) => { document.title = serial + ':' + (kind ?? JSON.parse(json)) }; }") }, 2 },
         { { INPUT("order()") }, 2 },
         { { INPUT("() => { globalThis.second = true; }") }, 2 },
     };
@@ -409,6 +409,13 @@ static int extension_route(void)
     CHECK(!lb_extension_reply(page, 0, 7, reply, LB_MESSAGE));
     CHECK(!lb_extension_reply(page, 1, 7, reply, LB_MESSAGE));
     CHECK(!lb_extension_reply(page, 2, 7, reply, LB_CONNECT));
+    CHECK(!lb_extension_reply(page, 2, 7, reply, LB_BROADCAST));
+    CHECK(!lb_extension_reply(page, 2, 7, reply, LB_DOCUMENT_REPLY));
+    CHECK(!lb_extension_reply(page, 2, 7, reply, LB_UNANSWERED));
+    CHECK(lb_extension_reply(page, 2, 7, (struct lb_span){ INPUT("") }, LB_UNANSWERED));
+    size_t unanswered;
+    CHECK(lb_eval(page, INPUT("document.title"), result, sizeof(result), &unanswered) == 0);
+    CHECK(unanswered == 12 && !memcmp(result, "7:unanswered", 12));
     CHECK(lb_extension_reply(page, 2, 7, reply, LB_MESSAGE));
     size_t n;
     CHECK(lb_eval(page, INPUT("typeof order + '/' + document.title"), result, sizeof(result), &n) == 0);
@@ -441,6 +448,8 @@ static int extension_worker(void)
         "if (event === 'disconnect') return post(0, serial, '', 3);"
         "if (event) return post(0, window, tab + ':' + event);"
         "if (reply) return post(0, serial, json);"
+        "if (serial === 14) return post(0,11,'21',5);"
+        "if (serial === 13) return post(0,10,'',4);"
         "if (serial === 12) { post(0,6,'',12); post(0,7,'chrome-extension://a/doc',13);"
         " post(0,8,'',tab,14); post(0,9,'',23,15); return; }"
         "if (serial === 11) for (const args of [[0,7,'',2], [0,7,'x',3], [0,7,'',-1,7], [0,7,'x',tab,7],"
@@ -506,6 +515,13 @@ static int extension_worker(void)
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && serial == 3 && tab == 43 && kind == 8 && !memcmp(result, "ON", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 4 && tab == 43 && kind == 7);
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && serial == 5 && tab == 43 && kind == 11);
+    CHECK(!lb_extension_request(14, 0, input, LB_BROADCAST));
+    CHECK(!lb_extension_request(14, 0, input, LB_DOCUMENT_REPLY));
+    CHECK(lb_extension_request(14, 0, input, LB_MESSAGE));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 11 && kind == LB_BROADCAST);
+    CHECK(!lb_extension_request(13, 0, empty, LB_UNANSWERED));
+    CHECK(lb_extension_request(13, 0, input, LB_MESSAGE));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 10 && kind == LB_UNANSWERED);
     CHECK(lb_extension_request(12, 43, input, LB_MESSAGE));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 6 && kind == 12);
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 24 && !slot && !tab && serial == 7 && kind == 13 &&

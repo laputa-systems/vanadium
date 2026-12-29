@@ -552,8 +552,8 @@ pub enum ToPage {
     /// Notify an installed worker. No page metadata or host grant travels with this event.
     /// Expects [FromPage::Completed].
     ExtensionTab { id: NonZeroU64, tab: NonZeroU32, window: NonZeroU32, event: TabEvent },
-    /// Settle [FromPage::InjectScript], [FromPage::TabAction] or [FromPage::ManageTabs]. The worker uses one serial
-    /// sequence for both. Empty data denotes denial or failure.
+    /// Settle [FromPage::InjectScript], [FromPage::TabAction] or [FromPage::ManageTabs]. The worker shares
+    /// one serial sequence across these calls. Empty data denotes denial or failure.
     ExtensionResult { id: NonZeroU64, serial: NonZeroU32, json: String },
     /// Deliver a worker's reply or port event to a document. Expects [FromPage::Completed].
     ExtensionMessage { id: NonZeroU64, message: ExtensionMessage },
@@ -936,6 +936,7 @@ impl ToPage {
             Self::DispatchExtension { payload, tab, .. } => {
                 payload.check()?;
                 if tab.is_some_and(|n| n.get() > i32::MAX as u32)
+                    || matches!(payload, ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_) | ExtensionPayload::DocumentReply(_))
                     || matches!(payload, ExtensionPayload::Message(text) if text.is_empty())
                     || (tab.is_some() && matches!(payload, ExtensionPayload::Post(_) | ExtensionPayload::Disconnect))
                 {
@@ -944,7 +945,11 @@ impl ToPage {
                 Ok(None)
             }
             Self::ExtensionMessage { message, .. } => {
-                if matches!(message.payload, ExtensionPayload::Connect(_)) { return Err(Error::InvalidWorker); }
+                if matches!(message.payload, ExtensionPayload::Connect(_) | ExtensionPayload::DocumentReply(_))
+                    || (message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)))
+                {
+                    return Err(Error::InvalidWorker);
+                }
                 message.payload.check().map(|()| None)
             }
             Self::Worker { event, .. } => event.attachment_len(),
@@ -1084,7 +1089,14 @@ impl FromPage {
             Self::WriteCookie { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::RemoteFrame { action: FrameAction::Open { address, .. }, .. } => validate_navigation_url(address).map(|()| None),
             Self::RemoteFrame { .. } => Ok(None),
-            Self::ExtensionMessage { message, .. } => message.payload.check().map(|()| None),
+            Self::ExtensionMessage { message, .. } => {
+                if message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)
+                    | ExtensionPayload::DocumentReply(_) | ExtensionPayload::Unanswered)
+                {
+                    return Err(Error::InvalidWorker);
+                }
+                message.payload.check().map(|()| None)
+            }
             Self::FrameInput { x, y, .. } => {
                 if *x >= frame::MAX_FRAME_AXIS || *y >= frame::MAX_FRAME_AXIS { return Err(Error::InvalidFrame); }
                 Ok(None)

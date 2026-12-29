@@ -491,6 +491,19 @@ a tab or a window respectively. These operations use the worker's
 request sequence and settle through the same result channel.
 Only the browser can admit a new page or change selection.
 
+A worker's `LB_BROADCAST` goes through the host to its own installed
+documents. A document receives it only at slot zero and answers with
+`LB_DOCUMENT_REPLY`. These do not carry a sender tab. The browser
+numbers deliveries independently from calls on the return path.
+It settles the worker's request with the first answer or rejects it
+if the document closes without responding.
+
+A worker with a listener that declines to reply emits
+`LB_UNANSWERED`. This one-shot outcome has no body. Only the browser
+can return it to the document, with the original slot and serial.
+An empty `LB_MESSAGE` still signals a failed route or response.
+The route and installed-worker probes exercise both directions.
+
 When a packaged document calls `window.close()`, the facade reports
 a closing root once via `lb_take_popup_close`. Only the host can
 identify a current extension popup and accept the request. This

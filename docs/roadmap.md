@@ -70,7 +70,10 @@ worker's result channel with scripting. The browser owns the state
 and clears it at navigation. The worker can ask for a tab by number.
 The browser filters tab lists and single-tab replies by the package's
 grant. Requests to open a packaged page, select a tab or focus a
-window travel through the same worker channel.
+window travel through the same worker channel. Keep an unanswered
+listener distinct from a failed route for both promises and callbacks.
+Workers can also contact their own packaged documents. Require a
+nested round trip while the original call is pending.
 Worker tab transitions use a separate host
 command with tab and window numbers and no page metadata.
 Use `navigation --extension-worker` for dispatch and teardown.

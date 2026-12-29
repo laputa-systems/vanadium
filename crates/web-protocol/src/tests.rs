@@ -517,6 +517,62 @@ fn extension_actions_use_live_tab_numbers_and_bounded_values() {
 }
 
 #[test]
+fn worker_broadcasts_and_document_replies_cannot_name_a_content_slot() {
+    use ExtensionPayload::{Broadcast, DocumentReply, Unanswered};
+    let serial = NonZeroU32::MIN;
+    let send = |slot, payload| FromPage::ExtensionMessage { id: ID, message: ExtensionMessage { slot, serial, payload } };
+    let deliver = |slot, payload| ToPage::ExtensionMessage { id: ID, message: ExtensionMessage { slot, serial, payload } };
+    let world = Some(WorldSlot::new(2).unwrap());
+    for (tag, payload) in [(117, Broadcast("21".into())), (118, DocumentReply("7".into())), (118, DocumentReply(String::new()))] {
+        let message = send(None, payload.clone());
+        let packet = message.encode().unwrap();
+        assert_eq!(packet[4], tag);
+        assert_eq!(FromPage::decode(&packet), Ok(message));
+        corruptions(&packet, FromPage::decode);
+        assert_eq!(send(world, payload.clone()).encode(), Err(Error::InvalidWorker));
+        assert_eq!(deliver(world, payload.clone()).encode(), Err(Error::InvalidWorker));
+        assert_eq!(ToPage::DispatchExtension { id: ID, serial, tab: None, payload: payload.clone() }.encode(), Err(Error::InvalidWorker));
+        let command = deliver(None, payload);
+        if tag == 117 {
+            let packet = command.encode().unwrap();
+            assert_eq!(ToPage::decode(&packet).as_ref(), Ok(&command));
+            assert_eq!(FromPage::Completed { id: ID }.validate_reply(&command), Ok(()));
+            corruptions(&packet, ToPage::decode);
+        } else {
+            assert_eq!(command.encode(), Err(Error::InvalidWorker));
+        }
+    }
+    assert_eq!(send(None, Broadcast(String::new())).encode(), Err(Error::InvalidWorker));
+    assert_eq!(send(world, Unanswered).encode(), Err(Error::InvalidWorker));
+    assert_eq!(deliver(None, Broadcast("x".repeat(MAX_WORKER_MESSAGE + 1))).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
+fn unanswered_is_a_reply_without_any_message_text() {
+    let serial = NonZeroU32::MAX;
+    let payload = ExtensionPayload::Unanswered;
+    let worker = FromPage::ExtensionMessage {
+        id: ID, message: ExtensionMessage { slot: None, serial, payload: payload.clone() },
+    };
+    let bytes = worker.encode().unwrap();
+    assert_eq!(bytes[4], 116);
+    assert_eq!(FromPage::decode(&bytes), Ok(worker));
+    corruptions(&bytes, FromPage::decode);
+    let deliver = |payload| ToPage::ExtensionMessage {
+        id: ID, message: ExtensionMessage { slot: WorldSlot::new(2).ok(), serial, payload },
+    };
+    let packet = deliver(payload.clone()).encode().unwrap();
+    assert_eq!(packet[4], 116);
+    assert_eq!(ToPage::decode(&packet), Ok(deliver(payload.clone())));
+    corruptions(&packet, ToPage::decode);
+    let mut invalid = deliver(ExtensionPayload::Message("0".into())).encode().unwrap();
+    invalid[4] = 116;
+    assert_eq!(ToPage::decode(&invalid), Err(Error::InvalidWorker));
+    assert_eq!(FromPage::decode(&invalid), Err(Error::WrongDirection));
+    assert_eq!(ToPage::DispatchExtension { id: ID, serial, tab: None, payload }.encode(), Err(Error::InvalidWorker));
+}
+
+#[test]
 fn named_ports_preserve_the_world_and_restrict_connections_to_documents() {
     use ExtensionPayload::{Connect, Disconnect, Post};
     let serial = NonZeroU32::MAX;
@@ -1025,11 +1081,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=115) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=118) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

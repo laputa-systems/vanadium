@@ -71,6 +71,11 @@
 //! Two u32 lengths (total, preload) and the installed URL describe one sealed
 //! script attachment. ExtensionMessage (87) has a slot byte (zero for a
 //! package page or worker), nonzero u32 serial and u16-sized UTF-8 JSON.
+//! Unanswered (116) uses the same slot and serial with empty text. It
+//! travels from a worker through the browser to the sending document.
+//! Broadcast (117) and DocumentReply (118) reuse that envelope with slot
+//! zero. The host assigns a fresh serial per destination document. Only
+//! the document may return a reply and empty text means no response.
 //! DispatchExtension (89) sends a nonzero u32 serial, browser-assigned
 //! u32 tab number (zero for a popup) and u16-sized UTF-8 JSON to the worker.
 //! InstallExtension (90) and EvaluateExtension (91) have the same fields
@@ -306,6 +311,9 @@ const QUERY_TABS: u8 = 112;
 const OPEN_EXTENSION_PAGE: u8 = 113;
 const ACTIVATE_TAB: u8 = 114;
 const FOCUS_WINDOW: u8 = 115;
+const UNANSWERED: u8 = 116;
+const BROADCAST: u8 = 117;
+const DOCUMENT_REPLY: u8 = 118;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -627,6 +635,9 @@ fn extension_packet(direction: Direction, id: NonZeroU64, message: &ExtensionMes
         ExtensionPayload::Message(_) => EXTENSION_MESSAGE,
         ExtensionPayload::Connect(_) => PORT_CONNECT,
         ExtensionPayload::Post(_) => PORT_POST,
+        ExtensionPayload::Broadcast(_) => BROADCAST,
+        ExtensionPayload::DocumentReply(_) => DOCUMENT_REPLY,
+        ExtensionPayload::Unanswered => UNANSWERED,
         ExtensionPayload::Disconnect => PORT_DISCONNECT,
     };
     let mut out = header(direction, tag, id, 7 + message.payload.text().len());
@@ -720,6 +731,9 @@ impl<'a> Reader<'a> {
             EXTENSION_MESSAGE | DISPATCH_EXTENSION => Ok(ExtensionPayload::Message(self.text()?)),
             PORT_CONNECT | DISPATCH_CONNECT => Ok(ExtensionPayload::Connect(self.text()?)),
             PORT_POST | DISPATCH_POST => Ok(ExtensionPayload::Post(self.text()?)),
+            BROADCAST => Ok(ExtensionPayload::Broadcast(self.text()?)),
+            DOCUMENT_REPLY => Ok(ExtensionPayload::DocumentReply(self.text()?)),
+            UNANSWERED if self.text()?.is_empty() => Ok(ExtensionPayload::Unanswered),
             PORT_DISCONNECT | DISPATCH_DISCONNECT if self.text()?.is_empty() => Ok(ExtensionPayload::Disconnect),
             _ => Err(Error::InvalidWorker),
         }
@@ -920,6 +934,7 @@ impl ToPage {
                     ExtensionPayload::Message(_) => DISPATCH_EXTENSION,
                     ExtensionPayload::Connect(_) => DISPATCH_CONNECT,
                     ExtensionPayload::Post(_) => DISPATCH_POST,
+                    ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_) | ExtensionPayload::DocumentReply(_) => return Err(Error::InvalidWorker),
                     ExtensionPayload::Disconnect => DISPATCH_DISCONNECT,
                 };
                 let mut out = header(Direction::To, tag, *id, 10 + payload.text().len());
@@ -1164,7 +1179,7 @@ impl ToPage {
             DISPATCH_EXTENSION | DISPATCH_CONNECT..=DISPATCH_DISCONNECT => Self::DispatchExtension {
                 id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), payload: reader.extension_payload(tag)?,
             },
-            EXTENSION_MESSAGE | PORT_POST..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
+            EXTENSION_MESSAGE | UNANSWERED | BROADCAST | PORT_POST..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
             WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START | REGISTER_MODULE | RUN_EXTENSION => Self::Worker {
                 id, serial: reader.request_serial()?,
                 event: match tag {
@@ -1625,7 +1640,7 @@ impl FromPage {
                 Self::InjectScript { id, serial, tab, script }
             }
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
-            EXTENSION_MESSAGE | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
+            EXTENSION_MESSAGE | UNANSWERED | BROADCAST | DOCUMENT_REPLY | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },
             OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },
             READ_EXTENSION_SETTING => Self::ReadExtensionSetting { id, serial: reader.serial()?, bytes: reader.number()? },
