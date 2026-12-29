@@ -18,7 +18,7 @@
 //! no payload. Evaluated and Thrown carry one primitive tag,
 //! followed by u64 bits for numbers or a u32 byte count for strings and BigInts.
 //! EvaluateByValue, AwaitValue and ByValue carry a u32 attachment byte count.
-//! PollEvaluation and CancelEvaluation carry the original AwaitValue ID (u64).
+//! PollEvaluation and CancelEvaluation carry the original evaluation ID (u64).
 //! EvaluationPending and EvaluationCanceled have no payload.
 //! CreateWorld and WorldCreated carry a single slot byte. EvaluateWorld
 //! and EvaluateWorldByValue carry a slot byte and a u32 script byte count.

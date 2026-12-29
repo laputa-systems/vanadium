@@ -62,7 +62,10 @@ The [LibJS comparison](https://github.com/laputa-systems/manganese/tree/f905bad6
 **P2 unpacked extensions.** The [page facade](../tools/libweb-probe/README.md)
 supports installed pages, isolated scripts, one module worker per
 active package, browser-mediated local settings and targeted
-script calls. A top-level sender can have a browser tab number.
+script calls. A script in the package's isolated world can return
+a Promise. Use `navigation --extension-route` and the paired
+`extension-scripting` journey for settlement and cancellation.
+A top-level sender can have a browser tab number.
 A popup has none. Named ports carry connect, post and disconnect
 events with distinct tags. Only the browser maps their local serials
 across processes. Per-tab title and badge requests share the

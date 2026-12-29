@@ -487,7 +487,7 @@ pub enum ToPage {
     ReleaseObject { id: NonZeroU64, object: NonZeroU64 },
     /// Evaluate once by value. A pending Promise keeps this ID until settlement or cancellation.
     AwaitValue { id: NonZeroU64, bytes: u32 },
-    /// Read a previous AwaitValue result without executing its source again.
+    /// Read a pending result without executing its source again.
     PollEvaluation { id: NonZeroU64, evaluation: NonZeroU64 },
     /// Release one pending evaluation in this page, without resolving the Promise itself.
     CancelEvaluation { id: NonZeroU64, evaluation: NonZeroU64 },
@@ -501,7 +501,7 @@ pub enum ToPage {
     /// Expects [FromPage::WorldCreated]. Uses a [Utf16::Script] attachment.
     InstallExtension { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
     /// Evaluate only in an existing extension world, returning by value.
-    /// Uses the same script attachment and replies as [Self::EvaluateWorldByValue].
+    /// Shares the script attachment and Promise handling of [Self::AwaitValue].
     EvaluateExtension { id: NonZeroU64, slot: WorldSlot, bytes: u32 },
     /// Run a sealed [Utf16::Script] on the current document and discard its
     /// completion value. A normal return, including an object, requires
@@ -648,7 +648,7 @@ pub enum FromPage {
     ByValue { id: NonZeroU64, bytes: u32 },
     /// Evaluation returned an object that could not be copied by value.
     ValueError { id: NonZeroU64, reason: ValueFailure },
-    /// The Promise is pending. Its original AwaitValue ID remains current across polls.
+    /// The Promise is pending. Its original request ID remains current across polls.
     EvaluationPending { id: NonZeroU64 },
     /// The worker released the pending evaluation.
     EvaluationCanceled { id: NonZeroU64 },
@@ -1286,8 +1286,9 @@ impl FromPage {
     ///
     /// All evaluations accept primitive success and exception replies.
     /// Evaluation by value and polling its awaited result can also return
-    /// [Self::ByValue] or [Self::ValueError]. Only explicit await operations
-    /// and [ToPage::PollEvaluation] accept [Self::EvaluationPending]. The host
+    /// [Self::ByValue] or [Self::ValueError]. Explicit await operations,
+    /// [ToPage::EvaluateExtension] and [ToPage::PollEvaluation] accept
+    /// [Self::EvaluationPending]. The host
     /// tracks which IDs remain pending for this page. World creation requires
     /// the same slot in the acknowledgement.
     /// This checks attachment metadata only. Validate sealed content separately
@@ -1308,16 +1309,16 @@ impl FromPage {
             (ToPage::Retain { .. } | ToPage::CallFunction { mode: CallMode::Handle, .. },
                 Self::Retained { .. } | Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
             (ToPage::ReleaseObject { .. }, Self::ObjectReleased { .. } | Self::Failed { .. }) => Ok(()),
-            (ToPage::AwaitValue { .. } | ToPage::PollEvaluation { .. }
+            (ToPage::AwaitValue { .. } | ToPage::PollEvaluation { .. } | ToPage::EvaluateExtension { .. }
                 | ToPage::CallFunction { mode: CallMode::AwaitValue, .. },
                 Self::EvaluationPending { .. } | Self::Evaluated { .. } | Self::Thrown { .. }
                 | Self::ByValue { .. } | Self::ValueError { .. } | Self::Failed { .. }) => Ok(()),
             (ToPage::CallFunction { mode: CallMode::Value, .. }
                 | ToPage::Evaluate { .. } | ToPage::EvaluateByValue { .. }
-                | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. } | ToPage::EvaluateExtension { .. },
+                | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. },
                 Self::Evaluated { .. } | Self::Thrown { .. } | Self::Failed { .. }) => Ok(()),
             (ToPage::CallFunction { mode: CallMode::Value, .. }
-                | ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorldByValue { .. } | ToPage::EvaluateExtension { .. },
+                | ToPage::EvaluateByValue { .. } | ToPage::EvaluateWorldByValue { .. },
                 Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),

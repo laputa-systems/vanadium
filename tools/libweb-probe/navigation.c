@@ -463,12 +463,21 @@ static int extension_route(void)
     CHECK(lb_create_world(page, 1));
     CHECK(!lb_install_extension(page, 1, late) && !lb_install_extension(page, 2, late));
     CHECK(!lb_install_extension(page, 0, late) && !lb_install_extension(page, 33, late));
-    CHECK(lb_inspect_extension(page, 1, INPUT("false"), &observed, stop) == 1);
-    CHECK(lb_inspect_extension(page, 32, INPUT("false"), &observed, stop) == 1);
+    CHECK(lb_inspect_extension(page, 1, 1, INPUT("false"), &observed, stop) == 1);
+    CHECK(lb_inspect_extension(page, 32, 2, INPUT("false"), &observed, stop) == 1);
     CHECK(lb_install_extension(page, 32, late) && !lb_install_extension(page, 32, late));
     CHECK(!lb_create_world(page, 32));
     CHECK(lb_inspect_world(page, 32, INPUT("false"), &observed, stop) == 1 && !observed);
-    CHECK(lb_inspect_extension(page, 32, INPUT("document.title = 'late'; local !== 32 || typeof order !== 'undefined'"),
+    CHECK(lb_inspect_extension(page, 32, 0, INPUT("false"), &observed, stop) == 1 && !observed);
+    CHECK(lb_inspect_extension(page, 32, 3, INPUT("new Promise(done => globalThis.answer = done)"), &observed, stop) == 3);
+    CHECK(lb_poll_awaited(page, 3, &observed, stop) == 3 && !observed);
+    CHECK(lb_inspect_extension(page, 32, 4, INPUT("answer(local !== 32); false"), &observed, stop) == 2 && observed);
+    observed = false;
+    CHECK(lb_poll_awaited(page, 3, &observed, stop) == 2 && observed);
+    observed = false;
+    CHECK(lb_inspect_extension(page, 32, 5, INPUT("new Promise(() => {})"), &observed, stop) == 3);
+    CHECK(lb_cancel_awaited(page, 5) && !lb_cancel_awaited(page, 5));
+    CHECK(lb_inspect_extension(page, 32, 6, INPUT("document.title = 'late'; local !== 32 || typeof order !== 'undefined'"),
         &observed, stop) == 2 && observed);
     CHECK(lb_eval(page, INPUT("typeof local + '/' + document.title"), result, sizeof(result), &n) == 0);
     CHECK(n == 14 && !memcmp(result, "undefined/late", 14));

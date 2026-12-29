@@ -670,24 +670,24 @@ bool lb_install_extension(lb_page* page, uint8_t slot, lb_span source)
     return input.has_value() && execute_script(*page->document, input.release_value(), slot);
 }
 
-static int inspect_world(lb_page* page, uint8_t slot, World kind, uint8_t const* source, size_t length, void* context, lb_emit emit)
+static int inspect_world(lb_page* page, uint8_t slot, World kind, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit)
 {
     if (!is_open_page(page) || !slot || slot > page->worlds.size() || page->worlds[slot - 1] != kind)
         return 1;
     auto realm = isolated_realm(*page->document, slot);
     if (!realm)
         return 1;
-    return inspect_script(page, 0, source, length, context, emit, nullptr, realm);
+    return inspect_script(page, id, source, length, context, emit, nullptr, realm);
 }
 
 int lb_inspect_world(lb_page* page, uint8_t slot, uint8_t const* source, size_t length, void* context, lb_emit emit)
 {
-    return inspect_world(page, slot, World::Inspector, source, length, context, emit);
+    return inspect_world(page, slot, World::Inspector, 0, source, length, context, emit);
 }
 
-int lb_inspect_extension(lb_page* page, uint8_t slot, uint8_t const* source, size_t length, void* context, lb_emit emit)
+int lb_inspect_extension(lb_page* page, uint8_t slot, uint64_t id, uint8_t const* source, size_t length, void* context, lb_emit emit)
 {
-    return inspect_world(page, slot, World::Extension, source, length, context, emit);
+    return id ? inspect_world(page, slot, World::Extension, id, source, length, context, emit) : 1;
 }
 #endif
 

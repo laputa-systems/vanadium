@@ -542,7 +542,10 @@ world, all frames in isolated worlds and the main world of the top
 frame. The browser must reject unsupported scopes before executing
 any code. A serialized function always targets the isolated world.
 `lb_install_extension` accepts the first installer in an empty slot.
-`lb_inspect_extension` evaluates in an extension slot. Inspector
+`lb_inspect_extension` evaluates in an extension slot with a fresh
+nonzero ID. For a pending Promise, use the same poll and cancel
+operations and per-page limit as `lb_await`. The original request
+identifies that root even when the worker serial differs. Inspector
 commands cannot select these slots. The browser returns a copy by
 value on `ExtensionResult`, keyed by the worker's own request serial.
 `lb_extension_result` marks this dispatch as a reply even when the

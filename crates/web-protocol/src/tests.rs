@@ -437,6 +437,8 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
     let other = WorldSlot::new(1).unwrap();
     let install = ToPage::InstallExtension { id, slot, bytes: 10 };
     let run = ToPage::EvaluateExtension { id, slot, bytes: 10 };
+    assert_eq!(FromPage::EvaluationPending { id }.validate_reply(&run), Ok(()));
+    assert_eq!(FromPage::EvaluationPending { id }.validate_reply(&install), Err(Error::UnexpectedReply));
     for (tag, cmd) in [(90, &install), (91, &run)] {
         let mut packet = cmd.encode().unwrap();
         assert_eq!(packet[4], tag);

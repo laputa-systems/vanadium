@@ -52,9 +52,10 @@ bool lb_create_world(struct lb_page*, uint8_t slot);
 int lb_inspect_world(struct lb_page*, uint8_t slot, const uint8_t* source, size_t length, void* context, lb_emit);
 
 // Only an empty slot can receive an installer. Only an extension slot
-// accepts a script here. Source and output follow lb_inspect's lifetime.
+// accepts a script here. Use a fresh nonzero request ID. A returned Promise
+// follows lb_await's poll, cancellation and page lifetime rules.
 bool lb_install_extension(struct lb_page*, uint8_t slot, struct lb_span source);
-int lb_inspect_extension(struct lb_page*, uint8_t slot, const uint8_t* source, size_t length, void* context, lb_emit);
+int lb_inspect_extension(struct lb_page*, uint8_t slot, uint64_t id, const uint8_t* source, size_t length, void* context, lb_emit);
 
 // As for lb_inspect, with a nonzero, never-reused document request ID.
 // RETAIN runs the source as an expression. INVOKE takes an unwrapped
