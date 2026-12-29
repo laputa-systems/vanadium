@@ -927,11 +927,15 @@ int lb_wheel(lb_page* page, double x, double y, double delta_x, double delta_y, 
     return result == Web::EventResult::Dropped ? 2 : 0;
 }
 
-static bool draw_complete_frame(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole, lb_layer* layer = nullptr)
+enum class FramePurpose { Capture, Display };
+
+static bool draw_frame(Web::DOM::Document& document, uint8_t* output, int width, int height, bool whole,
+    lb_layer* layer = nullptr, [[maybe_unused]] FramePurpose purpose = FramePurpose::Capture)
 {
 #ifdef LB_MANUAL_TICK
     auto complete = [&] {
-        return !static_cast<TestPageClient&>(document.page().client()).navigation_rejected && !missing_image();
+        return !static_cast<TestPageClient&>(document.page().client()).navigation_rejected
+            && (purpose == FramePurpose::Display || !missing_image());
     };
     return complete() && rasterize_at(document, output, width, height, whole, layer) && complete();
 #else
@@ -940,7 +944,7 @@ static bool draw_complete_frame(Web::DOM::Document& document, uint8_t* output, i
 }
 
 #ifdef LB_MANUAL_TICK
-int lb_render_layer(lb_page* page, uint32_t width, uint32_t height, bool whole, lb_layer* layer, uint8_t* output, size_t capacity)
+static int draw_layer(lb_page* page, uint32_t width, uint32_t height, bool whole, lb_layer* layer, uint8_t* output, size_t capacity, FramePurpose purpose)
 {
     if (!is_open_page(page) || !output || !layer || !width || !height || !layer->width || !layer->height
         || layer->width > 8192 || layer->height > 8192 || static_cast<uint64_t>(layer->width) * layer->height > 2097152
@@ -954,7 +958,22 @@ int lb_render_layer(lb_page* page, uint32_t width, uint32_t height, bool whole, 
         || width != (whole ? metrics.content_width : page->width)
         || height != (whole ? metrics.content_height : page->height))
         return 2;
-    return draw_complete_frame(*page->document, output, width, height, whole, layer) ? 0 : 2;
+    return draw_frame(*page->document, output, width, height, whole, layer, purpose) ? 0 : 2;
+}
+
+int lb_render_layer(lb_page* page, uint32_t width, uint32_t height, bool whole, lb_layer* layer, uint8_t* output, size_t capacity)
+{
+    return draw_layer(page, width, height, whole, layer, output, capacity, FramePurpose::Capture);
+}
+
+int lb_present(lb_page* page, uint32_t width, uint32_t height, lb_layer* layer, uint8_t* output, size_t capacity)
+{
+    if (layer)
+        return draw_layer(page, width, height, false, layer, output, capacity, FramePurpose::Display);
+    if (!is_open_page(page) || !output || width != page->width || height != page->height
+        || capacity != static_cast<uint64_t>(width) * height * 4)
+        return 1;
+    return draw_frame(*page->document, output, width, height, false, nullptr, FramePurpose::Display) ? 0 : 2;
 }
 #endif
 
@@ -971,7 +990,7 @@ int lb_capture(lb_page* page, uint32_t width, uint32_t height, uint8_t* output, 
         *written = bytes;
         return 3;
     }
-    if (!draw_complete_frame(*page->document, output, width, height, true))
+    if (!draw_frame(*page->document, output, width, height, true))
         return 2;
     *written = bytes;
     return 0;
@@ -1098,7 +1117,7 @@ int lb_render(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
         return 3;
     }
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
-    if (!draw_complete_frame(*page->document, output, page->width, page->height, false))
+    if (!draw_frame(*page->document, output, page->width, page->height, false))
 #else
     if (!rasterize(*page->document, output))
 #endif

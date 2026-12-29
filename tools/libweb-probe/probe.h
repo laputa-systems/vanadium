@@ -372,6 +372,10 @@ struct lb_layer {
     uint32_t visible;
 };
 int lb_render_layer(struct lb_page*, uint32_t width, uint32_t height, bool whole, struct lb_layer*, uint8_t*, size_t);
+// Paint only to the current live display. Use the engine fallback for a failed
+// image. An optional layer carries the same child geometry as lb_render_layer.
+// Capacity must equal width * height * 4. Never use this output for capture.
+int lb_present(struct lb_page*, uint32_t width, uint32_t height, struct lb_layer*, uint8_t*, size_t);
 bool lb_frame_loaded(void);
 // Run the isolated child's beforeunload event on its page thread. Reject
 // a top-level document or a check that might need to show a prompt.

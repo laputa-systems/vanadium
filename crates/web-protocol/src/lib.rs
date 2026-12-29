@@ -434,8 +434,11 @@ pub enum ToPage {
     /// interior segments and dot segments are invalid. A final slash is allowed.
     /// Percent characters are literal. The receiver must not decode it again.
     Commit { id: NonZeroU64, path: String, bytes: u32 },
-    /// Request a viewport in CSS pixels at scale one.
+    /// Capture a complete viewport in CSS pixels at scale one.
     Render { id: NonZeroU64, width: u32, height: u32 },
+    /// Paint a live viewport with the engine's fallback for failed images.
+    /// Display pixels must never satisfy a screenshot request.
+    Present { id: NonZeroU64, width: u32, height: u32 },
     /// Capture the whole document at its current scale-one layout viewport.
     ///
     /// Supply the expected content dimensions from [`FromPage::Viewport`].
@@ -874,7 +877,8 @@ impl ToPage {
     /// Return the request identifier.
     pub fn id(&self) -> NonZeroU64 {
         match self {
-            Self::Commit { id, .. } | Self::Render { id, .. } | Self::Boxes { id, .. } | Self::Stop { id }
+            Self::Commit { id, .. } | Self::Render { id, .. } | Self::Present { id, .. }
+            | Self::Boxes { id, .. } | Self::Stop { id }
             | Self::Capture { id, .. }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
@@ -948,7 +952,8 @@ impl ToPage {
                 }
                 Ok(None)
             }
-            Self::Render { width, height, .. } | Self::Boxes { width, height, .. }
+            Self::Render { width, height, .. } | Self::Present { width, height, .. }
+            | Self::Boxes { width, height, .. }
             | Self::Viewport { width, height, .. } | Self::Mouse { width, height, .. }
             | Self::Wheel { width, height, .. } => {
                 frame_bytes(*width, *height)?;
@@ -1371,9 +1376,10 @@ impl FromPage {
             | (ToPage::EnableExternal { .. } | ToPage::Preload { .. } | ToPage::PreloadWorld { .. }, Self::Prepared { .. } | Self::Failed { .. })
             | (ToPage::Title { .. }, Self::Title { .. } | Self::Failed { .. })
             | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })
-            | (ToPage::Render { .. } | ToPage::Capture { .. }, Self::Failed { .. })
+            | (ToPage::Render { .. } | ToPage::Present { .. } | ToPage::Capture { .. }, Self::Failed { .. })
             | (ToPage::Stop { .. }, Self::Stopped { .. }) => Ok(()),
-            (ToPage::Render { width, height, .. } | ToPage::Capture { content_width: width, content_height: height, .. },
+            (ToPage::Render { width, height, .. } | ToPage::Present { width, height, .. }
+                | ToPage::Capture { content_width: width, content_height: height, .. },
                 Self::Frame { width: w, height: h, .. } | Self::Layer { layer: FrameLayer { width: w, height: h, .. }, .. })
                 if width == w && height == h => Ok(()),
             _ => Err(Error::UnexpectedReply),

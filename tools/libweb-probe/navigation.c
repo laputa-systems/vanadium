@@ -149,6 +149,12 @@ static int incomplete_document(bool frame)
         CHECK(frame ? !size : size > 0);
         size = 1;
         CHECK(lb_render(page, result, sizeof(result), &size) == 2 && !size);
+#ifdef LB_MANUAL_TICK
+        CHECK(lb_present(page, LB_WIDTH, LB_HEIGHT, NULL, result, sizeof(result) - 1) == 1);
+        CHECK(lb_present(page, LB_HEIGHT, LB_WIDTH, NULL, result, sizeof(result)) == 1);
+        CHECK(lb_present(page, LB_WIDTH, LB_HEIGHT, NULL, result, sizeof(result)) == (frame ? 2 : 0));
+        CHECK(lb_render(page, result, sizeof(result), &size) == 2 && !size);
+#endif
         size = 1;
         CHECK(lb_capture(page, LB_WIDTH, LB_HEIGHT, result, sizeof(result), &size) == 2 && !size);
         if (!attempt) {

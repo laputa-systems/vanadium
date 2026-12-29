@@ -243,11 +243,13 @@ fn parent_layers_require_the_requested_image_and_a_possible_child_origin() {
     corruptions(&bytes, FromPage::decode);
     assert_eq!(FromPage::decode(&bytes), Ok(reply.clone()));
     assert_eq!(reply.attachment_len(), Ok(Some(24)));
+    assert_eq!(reply.validate_reply(&ToPage::Present { id: ID, width: 3, height: 2 }), Ok(()));
     let render = ToPage::Render { id: ID, width: 3, height: 2 };
     assert_eq!(reply.validate_reply(&render), Ok(()));
     let capture = ToPage::Capture { id: ID, width: 7, height: 1, content_width: 3, content_height: 2 };
     assert_eq!(reply.validate_reply(&capture), Ok(()));
     for request in [
+        ToPage::Present { id: ID, width: 2, height: 3 },
         ToPage::Render { id: ID, width: 2, height: 3 },
         ToPage::Capture { id: ID, width: 3, height: 2, content_width: 3, content_height: 3 },
         ToPage::Stop { id: ID },
@@ -1119,6 +1121,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x0d\x01\x02\x03\x04\x05\x06\x07\x08\x02\x01\0\0"[..], None),
         (ToPage::Title { id }, &b"VP\x01\x01\x05\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Serialize { id }, &b"VP\x01\x01\x06\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
+        (ToPage::Present { id, width: 800, height: 600 },
+            &b"VP\x01\x01\x8c\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\x00\x00\x58\x02\x00\x00"[..], None),
         (ToPage::Render { id, width: 800, height: 600 },
             &b"VP\x01\x01\x02\x01\x02\x03\x04\x05\x06\x07\x08\x20\x03\x00\x00\x58\x02\x00\x00"[..], None),
         (ToPage::Boxes { id, width: 800, height: 600 },
@@ -1257,7 +1261,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=139) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=140) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
@@ -1345,6 +1349,7 @@ fn frame_size_checks_area_before_multiplying_by_four() {
     for (width, height) in [(1, 1), (MAX_PIXELS as u32, 1), (1024, 2048)] {
         let request = ToPage::Render { id, width, height };
         let reply = FromPage::Frame { id, width, height };
+        assert_eq!(reply.validate_reply(&ToPage::Present { id, width, height }), Ok(()));
         assert_eq!(ToPage::Boxes { id, width, height }.attachment_len(), Ok(None));
         assert_eq!(request.attachment_len(), Ok(None));
         assert_eq!(reply.attachment_len(), Ok(Some((width * height * 4) as usize)));
@@ -1352,6 +1357,7 @@ fn frame_size_checks_area_before_multiplying_by_four() {
     }
     for (width, height) in [(0, 1), (1, 0), (0, 0), (1, MAX_PIXELS as u32 + 1),
                             (65537, 65536), (u32::MAX, u32::MAX)] {
+        assert_eq!(ToPage::Present { id, width, height }.encode(), Err(Error::InvalidDimensions));
         assert_eq!(ToPage::Render { id, width, height }.encode(), Err(Error::InvalidDimensions));
         assert_eq!(ToPage::Boxes { id, width, height }.encode(), Err(Error::InvalidDimensions));
         assert_eq!(FromPage::Frame { id, width, height }.encode(), Err(Error::InvalidDimensions));

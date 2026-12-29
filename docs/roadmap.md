@@ -179,7 +179,12 @@ accepting bytes for it. Direct Ladybird loaded a second loopback
 origin. Its adapter rejected `Fetch.enable`. Hydrogen exposed the
 pause and honored the refusal. The paired Manganese trial blocked
 the transfer even on continue or fulfill. Shadowdriver's real
-unapproved-image test passed. Worker requests remain open.
+unapproved-image test passed. For desktop qualification, exercise
+`navigation --missing-image` and `--frame`. Display an unavailable
+image using the engine's fallback, reject unhandled navigation and
+continue to refuse incomplete screenshots even after a repaint.
+Repeat the PNG failures and OneFile save on the paired host in both
+Tinyland and headless mode.
 
 **P1 document navigation.** Hydrogen and direct Ladybird both
 reached the second page of the SDK's document lifecycle fixture.

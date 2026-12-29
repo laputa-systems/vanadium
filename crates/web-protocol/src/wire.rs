@@ -1,6 +1,6 @@
 //! Version one starts with VP, version, direction, tag, and a nonzero u64 ID.
 //! Integers are little-endian. Commit carries a u32 byte count, u16 path
-//! byte count and UTF-8 path. Loaded carries a u32 byte count. Render and
+//! byte count and UTF-8 path. Loaded carries a u32 byte count. Render, Present and
 //! Frame carry two u32 dimensions. Failed carries a single reason byte.
 //! Capture carries u32 viewport width and height, then u32 content width and height.
 //! ObserveChanges, DrainChanges, DisableChanges and ChangesDisabled are empty.
@@ -363,6 +363,7 @@ const SET_OFFSCREEN_CLIENT: u8 = 136;
 const CLIENT_POST: u8 = 137;
 const DELIVER_CLIENT: u8 = 138;
 const PNG_RESPONSE: u8 = 139;
+const PRESENT: u8 = 140;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -894,6 +895,7 @@ impl ToPage {
                 append_text(&mut out, path)?;
                 out
             }
+            Self::Present { id, width, height } => pair(Direction::To, PRESENT, *id, *width, *height),
             Self::Render { id, width, height } => pair(Direction::To, RENDER, *id, *width, *height),
             Self::Capture { id, width, height, content_width, content_height } => {
                 let mut out = header(Direction::To, CAPTURE, *id, 16);
@@ -1219,6 +1221,7 @@ impl ToPage {
         let (tag, id) = reader.header(Direction::To)?;
         let request = match tag {
             COMMIT => Self::Commit { id, bytes: reader.number()?, path: reader.text()? },
+            PRESENT => Self::Present { id, width: reader.number()?, height: reader.number()? },
             RENDER => Self::Render { id, width: reader.number()?, height: reader.number()? },
             CAPTURE => Self::Capture {
                 id, width: reader.number()?, height: reader.number()?,

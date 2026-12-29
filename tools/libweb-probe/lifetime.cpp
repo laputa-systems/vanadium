@@ -214,6 +214,8 @@ static int check_frame_owner()
     static uint8_t pixels[LB_WIDTH * LB_HEIGHT * 4];
     lb_layer layer { 160, 80, 0, 0, 0 };
     CHECK(lb_render_layer(page, LB_WIDTH, LB_HEIGHT, false, &layer, pixels, sizeof(pixels) - 1) != 0);
+    CHECK(lb_present(page, LB_WIDTH, LB_HEIGHT, &layer, pixels, sizeof(pixels) - 1) != 0);
+    CHECK(lb_present(page, LB_WIDTH, LB_HEIGHT, &layer, pixels, sizeof(pixels)) == 0);
     CHECK(lb_render_layer(page, LB_WIDTH, LB_HEIGHT, false, &layer, pixels, sizeof(pixels)) == 0);
     CHECK(layer.visible && layer.left == 25 && layer.top == 19);
     CHECK(pixels[(19 * LB_WIDTH + 24) * 4 + 3] == 255);

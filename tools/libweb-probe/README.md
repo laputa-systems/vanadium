@@ -636,10 +636,14 @@ processes with the page environment. The client rejects a sandboxed
 positive script run reads the body and URL of an unsandboxed child.
 LibWeb needs an initialized resource loader even to reject a CSS
 image. The host installs no request client. A failed image still
-allows DOM reads. Neither test may publish a viewport or full-page
-frame. The test removes the iframe or style element and repeats both
-captures and serialization, then checks that the closed page rejects
-title reads. The image flag belongs to the process. The worker can
+allows DOM reads. Both tests must reject viewport and full-document
+screenshots. A window still needs a usable page when an image fails.
+Only `ToPage::Present` may use `lb_present` to paint that viewport
+with LibWeb's missing-image behavior. Use it for both parts of a
+composited window. The caller must keep those bytes out of screenshot
+replies. A rejected navigation still blocks presentation. The test
+repeats after removing the iframe or style, checks that painting did
+not clear the capture failure and rejects title reads after close. The image flag belongs to the process. The worker can
 open only one page and exits after teardown. [Manganese runs both cases](https://github.com/laputa-systems/manganese/blob/59191dac/oracle/harness/engine-page/check-static.sh).
 
 With the page environment, navigation, smoke (with `LB_REQUESTS`), requests, scroll
