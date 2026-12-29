@@ -139,6 +139,8 @@ pub enum ExtensionTabs {
 pub enum ExtensionPayload {
     /// A single JSON value. An empty reply closes the request without a value.
     Message(String),
+    /// An isolated script asks the user to copy plain text in the active window.
+    WriteClipboard(String),
     /// A worker asks the browser to contact this package's extension documents.
     Broadcast(String),
     /// The addressed document replies using its browser-supplied delivery number.
@@ -156,13 +158,18 @@ impl ExtensionPayload {
     pub fn text(&self) -> &str {
         match self {
             Self::Message(text) | Self::Connect(text) | Self::Post(text)
-                | Self::Broadcast(text) | Self::DocumentReply(text) => text,
+                | Self::Broadcast(text) | Self::DocumentReply(text) | Self::WriteClipboard(text) => text,
             Self::Disconnect | Self::Unanswered => "",
         }
     }
 
     pub(super) fn check(&self) -> Result<(), Error> {
         if self.text().len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
+        if let Self::WriteClipboard(text) = self
+            && (text.is_empty() || text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')))
+        {
+            return Err(Error::InvalidWorker);
+        }
         if matches!(self, Self::Post(text) | Self::Broadcast(text) if text.is_empty()) { return Err(Error::InvalidWorker); }
         Ok(())
     }

@@ -290,7 +290,8 @@ bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct l
 // At zero capacity buffer may be NULL. Empty messages still deliver metadata.
 // If the result exceeds capacity, nothing was written or removed. Retry with
 // that many bytes. Functions take up to 8192 bytes, other messages up to 4096.
-// With tab zero, kind is an lb_extension_kind or a worker operation.
+// With tab zero, kind is an lb_extension_kind, a worker operation or
+// an isolated document asking to copy nonempty plain text (21).
 // Basic notifications (20) supply title, message and packaged icon URL,
 // separated by two LF bytes. An empty LB_MESSAGE closes a
 // request without a reply value. A nonzero tab is a worker request with a function

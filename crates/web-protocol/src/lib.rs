@@ -1054,7 +1054,8 @@ impl ToPage {
             Self::DispatchExtension { payload, tab, .. } => {
                 payload.check()?;
                 if tab.is_some_and(|n| n.get() > i32::MAX as u32)
-                    || matches!(payload, ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_) | ExtensionPayload::DocumentReply(_))
+                    || matches!(payload, ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_)
+                        | ExtensionPayload::DocumentReply(_) | ExtensionPayload::WriteClipboard(_))
                     || matches!(payload, ExtensionPayload::Message(text) if text.is_empty())
                     || (tab.is_some() && matches!(payload, ExtensionPayload::Post(_) | ExtensionPayload::Disconnect))
                 {
@@ -1063,7 +1064,8 @@ impl ToPage {
                 Ok(None)
             }
             Self::ExtensionMessage { message, .. } => {
-                if matches!(message.payload, ExtensionPayload::Connect(_) | ExtensionPayload::DocumentReply(_))
+                if matches!(message.payload, ExtensionPayload::Connect(_) | ExtensionPayload::DocumentReply(_)
+                    | ExtensionPayload::WriteClipboard(_))
                     || (message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)))
                 {
                     return Err(Error::InvalidWorker);
@@ -1215,8 +1217,9 @@ impl FromPage {
             Self::RemoteFrame { action: FrameAction::Open { address, .. }, .. } => validate_navigation_url(address).map(|()| None),
             Self::RemoteFrame { .. } => Ok(None),
             Self::ExtensionMessage { message, .. } => {
-                if message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)
-                    | ExtensionPayload::DocumentReply(_) | ExtensionPayload::Unanswered)
+                if (message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)
+                    | ExtensionPayload::DocumentReply(_) | ExtensionPayload::Unanswered))
+                    || (message.slot.is_none() && matches!(message.payload, ExtensionPayload::WriteClipboard(_)))
                 {
                     return Err(Error::InvalidWorker);
                 }

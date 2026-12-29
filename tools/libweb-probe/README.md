@@ -494,6 +494,15 @@ the same serial. An empty string rejects the request. Use
 `navigation --extension-worker` and Manganese's
 `journey.py --case extension-offscreen` to test both boundaries.
 
+For a clipboard request, kind 21 carries plain UTF-8 text from
+a nonzero isolated world. Tag 145 keeps the caller's slot and
+serial. The byte limit is 4,096. The only permitted control
+characters are CR, LF and tab. The browser checks the extension
+grant and the active document, obtains consent and replies on
+the same channel with a JSON boolean. The page has no access
+to the window system. Exercise the route with
+`navigation --extension-route`.
+
 For a basic notification, kind 20 carries a title, a message and an
 extension icon URL separated by LF. Only a worker can use this call.
 Slot and tab are both zero. Wire tag 144 sends the fields separately

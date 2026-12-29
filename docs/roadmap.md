@@ -4,6 +4,12 @@
 
 **2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) selected the embedded Ladybird engine for integration. Keep this repository's working engine as the control. The 12 builtin units stay parked even when `make next` lists them.
 
+**Clipboard requests.** The [isolated world](../tools/libweb-probe/README.md)
+can request one plain text copy on its own reply channel.
+Require a browser check of the extension, the active document and
+user consent. Exercise the installed transcript workflow and verify
+the bytes with a separate Wayland client.
+
 **Worker notifications.** The [worker facade](../tools/libweb-probe/README.md)
 and page protocol now carry a bounded basic notification to the
 browser. Only the browser may match the package icon and permission,

@@ -116,6 +116,8 @@
 //! returns a u32 attachment length. The browser owns the file name.
 //! Offscreen carries the worker's nonzero u32 serial for context discovery
 //! (130), creation with a length-prefixed extension URL (131), or close (132).
+//! WriteClipboard (145) is an extension message from an isolated world.
+//! It carries a nonzero world slot, serial and u16-sized UTF-8 text.
 //! Notify (144) carries a nonzero u32 serial, then u16-sized UTF-8
 //! title, message and packaged icon URL. The host owns presentation.
 //! ManageTabs starts with the nonzero u32 worker serial. Query (112)
@@ -372,6 +374,7 @@ const SET_RELAYED_ADDRESS: u8 = 141;
 const JSON_RESPONSE: u8 = 142;
 const INTERCEPT_EXTENSION_READ: u8 = 143;
 const NOTIFY: u8 = 144;
+const WRITE_CLIPBOARD: u8 = 145;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -744,6 +747,7 @@ fn extension_packet(direction: Direction, id: NonZeroU64, message: &ExtensionMes
         ExtensionPayload::Broadcast(_) => BROADCAST,
         ExtensionPayload::DocumentReply(_) => DOCUMENT_REPLY,
         ExtensionPayload::Unanswered => UNANSWERED,
+        ExtensionPayload::WriteClipboard(_) => WRITE_CLIPBOARD,
         ExtensionPayload::Disconnect => PORT_DISCONNECT,
     };
     let mut out = header(direction, tag, id, 7 + message.payload.text().len());
@@ -839,6 +843,7 @@ impl<'a> Reader<'a> {
             PORT_POST | DISPATCH_POST => Ok(ExtensionPayload::Post(self.text()?)),
             BROADCAST => Ok(ExtensionPayload::Broadcast(self.text()?)),
             DOCUMENT_REPLY => Ok(ExtensionPayload::DocumentReply(self.text()?)),
+            WRITE_CLIPBOARD => Ok(ExtensionPayload::WriteClipboard(self.text()?)),
             UNANSWERED if self.text()?.is_empty() => Ok(ExtensionPayload::Unanswered),
             PORT_DISCONNECT | DISPATCH_DISCONNECT if self.text()?.is_empty() => Ok(ExtensionPayload::Disconnect),
             _ => Err(Error::InvalidWorker),
@@ -1091,7 +1096,8 @@ impl ToPage {
                     ExtensionPayload::Message(_) => DISPATCH_EXTENSION,
                     ExtensionPayload::Connect(_) => DISPATCH_CONNECT,
                     ExtensionPayload::Post(_) => DISPATCH_POST,
-                    ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_) | ExtensionPayload::DocumentReply(_) => return Err(Error::InvalidWorker),
+                    ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_) | ExtensionPayload::DocumentReply(_)
+                        | ExtensionPayload::WriteClipboard(_) => return Err(Error::InvalidWorker),
                     ExtensionPayload::Disconnect => DISPATCH_DISCONNECT,
                 };
                 let mut out = header(Direction::To, tag, *id, 10 + payload.text().len());
@@ -1917,7 +1923,8 @@ impl FromPage {
                 Self::InjectScript { id, serial, tab, script }
             }
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
-            EXTENSION_MESSAGE | UNANSWERED | BROADCAST | DOCUMENT_REPLY | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
+            EXTENSION_MESSAGE | UNANSWERED | BROADCAST | DOCUMENT_REPLY | WRITE_CLIPBOARD
+            | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
             WEB_LOCK => Self::WebLock { id, serial: reader.serial()?, command: LockCommand::read(&mut reader)? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },
             OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },

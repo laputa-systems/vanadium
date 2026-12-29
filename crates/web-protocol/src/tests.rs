@@ -740,6 +740,32 @@ fn unanswered_is_a_reply_without_any_message_text() {
 }
 
 #[test]
+fn clipboard_writes_only_travel_from_isolated_documents_to_the_browser() {
+    let slot = Some(WorldSlot::new(3).unwrap());
+    let serial = NonZeroU32::MAX;
+    let message = |slot, text| ExtensionMessage { slot, serial, payload: ExtensionPayload::WriteClipboard(text) };
+    let send = |message| FromPage::ExtensionMessage { id: ID, message };
+    for text in ["Tea\tπ\r\nCoffee".into(), "x".repeat(MAX_WORKER_MESSAGE)] {
+        let input = message(slot, text);
+        let mut packet = send(input.clone()).encode().unwrap();
+        assert_eq!(packet[4], 145);
+        assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
+        assert_eq!(FromPage::decode(&packet), Ok(send(input.clone())));
+        corruptions(&packet, FromPage::decode);
+        packet[wire::HEADER] = 0;
+        assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
+        assert_eq!(ToPage::ExtensionMessage { id: ID, message: input.clone() }.encode(), Err(Error::InvalidWorker));
+        let dispatch = ToPage::DispatchExtension { id: ID, serial, tab: None, payload: input.payload };
+        assert_eq!(dispatch.encode(), Err(Error::InvalidWorker));
+    }
+    assert_eq!(send(message(None, "Tea".into())).encode(), Err(Error::InvalidWorker));
+    for text in ["", "\0", "a\u{85}"] {
+        assert_eq!(send(message(slot, text.into())).encode(), Err(Error::InvalidWorker));
+    }
+    assert_eq!(send(message(slot, "x".repeat(MAX_WORKER_MESSAGE + 1))).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn named_ports_preserve_the_world_and_restrict_connections_to_documents() {
     use ExtensionPayload::{Connect, Disconnect, Post};
     let serial = NonZeroU32::MAX;
@@ -1322,7 +1348,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=144) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=145) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

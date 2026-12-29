@@ -459,7 +459,10 @@ static int extension_route(void)
     CHECK(lb_initialize() == 0);
     CHECK(lb_address(INPUT("http://localhost/menu")) == 0);
     const struct lb_preload scripts[] = {
-        { { INPUT("(_s, _q, _o, post, slot) => { globalThis.order = () => post(slot, 7, '21');"
+        { { INPUT("(_s, _q, _o, post, slot) => { globalThis.order = () => { post(slot, 7, '21');"
+                  "for (const invalid of [[0,8,'x',21], [slot,8,'',21], [0,8,'x',7,21]]) {"
+                  "  try { post(...invalid) } catch { continue } throw Error('unexpected copy');"
+                  "} post(slot, 8, 'Tea\\n', 21); };"
                   "return (serial, json, _t, _r, kind) => { document.title = serial + ':' + (kind ?? JSON.parse(json)) }; }") }, 2 },
         { { INPUT("order()") }, 2 },
         { { INPUT("() => { globalThis.second = true; }") }, 2 },
@@ -471,6 +474,8 @@ static int extension_route(void)
     uint8_t kind = 0;
     uint8_t result[4096];
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && slot == 2 && serial == 7 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 4 && slot == 2 && !tab &&
+          serial == 8 && kind == 21 && !memcmp(result, "Tea\n", 4));
     serial = 0;
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !serial);
     struct lb_span reply = { INPUT("47") };
