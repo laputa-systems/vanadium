@@ -1224,13 +1224,25 @@ int lb_navigate_fragment(lb_page* page, uint8_t const* address, size_t length)
 }
 #endif
 
-int lb_address(uint8_t const* address, size_t length)
+static int configure_address(uint8_t const* address, size_t length, AddressSource source)
 {
-    if (!active.document || opened || address_configured || !set_address(*active.document, address, length))
+    if (!active.document || opened || address_configured || !set_address(*active.document, address, length, source))
         return 1;
     address_configured = true;
     return 0;
 }
+
+int lb_address(uint8_t const* address, size_t length)
+{
+    return configure_address(address, length, AddressSource::Fixture);
+}
+
+#ifdef LB_MANUAL_TICK
+int lb_https_address(uint8_t const* address, size_t length)
+{
+    return configure_address(address, length, AddressSource::Https);
+}
+#endif
 
 int lb_title(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
 {

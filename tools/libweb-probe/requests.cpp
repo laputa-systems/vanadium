@@ -161,7 +161,7 @@ public:
             }
         } else
 #endif
-        if (url.scheme() != "http"sv || !url.origin().is_same_origin(*allowed_origin)) {
+        if ((url.scheme() != "http"sv && url.scheme() != "https"sv) || !url.origin().is_same_origin(*allowed_origin)) {
             if (image && fetch_resource && !parser_finished && (url.scheme() == "http"sv || url.scheme() == "https"sv)) {
                 auto address = url.serialize(URL::ExcludeFragment::Yes);
                 auto bytes = address.bytes();
@@ -365,18 +365,23 @@ Optional<bool> LoopbackHSTS::known_answer(String const& host) const
     return answer;
 }
 
-bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t length)
+bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t length, AddressSource source)
 {
     if (!data || !length || length > (1u << 20))
         return false;
     StringView input { data, length };
     if (input == "about:blank"sv)
-        return document.url().serialize() == input;
+        return source == AddressSource::Fixture && document.url().serialize() == input;
     auto parsed = URL::Parser::basic_parse(input);
     if (!parsed.has_value() || parsed->includes_credentials() || parsed->serialize() != input)
         return false;
     auto& url = *parsed;
-    if (url.scheme() == "http"sv) {
+    if (source == AddressSource::Https) {
+        if (url.scheme() != "https"sv || !url.host().has_value() || url.origin().is_opaque() || !fetch_resource)
+            return false;
+        document.set_origin(url.origin());
+        allowed_origin = url.origin();
+    } else if (url.scheme() == "http"sv) {
         if (!url.host().has_value())
             return false;
         auto host = url.serialized_host();

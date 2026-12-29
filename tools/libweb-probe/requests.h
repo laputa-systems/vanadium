@@ -25,7 +25,8 @@ void allow_worker_requests(URL::URL const&, Optional<String> entry = {});
 #endif
 void pump_requests(bool loading = false);
 void finish_parser_requests();
-bool set_address(Web::DOM::Document&, const uint8_t*, size_t);
+enum class AddressSource { Fixture, Https };
+bool set_address(Web::DOM::Document&, const uint8_t*, size_t, AddressSource);
 bool is_open_page(lb_page*);
 Web::DOM::Document* open_document(lb_page*);
 void clear_requests();

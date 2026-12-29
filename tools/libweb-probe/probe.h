@@ -377,6 +377,9 @@ int lb_address_with_referrer(const uint8_t* address, size_t length, struct lb_sp
 // entry. Return 1 for invalid input, 2 for unchanged URL and entry,
 // or 3 if the page moved elsewhere and cannot be reused by this host.
 int lb_navigate_fragment(struct lb_page*, const uint8_t* address, size_t length);
+// For a browser-accepted top-level HTTPS response. The page needs a
+// resource callback and the same initial state and span as lb_address.
+int lb_https_address(const uint8_t* address, size_t length);
 #endif
 int lb_address(const uint8_t* address, size_t length);
 // Same output contract as lb_serialize, using the live document title.

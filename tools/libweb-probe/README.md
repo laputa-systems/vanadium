@@ -626,9 +626,26 @@ the resulting File and events and repeats after removal to require
 rejection. Pair with Manganese's `uploads.py` for the real CDP
 selection, host grants and a binary Fetch through the browser.
 
+### HTTPS documents
+
+For a browser-accepted top-level HTTPS response, install the request
+callback first and use `lb_https_address` before opening the page.
+The facade takes a canonical HTTPS address without credentials and
+sets the document and settings origins. The earlier `lb_address`
+entry point continues to reject HTTPS. Only the browser validates
+the network connection. Same-origin requests keep the document
+scheme. No certificate or trust setting crosses this interface.
+
+Run the static `requests --https` check. It verifies document
+identity, secure context, a text POST and its response, cross-origin
+rejection and refusal to replace the initial address. The Manganese
+tests separately exercise certificate verification and HTTP/2
+uploads. HTTPS child creation and script-initiated cross-document
+navigation remain open.
+
 ### Document HTTP POST
 
-The static request adapter admits a same-origin HTTP Fetch or XHR
+The static request adapter admits a same-origin HTTP or HTTPS Fetch or XHR
 POST from a document. It has no navigation or worker entry point.
 A pending request owns at most 1 MiB of upload data. After taking
 the serial, call `lb_post_body` and copy the span before completing

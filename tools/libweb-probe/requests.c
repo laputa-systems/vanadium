@@ -300,8 +300,48 @@ static int overlap(bool named)
     return 0;
 }
 
+#ifdef LB_MANUAL_TICK
+static int https(void)
+{
+    uint8_t result[1024], content;
+    size_t n;
+    uint64_t serial;
+    uint32_t destination;
+    struct lb_span upload;
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_https_address(INPUT("https://verified.https.test/menu")) == 1);
+    CHECK(lb_install_resources(reject_resource));
+    CHECK(lb_https_address(INPUT("http://127.0.0.1/menu")) == 1);
+    CHECK(lb_https_address(INPUT("https://user@verified.https.test/menu")) == 1);
+    CHECK(lb_https_address(INPUT("https://verified.https.test:443/menu")) == 1);
+    CHECK(lb_https_address(INPUT("https://verified.https.test/menu")) == 0);
+    CHECK(lb_https_address(INPUT("https://other.test/menu")) == 1);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><title>Orders</title>"));
+    CHECK(page);
+    EVAL("location.origin + ':' + isSecureContext", "https://verified.https.test:true");
+    EVAL("let answer='';fetch('/order',{method:'POST',body:'tea'}).then(r=>r.text()).then(t=>answer=t);'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial && destination == LB_REQUEST_POST);
+    CHECK(n == 6 && !memcmp(result, "/order", n));
+    CHECK(lb_post_body(page, serial, &content, &upload) && content == LB_TEXT_UTF8 && upload.length == 3
+        && !memcmp(upload.data, "tea", 3));
+    CHECK(lb_response(page, serial, 201, LB_RESPONSE_TEXT, INPUT("confirmed")) == 0);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
+    EVAL("answer", "confirmed");
+    EVAL("fetch('https://other.test/order',{method:'POST',body:'tea'}).catch(()=>answer='blocked');'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
+    EVAL("answer", "blocked");
+    lb_close(page);
+    puts("PASS HTTPS document");
+    return 0;
+}
+#endif
+
 int main(int argc, char** argv)
 {
+#ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--https"))
+        return https();
+#endif
     if (argc == 2 && !strcmp(argv[1], "--overlap"))
         return overlap(false);
     if (argc == 2 && !strcmp(argv[1], "--localhost"))
