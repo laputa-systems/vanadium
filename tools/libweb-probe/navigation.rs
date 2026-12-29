@@ -530,7 +530,7 @@ mod host_navigation {
 
     /// # Safety
     /// The host lends disjoint writable slot, serial, tab, kind and capacity-byte
-    /// buffer outputs for this call.
+    /// buffer outputs for this call. The buffer may be null at zero capacity.
     // SAFETY: This overlay owns this symbol and probe.h declares the same ABI.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn lb_take_extension(
@@ -547,7 +547,9 @@ mod host_navigation {
                 *slot = message.slot;
                 *serial = message.serial;
                 (*tab, *kind) = message.route.fields();
-                ptr::copy_nonoverlapping(message.text.as_ptr(), buffer, size);
+                if size != 0 {
+                    ptr::copy_nonoverlapping(message.text.as_ptr(), buffer, size);
+                }
             }
             size
         })

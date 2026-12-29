@@ -287,6 +287,7 @@ bool lb_extension_result(uint32_t serial, struct lb_span json);
 bool lb_web_lock_notice(struct lb_page*, uint32_t number, bool stolen);
 bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct lb_span text, enum lb_extension_kind);
 // The caller initializes *serial to zero and supplies capacity writable bytes.
+// At zero capacity buffer may be NULL. Empty messages still deliver metadata.
 // If the result exceeds capacity, nothing was written or removed. Retry with
 // that many bytes. Functions take up to 8192 bytes, other messages up to 4096.
 // With tab zero, kind is an lb_extension_kind. An empty LB_MESSAGE closes a

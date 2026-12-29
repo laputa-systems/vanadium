@@ -594,7 +594,8 @@ static int extension_worker(void)
     CHECK(lb_extension_request(1, 0, input, LB_POST));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && serial == 1 && !tab && kind == LB_POST && !memcmp(result, "21", 2));
     CHECK(lb_extension_request(1, 0, empty, LB_DISCONNECT));
-    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && serial == 1 && !tab && kind == LB_DISCONNECT);
+    serial = 0;
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, NULL, 0) == 0 && serial == 1 && !tab && kind == LB_DISCONNECT);
     CHECK(!lb_notify_tab(0, 7, LB_TAB_LOADING) && !lb_notify_tab(123, UINT32_MAX, LB_TAB_REMOVED));
     CHECK(!lb_notify_headers(0, input) && !lb_notify_headers(UINT32_MAX, input));
     CHECK(!lb_notify_headers(123, empty));
@@ -625,6 +626,7 @@ static int extension_worker(void)
     uint8_t source[8192];
     serial = 0;
     result[0] = 0;
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, NULL, 0) == sizeof(source) && !serial);
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == sizeof(source) && !serial && !result[0]);
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, source, sizeof(source)) == sizeof(source) && !slot && serial == 7 && tab == 12 && kind == 1);
     for (size_t i = 0; i < sizeof(source); i += 2)
