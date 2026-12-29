@@ -4,6 +4,12 @@
 
 **2026-12-27. H3 met the build limits.** The owner accepted the [architecture contract](architecture.md). Numbers, the regexp engine, heap, parser, runtime and core have landed. All twelve pilot units appear in `make next`. [E1](#engine-selection) selected the embedded Ladybird engine for integration. Keep this repository's working engine as the control. The 12 builtin units stay parked even when `make next` lists them.
 
+**Worker notifications.** The [worker facade](../tools/libweb-probe/README.md)
+and page protocol now carry a bounded basic notification to the
+browser. Only the browser may match the package icon and permission,
+assign an ID and present the message. Qualify the installed
+transcript worker in the Manganese window and headless mode.
+
 **Installed worker functions.** Allow up to 8,192 UTF-8 bytes for
 an isolated function and its arguments inside the existing packet.
 The [facade](../tools/libweb-probe/README.md) now requires an explicit
@@ -27,7 +33,11 @@ the browser kept the read local.
 Manganese [exercised the installed thread archive](https://github.com/laputa-systems/manganese/commit/3258b5aa729ae8bf57a0e8dcf90c037e57b08b36)
 with the pinned worker, local replies and a real download.
 
-**Local images.** The [page facade](../tools/libweb-probe/README.md)
+**Local images.** [Manganese's WebP check](https://github.com/laputa-systems/manganese/commit/8faa09be888bdff7e47d5c1409a89e50d66d7593)
+matched Hydrogen r2 for still image display and an exact RGBA
+round trip through canvas and OffscreenCanvas. The direct donor
+displayed the image but returned PNG on WebP export.
+The [page facade](../tools/libweb-probe/README.md)
 restores the JPEG, PNG or WebP content type from the image signature.
 Keep the existing synchronous, borrowed decoder input and sealed
 pixel file. Register the readback allocator and both canvas encoders

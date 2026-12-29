@@ -88,6 +88,32 @@ impl TryFrom<String> for DownloadName {
     }
 }
 
+/// A basic notification from an installed worker. The host checks that
+/// the icon belongs to the caller's manifest before presenting the text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BasicNotification {
+    pub title: String,
+    pub message: String,
+    pub icon_url: String,
+}
+
+impl BasicNotification {
+    pub(super) fn check(&self) -> Result<(), Error> {
+        check_extension_address(&self.icon_url)?;
+        for line in [&self.title, &self.message] {
+            if line.trim().is_empty() || line.chars().any(char::is_control) {
+                return Err(Error::InvalidWorker);
+            }
+        }
+        if self.title.len() > 128 || self.message.len() > 1024
+            || self.icon_url.len() + self.title.len() + self.message.len() + 2 > MAX_WORKER_MESSAGE
+        {
+            return Err(Error::PacketTooLarge);
+        }
+        Ok(())
+    }
+}
+
 /// Commands from a service worker for its package's single offscreen document.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OffscreenRequest {

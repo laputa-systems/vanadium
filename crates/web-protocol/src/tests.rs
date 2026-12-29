@@ -586,6 +586,42 @@ fn offscreen_document_requests_only_name_installed_pages() {
 }
 
 #[test]
+fn notifications_carry_only_text_and_a_packaged_icon_on_the_worker_channel() {
+    let icon = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/icons/128.png";
+    let request = |title: &str, message: &str, icon_url: &str| FromPage::Notify {
+        id: ID, serial: NonZeroU32::MAX,
+        notification: BasicNotification { title: title.into(), message: message.into(), icon_url: icon_url.into() },
+    };
+    let call = request("Saved", "Tea π", icon);
+    let mut bytes = call.encode().unwrap();
+    assert_eq!(bytes[4], 144);
+    assert_eq!(FromPage::decode(&bytes).as_ref(), Ok(&call));
+    assert_eq!(ToPage::decode(&bytes), Err(Error::WrongDirection));
+    assert_eq!(call.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+    assert_eq!(call.validate_reply(&ToPage::Stop { id: ID }), Err(Error::UnexpectedReply));
+    assert_eq!(call.attachment_len(), Ok(None));
+    corruptions(&bytes, FromPage::decode);
+    bytes[19] = 0;
+    assert_eq!(FromPage::decode(&bytes), Err(Error::InvalidWorker));
+    bytes[19] = b'S';
+    bytes[13..17].fill(0);
+    assert_eq!(FromPage::decode(&bytes), Err(Error::ZeroSerial));
+    for bad in ["", "   ", "a\nb", "tea\0"] {
+        assert_eq!(request(bad, "ok", icon).encode(), Err(Error::InvalidWorker));
+        assert_eq!(request("ok", bad, icon).encode(), Err(Error::InvalidWorker));
+    }
+    assert_eq!(request("ok", "tea", "https://example.org/tea.png").encode(), Err(Error::InvalidWorker));
+    let title = "π".repeat(64);
+    let message = "a".repeat(1024);
+    let url = format!("{icon}{}", "b".repeat(MAX_WORKER_MESSAGE - title.len() - message.len() - icon.len() - 2));
+    let full = request(&title, &message, &url);
+    assert_eq!(FromPage::decode(&full.encode().unwrap()), Ok(full));
+    assert_eq!(request(&title, &message, &(url + "x")).encode(), Err(Error::PacketTooLarge));
+    assert_eq!(request(&(title + "x"), "tea", icon).encode(), Err(Error::PacketTooLarge));
+    assert_eq!(request("ok", &(message + "x"), icon).encode(), Err(Error::PacketTooLarge));
+}
+
+#[test]
 fn installed_worker_tab_requests_keep_their_kind_and_positive_target() {
     use ExtensionTabs::*;
     let request = |request| FromPage::ManageTabs { id: ID, serial: NonZeroU32::MAX, request };
@@ -1286,7 +1322,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=144) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

@@ -527,6 +527,7 @@ static int extension_worker(void)
         "if (event === 'disconnect') return post(0, serial, '', 3);"
         "if (event) return post(0, window, tab + ':' + event);"
         "if (reply) return post(0, serial, json);"
+        "if (serial === 17) return post(0,14,'Tea\\nSaved\\nicon',20);"
         "if (serial === 16) {"
         " const large = 'x'.repeat(4097), max = '\\u03c0'.repeat(4096);"
         " for (const args of [[0,7,large], [0,7,large,tab,2], [0,7,large,tab,3], [0,7,large,tab,4],"
@@ -556,7 +557,7 @@ static int extension_worker(void)
         " post(0,10,'',16); post(0,11,'chrome-extension://a/doc',17); post(0,12,'',18);"
         " post(0,13,'a.txt\\nblob:test',19); return; }"
         "if (serial === 11) for (const args of [[0,7,'',2], [0,7,'x',3], [0,7,'',-1,7], [0,7,'x',tab,7],"
-        " [0,7,'abc',tab,10], [1,7,'ON',tab,8], [0,7,'',tab,256]]) {"
+        " [0,7,'abc',tab,10], [1,7,'ON',tab,8], [0,7,'',tab,256], [0,7,'',20], [0,7,'x',tab,20], [1,7,'x',20]]) {"
         " try { post(...args); } catch (error) { if (error instanceof TypeError) continue; throw error; }"
         " throw new Error('accepted invalid extension route'); }"
         "if (serial === 11) { post(0, 3, 'ON', tab, 8); post(0, 4, '', tab, 7); post(0, 5, '', tab, 11); return; }"
@@ -662,6 +663,9 @@ static int extension_worker(void)
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 12 && kind == 18);
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 15 && !slot && !tab && serial == 13 && kind == 19 &&
           !memcmp(result, "a.txt\nblob:test", 15));
+    CHECK(lb_extension_request(17, 0, input, LB_MESSAGE));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 14 && !slot && !tab && serial == 14 && kind == 20 &&
+          !memcmp(result, "Tea\nSaved\nicon", 14));
     CHECK(lb_extension_result(1, input) && lb_extension_result(2, (struct lb_span){ INPUT("") }));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 2);

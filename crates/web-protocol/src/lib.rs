@@ -166,7 +166,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{BasicNotification, ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -560,7 +560,7 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Offscreen], [FromPage::ClientPost], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Notify], [FromPage::Offscreen], [FromPage::ClientPost], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
@@ -588,7 +588,7 @@ pub enum ToPage {
     /// Notify an installed worker. No page metadata or host grant travels with this event.
     /// Expects [FromPage::Completed].
     ExtensionTab { id: NonZeroU64, tab: NonZeroU32, window: NonZeroU32, event: TabEvent },
-    /// Settle [FromPage::InjectScript], [FromPage::TabAction], [FromPage::Offscreen] or [FromPage::ManageTabs]. The worker shares
+    /// Settle [FromPage::InjectScript], [FromPage::TabAction], [FromPage::Offscreen], [FromPage::Notify] or [FromPage::ManageTabs]. The worker shares
     /// one serial sequence across these calls. Empty data denotes denial or failure.
     ExtensionResult { id: NonZeroU64, serial: NonZeroU32, json: String },
     /// Deliver a worker's reply or port event to a document. Expects [FromPage::Completed].
@@ -744,6 +744,8 @@ pub enum FromPage {
     InjectScript { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, script: ExtensionScript },
     /// Query, create or close a hidden package document. The browser checks permission and identity.
     Offscreen { id: NonZeroU64, serial: NonZeroU32, request: OffscreenRequest },
+    /// An installed worker asks the browser to display a package notification.
+    Notify { id: NonZeroU64, serial: NonZeroU32, notification: BasicNotification },
     /// List visible tabs, open an installed page, select a tab or focus a window.
     ManageTabs { id: NonZeroU64, serial: NonZeroU32, request: ExtensionTabs },
     /// Query a tab or its action. The browser identifies the package and filters visible fields.
@@ -1119,7 +1121,7 @@ impl FromPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
-            | Self::Offscreen { id, .. } | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
+            | Self::Offscreen { id, .. } | Self::Notify { id, .. } | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
             | Self::Request { id, .. } | Self::InterceptExtensionRead { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
             | Self::ClientPost { id, .. } | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
@@ -1224,6 +1226,7 @@ impl FromPage {
                 if *x >= frame::MAX_FRAME_AXIS || *y >= frame::MAX_FRAME_AXIS { return Err(Error::InvalidFrame); }
                 Ok(None)
             }
+            Self::Notify { notification, .. } => notification.check().map(|()| None),
             Self::Offscreen { request: OffscreenRequest::Download { address, .. }, .. } => {
                 validate_extension_blob(address).map(|()| None)
             }
@@ -1358,7 +1361,7 @@ impl FromPage {
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
             | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::InterceptExtensionRead { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
-                | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::Offscreen { .. } | Self::ClientPost { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
+                | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::Offscreen { .. } | Self::Notify { .. } | Self::ClientPost { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
                 | ToPage::SetOffscreenClient { .. } | ToPage::DeliverClient { .. }

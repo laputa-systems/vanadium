@@ -494,6 +494,19 @@ the same serial. An empty string rejects the request. Use
 `navigation --extension-worker` and Manganese's
 `journey.py --case extension-offscreen` to test both boundaries.
 
+For a basic notification, kind 20 carries a title, a message and an
+extension icon URL separated by LF. Only a worker can use this call.
+Slot and tab are both zero. Wire tag 144 sends the fields separately
+with a nonzero worker serial and no attachment. The title and message
+take up to 128 and 1,024 UTF-8 bytes respectively, with no control
+characters. The entire call including both separators must fit in
+4,096 bytes. The browser checks the installed worker identity, its
+notifications permission and the icon in its manifest. An
+`ExtensionResult` carries a JSON string ID on success. An empty
+reply rejects the call. The renderer cannot supply an ID, choose
+another package or request an external image fetch. Exercise the
+facade with `navigation --extension-worker`.
+
 For a worker download, kind 19 carries a basename, one LF and
 a local extension blob URL. Tag 133 encodes the pair separately.
 The browser must check the downloads grant and match the URL to

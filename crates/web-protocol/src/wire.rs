@@ -116,6 +116,8 @@
 //! returns a u32 attachment length. The browser owns the file name.
 //! Offscreen carries the worker's nonzero u32 serial for context discovery
 //! (130), creation with a length-prefixed extension URL (131), or close (132).
+//! Notify (144) carries a nonzero u32 serial, then u16-sized UTF-8
+//! title, message and packaged icon URL. The host owns presentation.
 //! ManageTabs starts with the nonzero u32 worker serial. Query (112)
 //! has no more data, open (113) adds a u16-sized extension URL, and
 //! activate (114) and focus (115) add a positive signed-range u32
@@ -169,7 +171,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, OffscreenClient, OffscreenRequest, WebsiteSender,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, BasicNotification, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, OffscreenClient, OffscreenRequest, WebsiteSender,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -369,6 +371,7 @@ const PRESENT: u8 = 140;
 const SET_RELAYED_ADDRESS: u8 = 141;
 const JSON_RESPONSE: u8 = 142;
 const INTERCEPT_EXTENSION_READ: u8 = 143;
+const NOTIFY: u8 = 144;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1608,6 +1611,15 @@ impl FromPage {
                 FrameAction::Reload => header(Direction::From, FRAME_RELOAD, id, 0),
                 FrameAction::Post(message) => frame_post(Direction::From, id, message),
             },
+            Self::Notify { id, serial, ref notification } => {
+                let mut out = header(Direction::From, NOTIFY, id, 10 + notification.title.len()
+                    + notification.message.len() + notification.icon_url.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                append_text(&mut out, &notification.title)?;
+                append_text(&mut out, &notification.message)?;
+                append_text(&mut out, &notification.icon_url)?;
+                out
+            }
             Self::Offscreen { id, serial, ref request } => {
                 let tag = match request {
                     OffscreenRequest::Contexts => OFFSCREEN_CONTEXTS,
@@ -1852,6 +1864,12 @@ impl FromPage {
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
+            NOTIFY => Self::Notify {
+                id, serial: reader.serial()?,
+                notification: BasicNotification {
+                    title: reader.text()?, message: reader.text()?, icon_url: reader.text()?,
+                },
+            },
             OFFSCREEN_CONTEXTS..=OFFSCREEN_DOWNLOAD => {
                 let serial = reader.serial()?;
                 let request = match tag {
