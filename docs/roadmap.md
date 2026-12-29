@@ -190,10 +190,12 @@ in Manganese to check exclusion, close, shared mode, abort and
 steal. Worker and remote-frame clients need separate qualification.
 
 **P1 local downloads.** The [static client](../tools/libweb-probe/README.md#local-blob-downloads)
-offers document-owned blobs over the sealed page channel. Keep
+offers blobs created by the current HTTP or HTTPS document over
+the sealed page channel. The browser must compare the blob's
+origin with the committed document, including its scheme. Keep
 destination policy, naming, cancellation and completion in Manganese.
 Run its `downloads.py` against Hydrogen r2 and the static page.
-HTTP downloads, navigation-owned transfers and resumption remain open.
+Attachment responses, navigation-owned transfers and resumption remain open.
 
 **P1 file input.** The [file control](../tools/libweb-probe/README.md#document-file-input)
 accepts one named byte snapshot through a stable document key.

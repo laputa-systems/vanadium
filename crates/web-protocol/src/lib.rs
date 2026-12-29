@@ -853,7 +853,13 @@ fn validate_relative_url(reference: &str) -> Result<(), Error> {
 }
 
 fn validate_navigation_url(address: &str) -> Result<(), Error> {
-    let rest = address.strip_prefix("http://").ok_or(Error::InvalidReference)?;
+    if !address.starts_with("http://") { return Err(Error::InvalidReference); }
+    validate_web_url(address)
+}
+
+fn validate_web_url(address: &str) -> Result<(), Error> {
+    let rest = address.strip_prefix("http://").or_else(|| address.strip_prefix("https://"))
+        .ok_or(Error::InvalidReference)?;
     let slash = rest.find('/').ok_or(Error::InvalidReference)?;
     if slash == 0 || address.len() > MAX_REFERENCE || rest[..slash].contains(['@', '?', '#', '\\'])
         || !address.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -1274,7 +1280,7 @@ impl FromPage {
             Self::Download { address, filename, bytes, .. } => {
                 validate_filename(filename)?;
                 if address.len() > MAX_BLOB_URL { return Err(Error::InvalidReference); }
-                validate_navigation_url(address.strip_prefix("blob:").ok_or(Error::InvalidReference)?)?;
+                validate_web_url(address.strip_prefix("blob:").ok_or(Error::InvalidReference)?)?;
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::NavigateUrl { address, .. } => validate_navigation_url(address).map(|()| None),

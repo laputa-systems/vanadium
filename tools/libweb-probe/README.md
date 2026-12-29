@@ -829,7 +829,7 @@ Run the static `requests` test and Manganese's `journey.py --case post`.
 ### Local blob downloads
 
 LibWeb dispatches a hyperlink download through the page client.
-The static client accepts HTTP top-level documents and looks up
+The static client accepts HTTP and HTTPS top-level documents and looks up
 the blob in the current agent's store. Both the initiating settings
 and the blob's creating environment must match the live document.
 A pending offer roots its blob until the synchronous copy, even if

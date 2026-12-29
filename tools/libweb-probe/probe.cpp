@@ -212,7 +212,8 @@ void TestPageClient::page_did_request_hyperlink_download(Web::HTML::SerializedEn
     URL::URL const& url, Optional<ByteString> const& name, Web::ReferrerPolicy::ReferrerPolicy)
 {
     if (!active.document || !name.has_value() || name->is_empty() || name->length() > 255 || downloads.size() >= 8
-        || url.scheme() != "blob"sv || active.document->url().scheme() != "http"sv
+        || url.scheme() != "blob"sv
+        || (active.document->url().scheme() != "http"sv && active.document->url().scheme() != "https"sv)
         || active.document->relevant_settings_object().id() != settings.id)
         return;
     auto entry = Web::FileAPI::local_blob_url_entry(url);

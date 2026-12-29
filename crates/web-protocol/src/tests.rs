@@ -2520,7 +2520,11 @@ fn download_offers_one_blob_and_a_basename_only_on_poll() {
     for name in ["", ".", "..", ".part", "/abc", "a/b", "a\\b", "a\0b", "a\nb", &"e".repeat(256)] {
         assert_eq!(offer(url, name, 0).encode(), Err(Error::InvalidReference));
     }
-    for address in ["http://a/b", "blob:file:///x", "blob:http://abc@a/b", &format!("{url}{}", "a".repeat(2048))] {
+    let secure = offer("blob:https://shop.test:8443/aa-bb", "receipt.txt", 15);
+    assert_eq!(FromPage::decode(&secure.encode().unwrap()), Ok(secure));
+    for address in ["http://a/b", "blob:file:///x", "blob:http://abc@a/b", "blob:https://a@shop.test/b",
+                    "blob:https:///b", "blob:https://shop.test/a#b", "blob:https://shop.test/a\\b",
+                    "blob:https://shop.test//b", &format!("{url}{}", "a".repeat(2048))] {
         assert_eq!(offer(address, "a", 1).encode(), Err(Error::InvalidReference));
     }
     assert_eq!(offer(url, "a", MAX_RESOURCE as u32 + 1).encode(), Err(Error::AttachmentTooLarge));
