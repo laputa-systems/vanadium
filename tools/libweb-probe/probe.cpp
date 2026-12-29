@@ -1296,6 +1296,11 @@ int lb_https_address(uint8_t const* address, size_t length)
 {
     return configure_address(address, length, AddressSource::Https);
 }
+
+int lb_relayed_address(uint8_t const* address, size_t length)
+{
+    return configure_address(address, length, AddressSource::RelayedHttp);
+}
 #endif
 
 int lb_title(lb_page* page, uint8_t* output, size_t capacity, size_t* written)

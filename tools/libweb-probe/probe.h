@@ -405,6 +405,9 @@ int lb_navigate_fragment(struct lb_page*, const uint8_t* address, size_t length)
 // For a browser-accepted top-level HTTPS response. The page needs a
 // resource callback and the same initial state and span as lb_address.
 int lb_https_address(const uint8_t* address, size_t length);
+// Same span and initial state. Only for an HTTP document accepted by
+// the browser's relay policy. The page retains the original HTTP origin.
+int lb_relayed_address(const uint8_t* address, size_t length);
 #endif
 int lb_address(const uint8_t* address, size_t length);
 // Same output contract as lb_serialize, using the live document title.

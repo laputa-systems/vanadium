@@ -1068,6 +1068,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x1d\x01\x02\x03\x04\x05\x06\x07\x08\x01\0A\x01\0B\x02\x02\0fr\x02\0\xc3\xa9"[..], None),
         (ToPage::NavigateFragment { id, bytes: 0x010203 },
             &b"VP\x01\x01\x33\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
+        (ToPage::SetRelayedAddress { id, bytes: 0x010203 },
+            &b"VP\x01\x01\x8d\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
         (ToPage::SetAddress { id, bytes: 0x010203 },
             &b"VP\x01\x01\x22\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
         (ToPage::Capture { id, width: 800, height: 600, content_width: 785, content_height: 1200 },
@@ -1261,7 +1263,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=140) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=141) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
@@ -2298,6 +2300,21 @@ fn page_navigation_accepts_only_a_bounded_path_and_query() {
         let error = ToPage::NetworkError { id: ID, serial: ID };
         assert_eq!(error.validate_completion(&navigation("/")), Err(Error::UnexpectedReply));
     }
+}
+
+#[test]
+fn relayed_http_is_an_explicit_top_level_commit() {
+    let relayed = |bytes| ToPage::SetRelayedAddress { id: ID, bytes };
+    let url = "http://100.96.0.1:8080/tea?x=1";
+    let message = relayed(url.len() as u32);
+    assert_eq!(message.address_text(url.as_bytes()), Ok(url));
+    assert_eq!(message.address_text(&url.as_bytes()[1..]), Err(Error::Truncated));
+    assert_eq!(relayed(0).encode(), Err(Error::InvalidAddress));
+    for bad in ["about:blank", "https://100.96.0.1/", "http://127.0.0.1/\n"] {
+        assert_eq!(relayed(bad.len() as u32).address_text(bad.as_bytes()), Err(Error::InvalidAddress));
+    }
+    assert_eq!(FromPage::AddressSet { id: ID }.validate_reply(&message), Ok(()));
+    assert!(FromPage::IdentitySet { id: ID }.validate_reply(&message).is_err());
 }
 
 #[test]

@@ -381,8 +381,9 @@ bool set_address(Web::DOM::Document& document, uint8_t const* data, size_t lengt
     if (!parsed.has_value() || parsed->includes_credentials() || parsed->serialize() != input)
         return false;
     auto& url = *parsed;
-    if (source == AddressSource::Https) {
-        if (url.scheme() != "https"sv || !url.host().has_value() || url.origin().is_opaque() || !fetch_resource)
+    if (source == AddressSource::Https || source == AddressSource::RelayedHttp) {
+        auto scheme = source == AddressSource::Https ? "https"sv : "http"sv;
+        if (url.scheme() != scheme || !url.host().has_value() || url.origin().is_opaque() || !fetch_resource)
             return false;
         document.set_origin(url.origin());
         allowed_origin = url.origin();

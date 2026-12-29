@@ -301,6 +301,38 @@ static int overlap(bool named)
 }
 
 #ifdef LB_MANUAL_TICK
+static int relayed_http(void)
+{
+    uint8_t result[1024];
+    size_t n;
+    uint64_t serial;
+    uint32_t destination;
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_relayed_address(INPUT("http://100.96.0.1:8080/menu")) == 1);
+    CHECK(lb_install_resources(reject_resource));
+    CHECK(lb_address(INPUT("http://100.96.0.1:8080/menu")) == 1);
+    CHECK(lb_relayed_address(INPUT("about:blank")) == 1);
+    CHECK(lb_relayed_address(INPUT("https://100.96.0.1/menu")) == 1);
+    CHECK(lb_relayed_address(INPUT("http://user@100.96.0.1/menu")) == 1);
+    CHECK(lb_relayed_address(INPUT("http://100.96.0.1:80/menu")) == 1);
+    CHECK(lb_relayed_address(INPUT("http://100.96.0.1:8080/menu")) == 0);
+    CHECK(lb_relayed_address(INPUT("http://other.test/")) == 1);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><title>Menu</title>"));
+    CHECK(page);
+    EVAL("location.origin + ':' + isSecureContext", "http://100.96.0.1:8080:false");
+    EVAL("let answer = ''; fetch('/order').then(r=>r.text()).then(t=>answer=t);'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial);
+    CHECK(n == 6 && !memcmp(result, "/order", n));
+    CHECK(lb_response(page, serial, 200, LB_RESPONSE_TEXT, INPUT("saved")) == 0);
+    EVAL("answer", "saved");
+    EVAL("fetch('http://127.0.0.1:8080/order').catch(()=>answer='blocked');'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
+    EVAL("answer", "blocked");
+    lb_close(page);
+    puts("PASS relayed HTTP document");
+    return 0;
+}
+
 static int https(void)
 {
     uint8_t result[1024], content;
@@ -339,6 +371,8 @@ static int https(void)
 int main(int argc, char** argv)
 {
 #ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--relayed-http"))
+        return relayed_http();
     if (argc == 2 && !strcmp(argv[1], "--https"))
         return https();
 #endif

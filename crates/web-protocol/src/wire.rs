@@ -134,7 +134,7 @@
 //! language count and that many u16-prefixed UTF-8 strings. IdentitySet is empty.
 //! Emulate carries u32 width and height followed by u16-prefixed ASCII locale
 //! and time zone identifiers. Emulated is empty.
-//! SetAddress and NavigateFragment carry the u32 byte count of the UTF-8
+//! SetAddress, SetRelayedAddress (141) and NavigateFragment carry the u32 byte count of the UTF-8
 //! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP
 //! referrer after that count. AddressSet and FragmentNavigated are empty.
 //! Retain (77) carries a u32 source length, ObjectReleased (79) acknowledges
@@ -364,6 +364,7 @@ const CLIENT_POST: u8 = 137;
 const DELIVER_CLIENT: u8 = 138;
 const PNG_RESPONSE: u8 = 139;
 const PRESENT: u8 = 140;
+const SET_RELAYED_ADDRESS: u8 = 141;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -997,6 +998,7 @@ impl ToPage {
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
             Self::NavigateFragment { id, bytes } => word(Direction::To, NAVIGATE_FRAGMENT, *id, *bytes),
             Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
+            Self::SetRelayedAddress { id, bytes } => word(Direction::To, SET_RELAYED_ADDRESS, *id, *bytes),
             Self::SetAddressWithReferrer { id, bytes, referrer } => {
                 let mut out = header(Direction::To, SET_ADDRESS_WITH_REFERRER, *id, 6 + referrer.len());
                 out.extend_from_slice(&bytes.to_le_bytes());
@@ -1305,6 +1307,7 @@ impl ToPage {
             GET_HEAP_USAGE => Self::HeapUsage { id },
             NAVIGATE_FRAGMENT => Self::NavigateFragment { id, bytes: reader.number()? },
             SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
+            SET_RELAYED_ADDRESS => Self::SetRelayedAddress { id, bytes: reader.number()? },
             SET_ADDRESS_WITH_REFERRER => Self::SetAddressWithReferrer {
                 id, bytes: reader.number()?, referrer: reader.text()?,
             },

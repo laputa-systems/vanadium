@@ -709,6 +709,21 @@ the resulting File and events and repeats after removal to require
 rejection. Pair with Manganese's `uploads.py` for the real CDP
 selection, host grants and a binary Fetch through the browser.
 
+### Relayed HTTP documents
+
+For top-level HTTP responses accepted through the appliance relay,
+send `ToPage::SetRelayedAddress` with the sealed address and call
+`lb_relayed_address` after installing the resource callback and before
+opening the page. The URL must be canonical and omit credentials.
+Keep the actual origin. The host's private alias must not acquire
+loopback privileges merely because the relay listens on loopback.
+The normal HTTP entry point retains its local address restrictions.
+
+Run the static `requests --relayed-http` check. It verifies an insecure
+context at the guest alias, a same-origin Fetch through the browser,
+cross-origin refusal and rejection of malformed or misrouted addresses.
+The browser remains responsible for enforcing the route.
+
 ### HTTPS documents
 
 For a browser-accepted top-level HTTPS response, install the request

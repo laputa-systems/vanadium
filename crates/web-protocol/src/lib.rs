@@ -34,6 +34,7 @@
 //! commit. The codec checks each packet independently of this phase and budget.
 //!
 //! [ToPage::SetAddress] supplies the browser's serialized URL for scripts.
+//! [ToPage::SetRelayedAddress] carries the HTTP origin accepted through the browser's relay.
 //! [ToPage::SetAddressWithReferrer] also installs the browser's filtered
 //! referrer for a script navigation, before any document-start script.
 //! The receiver must reject it once commit starts. The browser retains
@@ -612,6 +613,9 @@ pub enum ToPage {
     Emulate { id: NonZeroU64, width: u32, height: u32, locale: String, time_zone: String },
     /// Install the script-visible URL before commit from one sealed UTF-8 attachment.
     SetAddress { id: NonZeroU64, bytes: u32 },
+    /// Install the top-level HTTP URL the browser accepted through its relay.
+    /// It retains the server's origin and grants no direct network access.
+    SetRelayedAddress { id: NonZeroU64, bytes: u32 },
     /// Install the sealed URL and a browser-selected HTTP referrer on the initial document.
     /// The browser strips the fragment and limits cross-origin disclosure to the source origin.
     SetAddressWithReferrer { id: NonZeroU64, bytes: u32, referrer: String },
@@ -765,7 +769,7 @@ pub enum FromPage {
     IdentitySet { id: NonZeroU64 },
     /// Acknowledge all settings in [`ToPage::Emulate`].
     Emulated { id: NonZeroU64 },
-    /// Acknowledge [`ToPage::SetAddress`] or [`ToPage::SetAddressWithReferrer`].
+    /// Acknowledge [`ToPage::SetAddress`], [`ToPage::SetRelayedAddress`] or [`ToPage::SetAddressWithReferrer`].
     AddressSet { id: NonZeroU64 },
     /// The same document committed the requested fragment.
     FragmentNavigated { id: NonZeroU64 },
@@ -887,7 +891,7 @@ impl ToPage {
             | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Emulate { id, .. }
-            | Self::SetAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
+            | Self::SetAddress { id, .. } | Self::SetRelayedAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
             | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::DispatchExtension { id, .. }
             | Self::WebLock { id, .. } | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
@@ -997,12 +1001,14 @@ impl ToPage {
                 Utf16::Script.attachment(*bytes)
             }
             Self::SetAddressWithReferrer { bytes: 0, .. }
-            | Self::SetAddress { bytes: 0, .. } | Self::NavigateFragment { bytes: 0, .. } => Err(Error::InvalidAddress),
+            | Self::SetAddress { bytes: 0, .. } | Self::SetRelayedAddress { bytes: 0, .. }
+            | Self::NavigateFragment { bytes: 0, .. } => Err(Error::InvalidAddress),
             Self::SetAddressWithReferrer { bytes, referrer, .. } => {
                 validate_navigation_url(referrer)?;
                 attachment(*bytes, MAX_ADDRESS)
             }
-            Self::SetAddress { bytes, .. } | Self::NavigateFragment { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
+            Self::SetAddress { bytes, .. } | Self::SetRelayedAddress { bytes, .. }
+            | Self::NavigateFragment { bytes, .. } => attachment(*bytes, MAX_ADDRESS),
             Self::StorageResult { result, .. } => result.attachment_len(),
             Self::CookieValue { bytes, .. } => attachment(*bytes, MAX_COOKIE),
             Self::CookieWritten { .. } | Self::CookieFailed { .. } => Ok(None),
@@ -1369,7 +1375,7 @@ impl FromPage {
             | (ToPage::CancelEvaluation { .. }, Self::EvaluationCanceled { .. } | Self::Failed { .. })
             | (ToPage::Emulate { .. }, Self::Emulated { .. } | Self::Failed { .. })
             | (ToPage::NavigateFragment { .. }, Self::FragmentNavigated { .. } | Self::Failed { .. })
-            | (ToPage::SetAddress { .. } | ToPage::SetAddressWithReferrer { .. }, Self::AddressSet { .. } | Self::Failed { .. })
+            | (ToPage::SetAddress { .. } | ToPage::SetRelayedAddress { .. } | ToPage::SetAddressWithReferrer { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Commit { .. }, Self::Loaded { .. } | Self::Failed { .. })
