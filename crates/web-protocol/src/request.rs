@@ -80,6 +80,8 @@ pub enum ResponseFormat {
     /// The raw bytes of an application/wasm response. The consumer
     /// still has to validate the WebAssembly module.
     Wasm,
+    /// The raw bytes of an image/png response. The transport does not decode images.
+    Png,
     /// A same-origin Location reference for the document's POST redirect.
     Location,
 }
@@ -145,6 +147,14 @@ impl ToPage {
         let location = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
         crate::validate_relative_url(location)?;
         Ok(location)
+    }
+
+    /// Borrow the sealed bytes of an image/png reply without decoding them.
+    ///
+    /// # Errors
+    /// Rejects other messages and formats, invalid fields and mismatched lengths.
+    pub fn png_bytes<'a>(&self, body: &'a [u8]) -> Result<&'a [u8], Error> {
+        self.exact_body(ResponseFormat::Png, body)
     }
 
     /// Borrow the sealed bytes of an application/wasm reply without interpreting them.

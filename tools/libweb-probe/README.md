@@ -503,6 +503,19 @@ sending worker and document. Run `navigation --extension-worker`
 and the paired `downloads.py --onefile` check with the installed
 helper and a transferred buffer.
 
+An installed worker may fetch a script from its own package or
+ask for an HTTP(S) resource. The renderer passes the full URL
+without its fragment to the host in a Fetch request. The host
+chooses the immutable package bytes or checks the current
+origin grant and fetches a PNG without credentials. It checks
+liveness and permission again before sending the body. A PNG
+response (139) carries encoded bytes. The application can save
+the original file even if a decoder rejects it. The synthetic
+response to the authorized worker names only that extension
+origin in Access-Control-Allow-Origin. Ordinary page fetches
+use the existing origin checks. Run `navigation --extension-worker`
+and the paired `extension-assets` test for both paths.
+
 The host can send an activated extension worker `SentHeaders`
 with a positive tab number and up to 4096 bytes of request details.
 `lb_notify_headers` borrows this browser-built record for one

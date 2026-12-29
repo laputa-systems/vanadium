@@ -149,13 +149,16 @@ public:
             return nullptr;
         }
         auto const& url = *request.url();
+        bool external_asset = false;
 #ifdef LB_MANUAL_TICK
         if (allowed_origin->scheme() == "chrome-extension"sv) {
             bool const entry = module_worker.has_value() && module_worker->source.has_value()
                 && destination == Destination::ServiceWorker && url == module_worker->address;
             bool const asset = fetch_resource && !parser_finished && !worker_requests
                 && (destination == Destination::Style || destination == Destination::Script);
-            if ((!entry && !asset) || !url.origin().is_same_origin(*allowed_origin) || url.query().has_value()) {
+            bool const read = worker_requests && !destination.has_value() && !post;
+            external_asset = read && (url.scheme() == "http"sv || url.scheme() == "https"sv);
+            if (!external_asset && ((!entry && !asset && !read) || !url.origin().is_same_origin(*allowed_origin) || url.query().has_value())) {
                 complete(false, {}, "unsupported extension request"sv, {});
                 return nullptr;
             }
@@ -234,7 +237,9 @@ public:
             complete(false, {}, "unsupported subresource"sv, {});
             return nullptr;
         }
-        auto reference = query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
+        // Send the full web URL so only the browser can authorize its origin.
+        auto reference = external_asset ? ErrorOr<String> { url.serialize(URL::ExcludeFragment::Yes) }
+                                        : query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
         if (reference.is_error() || reference.value().bytes().size() > (post ? 4091u : 4096u)) {
             complete(false, {}, "invalid reference"sv, {});
             return nullptr;
@@ -673,7 +678,7 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
         || (redirect && (slot->value().kind != LB_REQUEST_POST || !length || length > 4091
             || (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)))
         || (length && (status == 204 || status == 205 || status == 304))
-        || (!redirect && format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM)
+        || (!redirect && format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM && format != LB_RESPONSE_PNG)
         || (slot->value().kind != LB_REQUEST_FETCH && slot->value().kind != LB_REQUEST_POST
             && (format != LB_RESPONSE_TEXT || status >= 300 || (status >= 204 && status <= 206)))
         || (length && !body)
@@ -695,7 +700,19 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
             headers->append({ "Content-Type", "text/javascript;charset=utf-8" });
         else if (format == LB_RESPONSE_WASM)
             headers->append({ "Content-Type", "application/wasm" });
-        else
+        else if (format == LB_RESPONSE_PNG) {
+            headers->append({ "Content-Type", "image/png" });
+#ifdef LB_MANUAL_TICK
+            // The browser authorizes the read and supplies a new, credential-free
+            // response for this extension. Keep ordinary Fetch CORS checks intact.
+            auto address = request.path.bytes_as_string_view();
+            if (worker_requests && allowed_origin.has_value() && allowed_origin->scheme() == "chrome-extension"sv
+                && (address.starts_with("https://"sv) || address.starts_with("http://"sv))) {
+                auto recipient = allowed_origin->serialize();
+                headers->append({ "Access-Control-Allow-Origin", ByteString(recipient.bytes()) });
+            }
+#endif
+        } else
             headers->append({ "Content-Type", "text/plain;charset=utf-8" });
         headers->append({ "Cache-Control", "no-store" });
         request.headers(nullptr, *headers, status, {}, Requests::CacheState::NotCached);

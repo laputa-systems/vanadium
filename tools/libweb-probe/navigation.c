@@ -488,6 +488,12 @@ static int extension_worker(void)
         "if (event === 'disconnect') return post(0, serial, '', 3);"
         "if (event) return post(0, window, tab + ':' + event);"
         "if (reply) return post(0, serial, json);"
+        "if (serial === 15) { (async () => {"
+        " const asset = await fetch(new URL('/inject/code.js', self.location.href));"
+        " const image = await fetch('http://127.0.0.1:41237/tile.png?q=1#part');"
+        " post(0, serial, (await asset.text()) + ':' + image.headers.get('content-type') + ':'"
+        " + new Uint8Array(await image.arrayBuffer())[1]);"
+        "})().catch(e => post(0,serial,String(e))); return; }"
         "if (serial === 14) return post(0,11,'21',5);"
         "if (serial === 13) return post(0,10,'',4);"
         "if (serial === 12) { post(0,6,'',12); post(0,7,'chrome-extension://a/doc',13);"
@@ -594,6 +600,31 @@ static int extension_worker(void)
     CHECK(lb_extension_result(1, input) && lb_extension_result(2, (struct lb_span){ INPUT("") }));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 2);
+    CHECK(lb_extension_request(15, 0, input, LB_MESSAGE));
+    const char* references[] = { "/inject/code.js", "http://127.0.0.1:41237/tile.png?q=1" };
+    for (int i = 0; i < 2; ++i) {
+        uint64_t transfer = 0;
+        uint32_t destination = 0;
+        size_t length = 0;
+        for (int turn = 0; turn < 32 && !transfer; ++turn) {
+            uint32_t delay;
+            CHECK(!lb_step_dedicated(&delay));
+            CHECK(!lb_take_request(NULL, &destination, &transfer, result, sizeof(result), &length));
+        }
+        CHECK(transfer && destination == LB_REQUEST_FETCH && length == strlen(references[i])
+              && !memcmp(references[i], result, length));
+        if (!i)
+            CHECK(!lb_response(NULL, transfer, 200, LB_RESPONSE_TEXT, INPUT("bundle")));
+        else
+            CHECK(!lb_response(NULL, transfer, 200, LB_RESPONSE_PNG, INPUT("\0\xff")));
+    }
+    for (int i = 0; i < 8; ++i) {
+        uint32_t delay;
+        CHECK(!lb_step_dedicated(&delay));
+    }
+    const char expected[] = "bundle:image/png:255";
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == sizeof(expected) - 1 &&
+          !slot && !tab && serial == 15 && !memcmp(result, expected, sizeof(expected) - 1));
     lb_clear_extension();
     CHECK(!lb_notify_tab(123, 7, LB_TAB_REMOVED));
     CHECK(!lb_extension_request(9, 0, input, LB_MESSAGE));

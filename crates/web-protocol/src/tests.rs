@@ -1255,7 +1255,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=139) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
@@ -2474,6 +2474,7 @@ fn completions_use_serials_across_independent_message_ids() {
     for completion in [
         ToPage::Response { id, serial, status: 404, format: ResponseFormat::Text, bytes: 0 },
         ToPage::Response { id, serial, status: 404, format: ResponseFormat::Wasm, bytes: 0 },
+        ToPage::Response { id, serial, status: 200, format: ResponseFormat::Png, bytes: 2 },
         ToPage::NetworkError { id, serial },
     ] {
         assert_eq!(completion.validate_completion(&pending), Ok(()));
@@ -2491,6 +2492,25 @@ fn completions_use_serials_across_independent_message_ids() {
     assert_eq!(fetched.validate_fetch_reply(&other), wrong);
     assert_eq!(fetched.response_text(b""), Err(Error::UnexpectedReply));
     assert_eq!(ToPage::NetworkError { id, serial }.response_text(b""), Err(Error::UnexpectedReply));
+}
+
+#[test]
+fn png_response_carries_exact_opaque_bytes_only_for_fetch() {
+    let png = ToPage::Response { id: ID, serial: ID, status: 200, format: ResponseFormat::Png, bytes: 2 };
+    let packet = png.encode().unwrap();
+    assert_eq!(ToPage::decode(&packet), Ok(png.clone()));
+    assert_eq!(png.png_bytes(b"\0\xff"), Ok(&b"\0\xff"[..]));
+    assert_eq!(png.png_bytes(b"a"), Err(Error::Truncated));
+    assert_eq!(png.png_bytes(b"abc"), Err(Error::TrailingData));
+    assert_eq!(png.response_text(b"ok"), Err(Error::UnexpectedReply));
+    assert_eq!(png.wasm_bytes(b"ok"), Err(Error::UnexpectedReply));
+    let request = |kind| FromPage::Request { id: ID, serial: ID, kind, reference: "/tile".into() };
+    assert_eq!(png.validate_completion(&request(RequestKind::Fetch)), Ok(()));
+    for kind in [RequestKind::Script, RequestKind::Style] {
+        assert_eq!(png.validate_completion(&request(kind)), Err(Error::UnexpectedReply));
+    }
+    let text = ToPage::Response { id: ID, serial: ID, status: 200, format: ResponseFormat::Text, bytes: 2 };
+    assert_eq!(text.png_bytes(b"hi"), Err(Error::UnexpectedReply));
 }
 
 #[test]

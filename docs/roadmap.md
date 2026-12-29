@@ -93,6 +93,12 @@ with a transferred port. Exercise that path with the production
 helper in `downloads.py --onefile`. This covers one hidden client
 per installed package. General service worker clients remain open.
 
+**P2 worker assets.** Run `navigation --extension-worker` and
+Manganese's `extension-assets` journey. An installed worker can
+fetch a bundled script and receive the original PNG bytes for
+an active origin. The browser owns permission and network access.
+Other media types, credentials and redirects remain open.
+
 **P2 request observation.** Tag 129 carries a browser-built request
 notification into the active extension worker. The paired
 `extension-headers` case covers a read-only listener with a host

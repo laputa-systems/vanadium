@@ -48,7 +48,8 @@
 //! u64 serial and a u16-length UTF-8 reference. Tags 16 (fetch), 45 (style)
 //! and 46 (script) have the same payload layout. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
-//! Tags 17 (UTF-8) and 46 (application/wasm) have the same payload layout.
+//! Tags 17 (UTF-8), 46 (application/wasm) and 139 (image/png) share this layout.
+//! The latter two carry sealed raw bytes. Only the host chooses a response format.
 //! Socket tags carry a document-local u64 serial and a u16-length body.
 //! The tag selects text (52), binary (53), a close (54), open (55), abort
 //! (56) or a byte acknowledgement (57, browser only). A close body is empty
@@ -361,6 +362,7 @@ const EXTENSION_BLOB: u8 = 135;
 const SET_OFFSCREEN_CLIENT: u8 = 136;
 const CLIENT_POST: u8 = 137;
 const DELIVER_CLIENT: u8 = 138;
+const PNG_RESPONSE: u8 = 139;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1125,6 +1127,7 @@ impl ToPage {
                 let tag = match format {
                     ResponseFormat::Text => RESPONSE,
                     ResponseFormat::Wasm => WASM_RESPONSE,
+                    ResponseFormat::Png => PNG_RESPONSE,
                     ResponseFormat::Location => POST_REDIRECT,
                 };
                 let mut out = header(Direction::To, tag, *id, 14);
@@ -1383,10 +1386,11 @@ impl ToPage {
                     _ => return Err(Error::InvalidSocket),
                 },
             },
-            RESPONSE | WASM_RESPONSE | POST_REDIRECT => Self::Response {
+            RESPONSE | WASM_RESPONSE | PNG_RESPONSE | POST_REDIRECT => Self::Response {
                 format: match tag {
                     POST_REDIRECT => ResponseFormat::Location,
                     WASM_RESPONSE => ResponseFormat::Wasm,
+                    PNG_RESPONSE => ResponseFormat::Png,
                     _ => ResponseFormat::Text,
                 },
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
