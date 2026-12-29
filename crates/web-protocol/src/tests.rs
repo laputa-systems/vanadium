@@ -1263,7 +1263,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=141) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
@@ -2517,6 +2517,21 @@ fn completions_use_serials_across_independent_message_ids() {
     assert_eq!(fetched.validate_fetch_reply(&other), wrong);
     assert_eq!(fetched.response_text(b""), Err(Error::UnexpectedReply));
     assert_eq!(ToPage::NetworkError { id, serial }.response_text(b""), Err(Error::UnexpectedReply));
+}
+
+#[test]
+fn json_response_keeps_the_mime_and_checks_utf8_only_for_fetch() {
+    let json = ToPage::Response { id: ID, serial: ID, status: 200, format: ResponseFormat::Json, bytes: 2 };
+    assert_eq!(ToPage::decode(&json.encode().unwrap()), Ok(json.clone()));
+    assert_eq!(json.json_text(b"{}"), Ok("{}"));
+    assert_eq!(json.json_text(b"["), Err(Error::Truncated));
+    assert_eq!(json.json_text(b"\xff\xff"), Err(Error::InvalidUtf8));
+    assert_eq!(json.response_text(b"{}"), Err(Error::UnexpectedReply));
+    let request = |kind| FromPage::Request { id: ID, serial: ID, kind, reference: "/item".into() };
+    assert_eq!(json.validate_completion(&request(RequestKind::Fetch)), Ok(()));
+    for kind in [RequestKind::Script, RequestKind::Style] {
+        assert_eq!(json.validate_completion(&request(kind)), Err(Error::UnexpectedReply));
+    }
 }
 
 #[test]

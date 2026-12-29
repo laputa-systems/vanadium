@@ -456,7 +456,8 @@ int lb_collect_garbage(struct lb_page*);
 // Check writes 0 after abort, 1 otherwise. Consume each taken serial once
 // with a response (HTTP 200..599, <=16 MiB) or network error, even if
 // aborted. Supply UTF-8 for LB_RESPONSE_TEXT and raw application/wasm
-// bytes for LB_RESPONSE_WASM and image/png bytes for LB_RESPONSE_PNG.
+// bytes for LB_RESPONSE_WASM, image/png bytes for LB_RESPONSE_PNG and
+// UTF-8 application/json for LB_RESPONSE_JSON.
 // 204, 205 and 304 require an empty body.
 // A malformed response leaves the request available for retry.
 // In the static worker role only, pass NULL in place of the document
@@ -464,7 +465,7 @@ int lb_collect_garbage(struct lb_page*);
 // Serial numbers and responses remain local to this process.
 // LB_RESPONSE_LOCATION carries a browser-checked, same-origin path for
 // a POST redirect. LibWeb applies the Fetch redirect mode and body rules.
-enum lb_response_format { LB_RESPONSE_TEXT, LB_RESPONSE_WASM, LB_RESPONSE_LOCATION, LB_RESPONSE_PNG };
+enum lb_response_format { LB_RESPONSE_TEXT, LB_RESPONSE_WASM, LB_RESPONSE_LOCATION, LB_RESPONSE_PNG, LB_RESPONSE_JSON };
 enum lb_request_kind { LB_REQUEST_FETCH, LB_REQUEST_STYLE, LB_REQUEST_SCRIPT, LB_REQUEST_POST };
 enum lb_post_type { LB_UNTYPED, LB_TEXT_UTF8, LB_OCTETS, LB_JSON, LB_FORM_UTF8 };
 // In the static page, copy the posted bytes before calling any other page

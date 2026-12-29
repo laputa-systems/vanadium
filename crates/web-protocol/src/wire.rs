@@ -48,8 +48,9 @@
 //! u64 serial and a u16-length UTF-8 reference. Tags 16 (fetch), 45 (style)
 //! and 46 (script) have the same payload layout. NetworkError carries only
 //! that serial. Response adds a u16 status and u32 byte count after the serial.
-//! Tags 17 (UTF-8), 46 (application/wasm) and 139 (image/png) share this layout.
-//! The latter two carry sealed raw bytes. Only the host chooses a response format.
+//! Tags 17 (UTF-8), 46 (application/wasm), 139 (image/png) and 142
+//! (application/json) share this layout. Text and JSON require valid UTF-8.
+//! Only the host chooses a response format.
 //! Socket tags carry a document-local u64 serial and a u16-length body.
 //! The tag selects text (52), binary (53), a close (54), open (55), abort
 //! (56) or a byte acknowledgement (57, browser only). A close body is empty
@@ -365,6 +366,7 @@ const DELIVER_CLIENT: u8 = 138;
 const PNG_RESPONSE: u8 = 139;
 const PRESENT: u8 = 140;
 const SET_RELAYED_ADDRESS: u8 = 141;
+const JSON_RESPONSE: u8 = 142;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1132,6 +1134,7 @@ impl ToPage {
                     ResponseFormat::Text => RESPONSE,
                     ResponseFormat::Wasm => WASM_RESPONSE,
                     ResponseFormat::Png => PNG_RESPONSE,
+                    ResponseFormat::Json => JSON_RESPONSE,
                     ResponseFormat::Location => POST_REDIRECT,
                 };
                 let mut out = header(Direction::To, tag, *id, 14);
@@ -1392,11 +1395,12 @@ impl ToPage {
                     _ => return Err(Error::InvalidSocket),
                 },
             },
-            RESPONSE | WASM_RESPONSE | PNG_RESPONSE | POST_REDIRECT => Self::Response {
+            RESPONSE | WASM_RESPONSE | PNG_RESPONSE | JSON_RESPONSE | POST_REDIRECT => Self::Response {
                 format: match tag {
                     POST_REDIRECT => ResponseFormat::Location,
                     WASM_RESPONSE => ResponseFormat::Wasm,
                     PNG_RESPONSE => ResponseFormat::Png,
+                    JSON_RESPONSE => ResponseFormat::Json,
                     _ => ResponseFormat::Text,
                 },
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,

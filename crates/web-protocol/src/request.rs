@@ -82,6 +82,8 @@ pub enum ResponseFormat {
     Wasm,
     /// The raw bytes of an image/png response. The transport does not decode images.
     Png,
+    /// UTF-8 application/json. The recipient parses the document.
+    Json,
     /// A same-origin Location reference for the document's POST redirect.
     Location,
 }
@@ -135,6 +137,15 @@ impl ToPage {
     /// mismatched lengths and invalid UTF-8.
     pub fn response_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
         let text = self.exact_body(ResponseFormat::Text, body)?;
+        std::str::from_utf8(text).map_err(|_| Error::InvalidUtf8)
+    }
+
+    /// Borrow the UTF-8 payload of a sealed application/json response.
+    ///
+    /// # Errors
+    /// Rejects other formats, invalid fields, mismatched lengths or invalid UTF-8.
+    pub fn json_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
+        let text = self.exact_body(ResponseFormat::Json, body)?;
         std::str::from_utf8(text).map_err(|_| Error::InvalidUtf8)
     }
 

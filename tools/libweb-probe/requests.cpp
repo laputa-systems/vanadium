@@ -679,12 +679,12 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
         || (redirect && (slot->value().kind != LB_REQUEST_POST || !length || length > 4091
             || (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)))
         || (length && (status == 204 || status == 205 || status == 304))
-        || (!redirect && format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM && format != LB_RESPONSE_PNG)
+        || (!redirect && format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM && format != LB_RESPONSE_PNG && format != LB_RESPONSE_JSON)
         || (slot->value().kind != LB_REQUEST_FETCH && slot->value().kind != LB_REQUEST_POST
             && (format != LB_RESPONSE_TEXT || status >= 300 || (status >= 204 && status <= 206)))
         || (length && !body)
         || (redirect && (body[0] != '/' || (length > 1 && body[1] == '/') || !HTTP::is_header_value(StringView(body, length))))
-        || (length && format == LB_RESPONSE_TEXT && !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No)))
+        || (length && (format == LB_RESPONSE_TEXT || format == LB_RESPONSE_JSON) && !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No)))
         return 1;
 #ifndef LB_MANUAL_TICK
     pump();
@@ -701,8 +701,11 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
             headers->append({ "Content-Type", "text/javascript;charset=utf-8" });
         else if (format == LB_RESPONSE_WASM)
             headers->append({ "Content-Type", "application/wasm" });
-        else if (format == LB_RESPONSE_PNG) {
-            headers->append({ "Content-Type", "image/png" });
+        else if (format == LB_RESPONSE_PNG || format == LB_RESPONSE_JSON) {
+            if (format == LB_RESPONSE_PNG)
+                headers->append({ "Content-Type", "image/png" });
+            else
+                headers->append({ "Content-Type", "application/json" });
 #ifdef LB_MANUAL_TICK
             // The browser authorizes the read and supplies a new, credential-free
             // response for this extension. Keep ordinary Fetch CORS checks intact.

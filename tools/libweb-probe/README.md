@@ -520,6 +520,13 @@ origin in Access-Control-Allow-Origin. Ordinary page fetches
 use the existing origin checks. Run `navigation --extension-worker`
 and the paired `extension-assets` test for both paths.
 
+A browser-approved JSON response uses tag 142 and `LB_RESPONSE_JSON`.
+The worker receives the `application/json` MIME type. The host validates
+UTF-8, the sealed length and the outstanding Fetch before delivery.
+The receiver parses JSON, so a syntax error rejects the worker's
+`response.json()` operation. The static worker test rejects invalid UTF-8
+without consuming the request and reads the replacement object's ID.
+
 The host can send an activated extension worker `SentHeaders`
 with a positive tab number and up to 4096 bytes of request details.
 `lb_notify_headers` borrows this browser-built record for one
@@ -937,7 +944,7 @@ The asynchronous GET completion takes a response format. Match the
 browser's final MIME type before sending any bytes. Only an exact
 `application/wasm` result, compared without regard to ASCII case,
 selects `ResponseFormat::Wasm` (wire tag 46, `LB_RESPONSE_WASM`).
-Other responses keep tag 17, `LB_RESPONSE_TEXT` and strict UTF-8.
+Ordinary text uses tag 17, `LB_RESPONSE_TEXT` and strict UTF-8.
 The adapter supplies the matching Fetch content type. Neither path
 changes who can issue a GET, the 16 MiB cap, attachment sealing,
 status checks or the one completion per serial rule. Raw bytes have
