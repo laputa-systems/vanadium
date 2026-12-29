@@ -37,6 +37,7 @@ pub enum OffscreenRequest {
     Contexts,
     Create(String),
     Close,
+    Download { address: String, filename: String },
 }
 
 /// Operations on the browser's tab strip from a live installed worker.

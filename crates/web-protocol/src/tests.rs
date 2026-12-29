@@ -455,6 +455,47 @@ fn extension_world_installation_echoes_the_slot_and_evaluation_has_distinct_repl
 }
 
 #[test]
+fn offscreen_download_keeps_the_destination_in_the_browser() {
+    let address = "blob:chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/a0-b5";
+    let save = |address: &str, filename: &str| FromPage::Offscreen {
+        id: ID, serial: NonZeroU32::MIN,
+        request: OffscreenRequest::Download { address: address.into(), filename: filename.into() },
+    };
+    let load = |url: &str| ToPage::ReadExtensionBlob { id: ID, address: url.into() };
+    let offer = save(address, "資料.html");
+    let command = load(address);
+    let bytes = offer.encode().unwrap();
+    assert_eq!(bytes[4], 133);
+    assert_eq!(FromPage::decode(&bytes), Ok(offer));
+    corruptions(&bytes, FromPage::decode);
+    let bytes = command.encode().unwrap();
+    assert_eq!(bytes[4], 134);
+    assert_eq!(ToPage::decode(&bytes).as_ref(), Ok(&command));
+    corruptions(&bytes, ToPage::decode);
+    for len in [0, MAX_RESOURCE as u32] {
+        let body = FromPage::ExtensionBlob { id: ID, bytes: len };
+        assert_eq!(body.attachment_len(), Ok(Some(len as usize)));
+        let bytes = body.encode().unwrap();
+        assert_eq!(bytes[4], 135);
+        assert_eq!(FromPage::decode(&bytes).as_ref(), Ok(&body));
+        corruptions(&bytes, FromPage::decode);
+        assert_eq!(body.validate_reply(&command), Ok(()));
+        assert_eq!(body.validate_reply(&ToPage::TakeRequest { id: ID }), Err(Error::UnexpectedReply));
+    }
+    assert_eq!(FromPage::Failed { id: ID, reason: Failure::Resource }.validate_reply(&command), Ok(()));
+    assert_eq!(FromPage::ExtensionBlob { id: ID, bytes: MAX_RESOURCE as u32 + 1 }.encode(), Err(Error::AttachmentTooLarge));
+    for invalid in ["blob:https://example.org/a", "blob:chrome-extension://a/b", &address.replace('a', "z"),
+        &format!("{address}/file"), &format!("{address}#frag"), &format!("{address}{}", "a".repeat(MAX_BLOB_URL))]
+    {
+        assert_eq!(load(invalid).encode(), Err(Error::InvalidReference));
+        assert_eq!(save(invalid, "tea.txt").encode(), Err(Error::InvalidReference));
+    }
+    for name in ["", "/name", ".hidden", "folder/name", "../tea.html", "a\nb"] {
+        assert_eq!(save(address, name).encode(), Err(Error::InvalidReference));
+    }
+}
+
+#[test]
 fn offscreen_document_requests_only_name_installed_pages() {
     use OffscreenRequest::*;
     let message = |request| FromPage::Offscreen { id: ID, serial: NonZeroU32::MAX, request };
@@ -1168,11 +1209,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=132) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }

@@ -105,6 +105,9 @@
 //! positive signed-range u32 tab.
 //! Only setters append data. Text uses u16-sized UTF-8 and color is four
 //! straight RGBA bytes.
+//! Offscreen download (133) carries a worker serial, blob URL and basename.
+//! ReadExtensionBlob (134) carries only the URL. ExtensionBlob (135)
+//! returns a u32 attachment length. The browser owns the file name.
 //! Offscreen carries the worker's nonzero u32 serial for context discovery
 //! (130), creation with a length-prefixed extension URL (131), or close (132).
 //! ManageTabs starts with the nonzero u32 worker serial. Query (112)
@@ -349,6 +352,9 @@ const SENT_HEADERS: u8 = 129;
 const OFFSCREEN_CONTEXTS: u8 = 130;
 const OFFSCREEN_CREATE: u8 = 131;
 const OFFSCREEN_CLOSE: u8 = 132;
+const OFFSCREEN_DOWNLOAD: u8 = 133;
+const READ_EXTENSION_BLOB: u8 = 134;
+const EXTENSION_BLOB: u8 = 135;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1023,6 +1029,11 @@ impl ToPage {
                 append_text(&mut out, json)?;
                 out
             }
+            Self::ReadExtensionBlob { id, address } => {
+                let mut out = header(Direction::To, READ_EXTENSION_BLOB, *id, 2 + address.len());
+                append_text(&mut out, address)?;
+                out
+            }
             Self::SentHeaders { id, tab, details } => {
                 let mut out = header(Direction::To, SENT_HEADERS, *id, 6 + details.len());
                 out.extend_from_slice(&tab.get().to_le_bytes());
@@ -1292,6 +1303,7 @@ impl ToPage {
                 },
             },
             EXTENSION_RESULT => Self::ExtensionResult { id, serial: reader.serial()?, json: reader.text()? },
+            READ_EXTENSION_BLOB => Self::ReadExtensionBlob { id, address: reader.text()? },
             SENT_HEADERS => Self::SentHeaders { id, tab: reader.serial()?, details: reader.text()? },
             ENABLE_EXTERNAL => Self::EnableExternal { id },
             DISPATCH_EXTERNAL => Self::DispatchExternal {
@@ -1518,6 +1530,11 @@ impl FromPage {
                 out
             }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
+            Self::ExtensionBlob { id, bytes } => {
+                let mut out = header(Direction::From, EXTENSION_BLOB, id, 4);
+                out.extend_from_slice(&bytes.to_le_bytes());
+                out
+            }
             Self::Download { id, bytes, ref address, ref filename } => {
                 let mut out = header(Direction::From, DOWNLOAD, id, 8 + address.len() + filename.len());
                 out.extend_from_slice(&bytes.to_le_bytes());
@@ -1542,10 +1559,18 @@ impl FromPage {
                     OffscreenRequest::Contexts => OFFSCREEN_CONTEXTS,
                     OffscreenRequest::Create(_) => OFFSCREEN_CREATE,
                     OffscreenRequest::Close => OFFSCREEN_CLOSE,
+                    OffscreenRequest::Download { .. } => OFFSCREEN_DOWNLOAD,
                 };
                 let mut out = header(Direction::From, tag, id, 4);
                 out.extend_from_slice(&serial.get().to_le_bytes());
-                if let OffscreenRequest::Create(url) = request { append_text(&mut out, url)?; }
+                match request {
+                    OffscreenRequest::Create(url) => append_text(&mut out, url)?,
+                    OffscreenRequest::Download { address, filename } => {
+                        append_text(&mut out, address)?;
+                        append_text(&mut out, filename)?;
+                    }
+                    OffscreenRequest::Contexts | OffscreenRequest::Close => {}
+                }
                 out
             }
             Self::ManageTabs { id, serial, ref request } => {
@@ -1730,6 +1755,7 @@ impl FromPage {
                 id, serial: reader.request_serial()?, content: reader.byte()?.try_into()?,
                 bytes: reader.number()?, reference: reader.text()?,
             },
+            EXTENSION_BLOB => Self::ExtensionBlob { id, bytes: reader.number()? },
             DOWNLOAD => Self::Download { id, bytes: reader.number()?, address: reader.text()?, filename: reader.text()? },
             FRAME_POST => Self::RemoteFrame { id, action: FrameAction::Post(FrameMessage::parse(reader.payload()?)?) },
             FRAME_OPEN => Self::RemoteFrame { id, action: FrameAction::Open {
@@ -1762,12 +1788,13 @@ impl FromPage {
             CONTENT_QUADS => Self::ContentQuads { id, bytes: reader.number()? },
             INSPECTOR_BOUNDS => Self::InspectorBounds { id, bytes: reader.number()? },
             COUNTERS => Self::Counters { id, nodes: reader.number()?, listeners: reader.number()? },
-            OFFSCREEN_CONTEXTS..=OFFSCREEN_CLOSE => {
+            OFFSCREEN_CONTEXTS..=OFFSCREEN_DOWNLOAD => {
                 let serial = reader.serial()?;
                 let request = match tag {
                     OFFSCREEN_CONTEXTS => OffscreenRequest::Contexts,
                     OFFSCREEN_CREATE => OffscreenRequest::Create(reader.text()?),
-                    _ => OffscreenRequest::Close,
+                    OFFSCREEN_CLOSE => OffscreenRequest::Close,
+                    _ => OffscreenRequest::Download { address: reader.text()?, filename: reader.text()? },
                 };
                 Self::Offscreen { id, serial, request }
             }

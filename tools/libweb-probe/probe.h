@@ -237,6 +237,9 @@ struct lb_span {
 // Their storage belongs to the document and expires on return.
 typedef void (*lb_download_sink)(void*, struct lb_span address, struct lb_span name, struct lb_span body);
 bool lb_take_download(struct lb_page*, void*, lb_download_sink);
+// Lend bytes only for the local, live extension document's own URL.
+// The sink must copy synchronously without entering the VM.
+bool lb_read_extension_blob(struct lb_page*, struct lb_span, void*, lb_resource_sink);
 // Static service-worker role. Exactly one top-level client can register a
 // same-origin classic script at its default scope for the document lifetime.
 typedef bool (*lb_register_service)(void* relay, struct lb_span path, struct lb_span environment, bool module);

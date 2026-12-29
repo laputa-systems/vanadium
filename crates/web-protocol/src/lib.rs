@@ -560,6 +560,8 @@ pub enum ToPage {
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
     Socket { id: NonZeroU64, serial: NonZeroU64, event: SocketEvent },
+    /// Request a local blob from the extension document that created it.
+    ReadExtensionBlob { id: NonZeroU64, address: String },
     /// Notify an observing extension worker of an outgoing request. The
     /// browser supplies the tab and builds the bounded JSON details.
     SentHeaders { id: NonZeroU64, tab: NonZeroU32, details: String },
@@ -715,6 +717,8 @@ pub enum FromPage {
     /// The current document requested a close. The browser may close
     /// only the caller's own live extension popup.
     ClosePopup { id: NonZeroU64 },
+    /// Return a sealed attachment only in response to [ToPage::ReadExtensionBlob].
+    ExtensionBlob { id: NonZeroU64, bytes: u32 },
     /// Offer local blob bytes. The browser checks origin and policy and owns the destination.
     Download { id: NonZeroU64, address: String, filename: String, bytes: u32 },
     /// An installed worker requests execution in a tab. The browser checks
@@ -795,6 +799,17 @@ fn frame_bytes(width: u32, height: u32) -> Result<usize, Error> {
     usize::try_from(area * 4).map_err(|_| Error::InvalidDimensions)
 }
 
+fn validate_extension_blob(address: &str) -> Result<(), Error> {
+    let Some((id, token)) = address.strip_prefix("blob:chrome-extension://").and_then(|s| s.split_once('/'))
+        else { return Err(Error::InvalidReference); };
+    if address.len() > MAX_BLOB_URL || id.len() != 32 || !id.bytes().all(|c| (b'a'..=b'p').contains(&c))
+        || token.is_empty() || !token.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+    {
+        return Err(Error::InvalidReference);
+    }
+    Ok(())
+}
+
 fn validate_filename(name: &str) -> Result<(), Error> {
     if name.is_empty() || name.len() > MAX_FILENAME || name.starts_with('.')
         || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
@@ -863,7 +878,7 @@ impl ToPage {
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
-            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. } | Self::SentHeaders { id, .. }
+            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. } | Self::SentHeaders { id, .. } | Self::ReadExtensionBlob { id, .. }
             | Self::ExtensionTab { id, .. } | Self::ExtensionResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
@@ -978,6 +993,7 @@ impl ToPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::RemoteFrame { .. } | Self::WebLock { .. } | Self::EnableExternal { .. } => Ok(None),
+            Self::ReadExtensionBlob { address, .. } => validate_extension_blob(address).map(|()| None),
             Self::SentHeaders { tab, details, .. } => {
                 if tab.get() > i32::MAX as u32 || details.is_empty() { return Err(Error::InvalidWorker); }
                 if details.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
@@ -1069,7 +1085,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Offscreen { id, .. } | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
             | Self::Request { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
-            | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
@@ -1172,6 +1188,10 @@ impl FromPage {
                 if *x >= frame::MAX_FRAME_AXIS || *y >= frame::MAX_FRAME_AXIS { return Err(Error::InvalidFrame); }
                 Ok(None)
             }
+            Self::Offscreen { request: OffscreenRequest::Download { address, filename }, .. } => {
+                validate_filename(filename)?;
+                validate_extension_blob(address).map(|()| None)
+            }
             Self::Offscreen { request: OffscreenRequest::Create(url), .. }
             | Self::ManageTabs { request: ExtensionTabs::OpenPage(url), .. } => {
                 if url.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
@@ -1205,6 +1225,7 @@ impl FromPage {
             Self::Worker { action, .. } => action.check().map(|()| None),
             Self::Socket { action, .. } => action.check().map(|()| None),
             Self::Navigate { reference, .. } => validate_relative_url(reference).map(|()| None),
+            Self::ExtensionBlob { bytes, .. } => attachment(*bytes, MAX_RESOURCE),
             Self::Download { address, filename, bytes, .. } => {
                 validate_filename(filename)?;
                 if address.len() > MAX_BLOB_URL { return Err(Error::InvalidReference); }
@@ -1279,6 +1300,7 @@ impl FromPage {
                 Self::ByValue { .. } | Self::ValueError { .. }) => Ok(()),
             (ToPage::Execute { .. }, Self::Executed { .. } | Self::Failed { .. }) => Ok(()),
             (_, Self::Failed { reason: Failure::Exception, .. }) => Err(Error::UnexpectedReply),
+            (ToPage::ReadExtensionBlob { .. }, Self::ExtensionBlob { .. } | Self::Failed { reason: Failure::Resource, .. }) => Ok(()),
             (ToPage::CreateWorld { slot, .. } | ToPage::InstallExtension { slot, .. }, Self::WorldCreated { slot: echoed, .. })
                 if slot == echoed => Ok(()),
             (ToPage::Query { scope, .. }, Self::Selected { node, .. })

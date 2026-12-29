@@ -228,6 +228,26 @@ void TestPageClient::page_did_request_hyperlink_download(Web::HTML::SerializedEn
     downloads.append(LocalDownload { move(address), *name, blob });
 }
 
+bool lb_read_extension_blob(lb_page* page, lb_span address, void* context, lb_resource_sink copy)
+{
+    if (!is_open_page(page) || !address.data || !address.length || address.length > 2048 || !copy
+        || page->document->url().scheme() != "chrome-extension"sv)
+        return false;
+    StringView input { address.data, address.length };
+    auto url = URL::Parser::basic_parse(input);
+    if (!url.has_value() || url->scheme() != "blob"sv || url->fragment().has_value() || url->serialize() != input)
+        return false;
+    auto entry = Web::FileAPI::local_blob_url_entry(*url);
+    if (!entry.has_value() || entry->environment->id() != page->document->relevant_settings_object().id()
+        || !entry->object.has<GC::Ref<Web::FileAPI::Blob>>())
+        return false;
+    auto blob = entry->object.get<GC::Ref<Web::FileAPI::Blob>>();
+    if (blob->size() > 16 * 1024 * 1024)
+        return false;
+    auto bytes = blob->raw_bytes();
+    return copy(context, bytes.data(), bytes.size());
+}
+
 bool lb_take_download(lb_page* page, void* context, lb_download_sink emit)
 {
     if (!is_open_page(page) || downloads.is_empty() || !emit)

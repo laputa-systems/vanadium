@@ -479,6 +479,16 @@ the same serial. An empty string rejects the request. Use
 `navigation --extension-worker` and Manganese's
 `journey.py --case extension-offscreen` to test both boundaries.
 
+For a worker download, kind 19 carries a basename, one LF and
+a local extension blob URL. Tag 133 encodes the pair separately.
+The browser must check the downloads grant and match the URL to
+the package before sending `ReadExtensionBlob` (134) to its
+hidden document. `lb_read_extension_blob` reads only a live Blob
+owned by that document's settings object. Return its bytes in
+`ExtensionBlob` (135), including zero bytes for an empty file,
+or report a resource failure. The cap is 16 MiB. The engine
+neither chooses a directory nor writes the file.
+
 The host can send an activated extension worker `SentHeaders`
 with a positive tab number and up to 4096 bytes of request details.
 `lb_notify_headers` borrows this browser-built record for one

@@ -492,7 +492,8 @@ static int extension_worker(void)
         "if (serial === 13) return post(0,10,'',4);"
         "if (serial === 12) { post(0,6,'',12); post(0,7,'chrome-extension://a/doc',13);"
         " post(0,8,'',tab,14); post(0,9,'',23,15);"
-        " post(0,10,'',16); post(0,11,'chrome-extension://a/doc',17); post(0,12,'',18); return; }"
+        " post(0,10,'',16); post(0,11,'chrome-extension://a/doc',17); post(0,12,'',18);"
+        " post(0,13,'a.txt\\nblob:test',19); return; }"
         "if (serial === 11) for (const args of [[0,7,'',2], [0,7,'x',3], [0,7,'',-1,7], [0,7,'x',tab,7],"
         " [0,7,'abc',tab,10], [1,7,'ON',tab,8], [0,7,'',tab,256]]) {"
         " try { post(...args); } catch (error) { if (error instanceof TypeError) continue; throw error; }"
@@ -588,6 +589,8 @@ static int extension_worker(void)
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 24 && !slot && !tab && serial == 11 && kind == 17 &&
           !memcmp(result, "chrome-extension://a/doc", 24));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 12 && kind == 18);
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 15 && !slot && !tab && serial == 13 && kind == 19 &&
+          !memcmp(result, "a.txt\nblob:test", 15));
     CHECK(lb_extension_result(1, input) && lb_extension_result(2, (struct lb_span){ INPUT("") }));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 2 && !slot && !tab && serial == 1 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result) == 0 && !slot && !tab && serial == 2);
@@ -596,6 +599,12 @@ static int extension_worker(void)
     CHECK(!lb_extension_request(9, 0, input, LB_MESSAGE));
     puts("PASS installed module service worker");
     return 0;
+}
+
+static bool copy_receipt(void* context, const uint8_t* bytes, size_t size)
+{
+    ++*(unsigned*)context;
+    return size == 3 && bytes && bytes[0] == 1 && !bytes[1] && bytes[2] == 255;
 }
 
 static int extension_document(void)
@@ -623,6 +632,15 @@ static int extension_document(void)
     CHECK(lb_eval(page, INPUT("[location.origin, document.title, resourceWidth, imported].join('|')"), result, sizeof(result), &n) == 0);
     const char* expected = "chrome-extension://abcdefghijklmnopabcdefghijklmnop|Options|31|29";
     CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    unsigned copies = 0;
+    CHECK(lb_eval(page, INPUT("globalThis.receipt=URL.createObjectURL(new Blob([new Uint8Array([1,0,255])]))"), result, sizeof(result), &n) == 0);
+    CHECK(n && n <= sizeof(result));
+    struct lb_span receipt = { result, n };
+    CHECK(lb_read_extension_blob(page, receipt, &copies, copy_receipt) && copies == 1);
+    CHECK(!lb_read_extension_blob(page, (struct lb_span) { INPUT("https://example.test/") }, &copies, copy_receipt));
+    uint8_t released[8];
+    CHECK(lb_eval(page, INPUT("URL.revokeObjectURL(receipt);'done'"), released, sizeof(released), &n) == 0);
+    CHECK(!lb_read_extension_blob(page, receipt, &copies, copy_receipt) && copies == 1);
     CHECK(lb_eval(page, INPUT("const late = document.createElement('script'); late.src='late.js';"
         "late.onerror = () => { document.title = 'refused' }; document.head.append(late); 'queued'"), result, sizeof(result), &n) == 0);
     uint32_t kind;

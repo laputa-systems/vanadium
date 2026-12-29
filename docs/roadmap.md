@@ -84,7 +84,11 @@ revocation. Keep full installed-suite qualification open.
 offscreen contexts, creation or closure. The browser validates
 the grant and owns the hidden process. Use the paired
 `extension-offscreen` journey to check blob creation, messaging
-and teardown without a tab. Archive transfer stays open.
+and teardown without a tab. Workers can also request a download
+from a local blob. The host asks the owning document to read it,
+checks the response and controls publication. Use the paired
+`downloads.py --extension` check. Transfer of archive bytes from
+the service worker to the offscreen document remains open.
 
 **P2 request observation.** Tag 129 carries a browser-built request
 notification into the active extension worker. The paired

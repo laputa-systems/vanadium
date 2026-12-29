@@ -388,6 +388,7 @@ mod host_navigation {
         OffscreenContexts,
         CreateOffscreen,
         CloseOffscreen,
+        Download,
         Tab(std::num::NonZeroU32, TabCall),
     }
 
@@ -406,6 +407,7 @@ mod host_navigation {
                     16 if slot == 0 && length == 0 => Some(Self::OffscreenContexts),
                     17 if slot == 0 && length != 0 => Some(Self::CreateOffscreen),
                     18 if slot == 0 && length == 0 => Some(Self::CloseOffscreen),
+                    19 if slot == 0 && length != 0 => Some(Self::Download),
                     3 if length == 0 => Some(Self::Disconnect),
                     _ => None,
                 },
@@ -449,6 +451,7 @@ mod host_navigation {
                 Self::OffscreenContexts => (0, 16),
                 Self::CreateOffscreen => (0, 17),
                 Self::CloseOffscreen => (0, 18),
+                Self::Download => (0, 19),
                 Self::Tab(tab, call) => (tab.get(), call as u8),
             }
         }
