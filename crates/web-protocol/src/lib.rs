@@ -147,7 +147,7 @@ pub use identity::{Identity, IdentityError};
 #[doc(inline)]
 pub use input::{KeyboardInput, MAX_INSERT_TEXT, MouseAction, MouseInput, WheelInput};
 #[doc(inline)]
-pub use request::{RequestKind, RequestState, ResponseFormat};
+pub use request::{PostType, RequestKind, RequestState, ResponseFormat};
 #[doc(inline)]
 pub use result::{
     InspectorValue, MAX_BIGINT_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, MAX_VALUE_NODES, ValueFailure,
@@ -181,6 +181,10 @@ pub const MAX_PATH: usize = 4096;
 pub const MAX_REFERENCE: usize = 4096;
 /// Maximum size in bytes of one sealed parser resource or asynchronous text response.
 pub const MAX_RESOURCE: usize = 16 << 20;
+/// Maximum sealed request body in bytes for a document POST.
+pub const MAX_POST: usize = 1 << 20;
+/// POST reserves space for the body length and media type in the existing request packet.
+pub const MAX_POST_PATH: usize = MAX_REFERENCE - 5;
 /// Maximum HTML attachment size in bytes.
 pub const MAX_HTML: usize = 1 << 20;
 /// Maximum serialized DOM attachment size in bytes.
@@ -209,6 +213,11 @@ const _: () = assert!(wire::HEADER + 8 + 2 + MAX_WORKER_MESSAGE <= MAX_RESOURCE_
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 
 const _: () = assert!(wire::HEADER + 1 + 2 + MAX_INSERT_TEXT <= MAX_RESOURCE_PACKET);
+const _: () = assert!(wire::HEADER + 8 + 1 + 4 + 2 + MAX_POST_PATH <= MAX_RESOURCE_PACKET);
+const MAX_BLOB_URL: usize = 2048;
+const MAX_FILENAME: usize = 255;
+const _: () = assert!(wire::HEADER + 4 + 4 + 2 + MAX_FILENAME <= MAX_PACKET);
+const _: () = assert!(wire::HEADER + 4 + 2 + MAX_BLOB_URL + 2 + MAX_FILENAME <= MAX_RESOURCE_PACKET);
 const _: () = assert!(MAX_RESOURCE_PACKET <= MAX_PACKET);
 
 /// An invalid packet, attachment, locally constructed message or request/reply pairing.
@@ -515,6 +524,10 @@ pub enum ToPage {
     Query { id: NonZeroU64, scope: u32, bytes: u32 },
     /// Request [FromPage::Serialized] for a node, including the document (zero).
     OuterHtml { id: NonZeroU64, node: u32 },
+    /// Set one file on a live input by document key. The browser authorizes
+    /// the source and sends a basename and one sealed copy of the bytes.
+    /// Expects [FromPage::Completed] or [FromPage::Failed].
+    SelectFile { id: NonZeroU64, key: NonZeroU32, filename: String, bytes: u32 },
     /// Install one main-world initialization script before commit. Supply
     /// a sealed UTF-16LE attachment, even if the script is empty.
     Preload { id: NonZeroU64, bytes: u32 },
@@ -536,7 +549,7 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
@@ -670,6 +683,8 @@ pub enum FromPage {
     /// enforces origin, response type and status policy for the given kind.
     /// The serial is scoped to this page.
     Request { id: NonZeroU64, serial: NonZeroU64, kind: RequestKind, reference: String },
+    /// A queued POST with a sealed body. Shares the GET serial sequence.
+    Post { id: NonZeroU64, serial: NonZeroU64, reference: String, content: PostType, bytes: u32 },
     /// Top-level GET from the current document. The reference is a path
     /// without repeated slashes and an optional query. Resolve against
     /// the committed document, verify the same origin at each hop and
@@ -688,6 +703,8 @@ pub enum FromPage {
     /// The current document requested a close. The browser may close
     /// only the caller's own live extension popup.
     ClosePopup { id: NonZeroU64 },
+    /// Offer local blob bytes. The browser checks origin and policy and owns the destination.
+    Download { id: NonZeroU64, address: String, filename: String, bytes: u32 },
     /// An installed worker requests execution in a tab. The browser checks
     /// permission, resolves the target and assigns the package's isolated world.
     InjectScript { id: NonZeroU64, serial: NonZeroU32, tab: NonZeroU32, script: ExtensionScript },
@@ -762,6 +779,14 @@ fn frame_bytes(width: u32, height: u32) -> Result<usize, Error> {
     usize::try_from(area * 4).map_err(|_| Error::InvalidDimensions)
 }
 
+fn validate_filename(name: &str) -> Result<(), Error> {
+    if name.is_empty() || name.len() > MAX_FILENAME || name.starts_with('.')
+        || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err(Error::InvalidReference);
+    }
+    Ok(())
+}
+
 fn validate_relative_url(reference: &str) -> Result<(), Error> {
     let path = reference.split_once('?').map_or(reference, |(path, _)| path);
     if !path.starts_with('/') || path.contains("//") || reference.contains(['#', '\\'])
@@ -826,6 +851,7 @@ impl ToPage {
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
             | Self::Snapshot { id } | Self::LocalFrames { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
+            | Self::SelectFile { id, .. }
             | Self::CookieValue { id, .. } | Self::CookieWritten { id, .. } | Self::CookieFailed { id, .. }
             | Self::Preload { id, .. } | Self::PreloadWorld { id, .. }
             | Self::Fetched { id, .. } | Self::FetchFailed { id, .. } => *id,
@@ -892,6 +918,11 @@ impl ToPage {
             Self::Query { scope, bytes, .. } => {
                 validate_node(*scope)?;
                 Utf16::Selector.attachment(*bytes)
+            }
+            Self::SelectFile { key, filename, bytes, .. } => {
+                if key.get() > MAX_NODES as u32 { return Err(Error::InvalidNode); }
+                validate_filename(filename)?;
+                attachment(*bytes, MAX_POST)
             }
             Self::OuterHtml { node, .. } => {
                 validate_node(*node)?;
@@ -961,6 +992,11 @@ impl ToPage {
             Self::FetchFailed { .. } | Self::TakeRequest { .. } | Self::NetworkError { .. }
             | Self::Counters { .. } | Self::CheckRequest { .. }
             | Self::HeapUsage { .. } | Self::CollectGarbage { .. } | Self::SetIdentity { .. } => Ok(None),
+            Self::Response { status, format: ResponseFormat::Location, bytes, .. } => {
+                if !matches!(status, 301..=303 | 307 | 308) { return Err(Error::InvalidStatus); }
+                if *bytes == 0 { return Err(Error::InvalidReference); }
+                attachment(*bytes, MAX_POST_PATH)
+            }
             Self::Response { status, bytes, .. } => {
                 if !(200..=599).contains(status) { return Err(Error::InvalidStatus); }
                 attachment(*bytes, MAX_RESOURCE)
@@ -1003,8 +1039,8 @@ impl FromPage {
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
             | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
-            | Self::Request { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
-            | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::Request { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
+            | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
@@ -1140,7 +1176,18 @@ impl FromPage {
             Self::Worker { action, .. } => action.check().map(|()| None),
             Self::Socket { action, .. } => action.check().map(|()| None),
             Self::Navigate { reference, .. } => validate_relative_url(reference).map(|()| None),
+            Self::Download { address, filename, bytes, .. } => {
+                validate_filename(filename)?;
+                if address.len() > MAX_BLOB_URL { return Err(Error::InvalidReference); }
+                validate_navigation_url(address.strip_prefix("blob:").ok_or(Error::InvalidReference)?)?;
+                attachment(*bytes, MAX_RESOURCE)
+            }
             Self::NavigateUrl { address, .. } => validate_navigation_url(address).map(|()| None),
+            Self::Post { reference, bytes, .. } => {
+                if reference.len() > MAX_POST_PATH { return Err(Error::InvalidReference); }
+                validate_relative_url(reference)?;
+                attachment(*bytes, MAX_POST)
+            }
             Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
@@ -1218,12 +1265,12 @@ impl FromPage {
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
-            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
                 | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
-                | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. }, Self::Completed { .. } | Self::Failed { .. })
+                | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. } | ToPage::SelectFile { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })
             | (ToPage::Snapshot { .. } | ToPage::ObserveChanges { .. }, Self::Snapshot { .. } | Self::Failed { .. })

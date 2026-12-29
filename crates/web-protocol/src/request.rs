@@ -12,7 +12,46 @@ pub enum RequestKind {
     Script,
 }
 
-/// Current state of a taken asynchronous GET awaiting one completion.
+/// Bodies crossing from a document carry a fixed media type. The browser
+/// supplies all other headers, including length and origin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum PostType {
+    Untyped = 0,
+    Text = 1,
+    Binary = 2,
+    Json = 3,
+    Form = 4,
+}
+
+impl TryFrom<u8> for PostType {
+    type Error = Error;
+    fn try_from(value: u8) -> Result<Self, Error> {
+        match value {
+            0 => Ok(Self::Untyped),
+            1 => Ok(Self::Text),
+            2 => Ok(Self::Binary),
+            3 => Ok(Self::Json),
+            4 => Ok(Self::Form),
+            _ => Err(Error::InvalidReference),
+        }
+    }
+}
+
+impl PostType {
+    /// The value of Content-Type on the wire, absent for untyped bytes.
+    pub fn media_type(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Untyped => return None,
+            Self::Text => "text/plain;charset=UTF-8",
+            Self::Binary => "application/octet-stream",
+            Self::Json => "application/json",
+            Self::Form => "application/x-www-form-urlencoded;charset=UTF-8",
+        })
+    }
+}
+
+/// Current state of a taken asynchronous request awaiting one completion.
 ///
 /// ```
 /// use std::num::NonZeroU64;
@@ -33,7 +72,7 @@ pub enum RequestState {
     Aborted,
 }
 
-/// The browser selects the representation from the final HTTP response.
+/// The browser selects the representation from the HTTP response.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResponseFormat {
     /// A UTF-8 text response.
@@ -41,6 +80,8 @@ pub enum ResponseFormat {
     /// The raw bytes of an application/wasm response. The consumer
     /// still has to validate the WebAssembly module.
     Wasm,
+    /// A same-origin Location reference for the document's POST redirect.
+    Location,
 }
 
 impl ToPage {
@@ -69,11 +110,16 @@ impl ToPage {
     pub fn validate_completion(&self, pending: &FromPage) -> Result<(), Error> {
         self.attachment_len()?;
         pending.attachment_len()?;
-        let FromPage::Request { serial, kind, .. } = pending else { return Err(Error::UnexpectedReply) };
+        let (serial, kind) = match pending {
+            FromPage::Request { serial, kind, .. } => (serial, *kind),
+            FromPage::Post { serial, .. } => (serial, RequestKind::Fetch),
+            _ => return Err(Error::UnexpectedReply),
+        };
         match self {
             Self::NetworkError { serial: number, .. } if serial == number => Ok(()),
             Self::Response { serial: number, format, status, .. } if serial == number
-                && (*kind == RequestKind::Fetch
+                && (*format != ResponseFormat::Location || matches!(pending, FromPage::Post { .. }))
+                && (kind == RequestKind::Fetch
                     || (*format == ResponseFormat::Text && matches!(status, 200..=203 | 207..=299))) => Ok(()),
             _ => Err(Error::UnexpectedReply),
         }
@@ -88,6 +134,17 @@ impl ToPage {
     pub fn response_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
         let text = self.exact_body(ResponseFormat::Text, body)?;
         std::str::from_utf8(text).map_err(|_| Error::InvalidUtf8)
+    }
+
+    /// Borrow the Location header for a document POST redirect.
+    ///
+    /// # Errors
+    /// Rejects invalid status, length, format and non-local references.
+    pub fn redirect_location<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
+        let bytes = self.exact_body(ResponseFormat::Location, body)?;
+        let location = std::str::from_utf8(bytes).map_err(|_| Error::InvalidUtf8)?;
+        crate::validate_relative_url(location)?;
+        Ok(location)
     }
 
     /// Borrow the sealed bytes of an application/wasm reply without interpreting them.

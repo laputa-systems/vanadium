@@ -88,6 +88,24 @@ promise settlement in the owning VM. Run `journey.py --case web-locks`
 in Manganese to check exclusion, close, shared mode, abort and
 steal. Worker and remote-frame clients need separate qualification.
 
+**P1 local downloads.** The [static client](../tools/libweb-probe/README.md#local-blob-downloads)
+offers document-owned blobs over the sealed page channel. Keep
+destination policy, naming, cancellation and completion in Manganese.
+Run its `downloads.py` against Hydrogen r2 and the static page.
+HTTP downloads, navigation-owned transfers and resumption remain open.
+
+**P1 file input.** The [file control](../tools/libweb-probe/README.md#document-file-input)
+accepts one named byte snapshot through a stable document key.
+The static request test covers a moved control and a removed
+control. Keep multiple files, directories and a desktop picker open.
+
+**P1 HTTP submissions.** The [document POST](../tools/libweb-probe/README.md#document-http-post)
+uses typed content and a sealed body for Fetch and XHR. Hydrogen
+and direct Ladybird agree on the order update, binary upload,
+303 to GET, 307 form replay and empty body in Manganese's
+`journey.py --case post`.
+Keep navigation, workers, HTTPS and multipart submissions open.
+
 **P1 WebSocket protocol.** Direct Ladybird and Hydrogen agreed on a
 loopback upgrade, masked UTF-8 and binary frames, ping and pong,
 buffered bytes and close code 3000 with a reason. At Manganese

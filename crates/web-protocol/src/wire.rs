@@ -28,6 +28,7 @@
 //! byte and u16-length UTF-8 reference. Fetched uses Commit's payload after
 //! the serial. FetchFailed carries one failure code after the serial.
 //! Query carries a u32 scope and byte count. OuterHtml carries a u32 node.
+//! SelectFile carries a u32 document key, a u32 byte count and a basename.
 //! HitTest carries two u32 dimensions and u32 x and y, returning a u32 hit
 //! number (zero for no hit). ClientRects, ContentQuads and InspectorBounds
 //! carry two u32 dimensions and a u32 node number. Replies carry a u32
@@ -64,6 +65,11 @@
 //! ReadCookie and CookieWritten carry only the serial.
 //! ReadExtensionSetting (82) and WriteExtensionSettings (83) carry a
 //! nonzero u32 storage serial and a u32 byte count for the key or JSON object.
+//! Post (123) carries a u64 request serial, u8 media type, u32 attachment
+//! length and u16-prefixed relative path. Every body uses a sealed file.
+//! Download (122) replies to TakeRequest with a u32 attachment length,
+//! then a u16-prefixed blob URL and u16-prefixed suggested filename in
+//! UTF-8. The attachment holds raw bytes, including for an empty file.
 //! WebLock (119) uses a storage exchange serial and a one-byte operation.
 //! Acquire (1 exclusive, 2 shared, 3 and 4 conditional, 5 steal) carries a
 //! nonzero renderer-local number and the name and client byte counts.
@@ -325,6 +331,10 @@ const DOCUMENT_REPLY: u8 = 118;
 const WEB_LOCK: u8 = 119;
 const LOCK_GRANT: u8 = 120;
 const LOCK_STOLEN: u8 = 121;
+const DOWNLOAD: u8 = 122;
+const POST: u8 = 123;
+const POST_REDIRECT: u8 = 124;
+const SELECT_FILE: u8 = 125;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -921,6 +931,13 @@ impl ToPage {
             Self::LocalFrames { id } => header(Direction::To, LOCAL_FRAMES, *id, 0),
             Self::Snapshot { id } => header(Direction::To, GET_SNAPSHOT, *id, 0),
             Self::Query { id, scope, bytes } => pair(Direction::To, QUERY, *id, *scope, *bytes),
+            Self::SelectFile { id, key, filename, bytes } => {
+                let mut out = header(Direction::To, SELECT_FILE, *id, 10 + filename.len());
+                out.extend_from_slice(&key.get().to_le_bytes());
+                out.extend_from_slice(&bytes.to_le_bytes());
+                append_text(&mut out, filename)?;
+                out
+            }
             Self::OuterHtml { id, node } => word(Direction::To, OUTER_HTML, *id, *node),
             Self::Execute { id, bytes } => word(Direction::To, EXECUTE, *id, *bytes),
             Self::PreloadWorld { id, slot, bytes } => world_evaluation(PRELOAD_WORLD, *id, *slot, *bytes),
@@ -1046,6 +1063,7 @@ impl ToPage {
                 let tag = match format {
                     ResponseFormat::Text => RESPONSE,
                     ResponseFormat::Wasm => WASM_RESPONSE,
+                    ResponseFormat::Location => POST_REDIRECT,
                 };
                 let mut out = header(Direction::To, tag, *id, 14);
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -1191,6 +1209,10 @@ impl ToPage {
             GET_SNAPSHOT => Self::Snapshot { id },
             LOCAL_FRAMES => Self::LocalFrames { id },
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
+            SELECT_FILE => Self::SelectFile {
+                id, key: NonZeroU32::new(reader.number()?).ok_or(Error::InvalidNode)?,
+                bytes: reader.number()?, filename: reader.text()?,
+            },
             OUTER_HTML => Self::OuterHtml { id, node: reader.number()? },
             EXECUTE => Self::Execute { id, bytes: reader.number()? },
             PRELOAD_WORLD => Self::PreloadWorld {
@@ -1283,8 +1305,12 @@ impl ToPage {
                     _ => return Err(Error::InvalidSocket),
                 },
             },
-            RESPONSE | WASM_RESPONSE => Self::Response {
-                format: if tag == WASM_RESPONSE { ResponseFormat::Wasm } else { ResponseFormat::Text },
+            RESPONSE | WASM_RESPONSE | POST_REDIRECT => Self::Response {
+                format: match tag {
+                    POST_REDIRECT => ResponseFormat::Location,
+                    WASM_RESPONSE => ResponseFormat::Wasm,
+                    _ => ResponseFormat::Text,
+                },
                 id, serial: reader.request_serial()?, status: u16::from_le_bytes(reader.read()?), bytes: reader.number()?,
             },
             GET_VIEWPORT => Self::Viewport { id, width: reader.number()?, height: reader.number()? },
@@ -1456,6 +1482,13 @@ impl FromPage {
                 out
             }
             Self::Completed { id } => header(Direction::From, COMPLETED, id, 0),
+            Self::Download { id, bytes, ref address, ref filename } => {
+                let mut out = header(Direction::From, DOWNLOAD, id, 8 + address.len() + filename.len());
+                out.extend_from_slice(&bytes.to_le_bytes());
+                append_text(&mut out, address)?;
+                append_text(&mut out, filename)?;
+                out
+            }
             Self::RemoteFrame { id, ref action } => match action {
                 FrameAction::Open { address, viewport } => {
                     let mut out = header(Direction::From, FRAME_OPEN, id, 10 + address.len());
@@ -1557,6 +1590,14 @@ impl FromPage {
                 append_text(&mut out, reference)?;
                 out
             }
+            Self::Post { id, serial, ref reference, content, bytes } => {
+                let mut out = header(Direction::From, POST, id, 15 + reference.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                out.push(content as u8);
+                out.extend_from_slice(&bytes.to_le_bytes());
+                append_text(&mut out, reference)?;
+                out
+            }
             Self::Request { id, serial, kind, ref reference } => {
                 let tag = match kind {
                     RequestKind::Fetch => REQUEST,
@@ -1638,6 +1679,11 @@ impl FromPage {
             TITLE => Self::Title { id, bytes: reader.number()? },
             THROWN => Self::Thrown { id, value: Primitive::read(&mut reader)? },
             SERIALIZED => Self::Serialized { id, bytes: reader.number()? },
+            POST => Self::Post {
+                id, serial: reader.request_serial()?, content: reader.byte()?.try_into()?,
+                bytes: reader.number()?, reference: reader.text()?,
+            },
+            DOWNLOAD => Self::Download { id, bytes: reader.number()?, address: reader.text()?, filename: reader.text()? },
             FRAME_POST => Self::RemoteFrame { id, action: FrameAction::Post(FrameMessage::parse(reader.payload()?)?) },
             FRAME_OPEN => Self::RemoteFrame { id, action: FrameAction::Open {
                 viewport: FrameViewport::new(reader.number()?, reader.number()?)?,

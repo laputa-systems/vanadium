@@ -28,6 +28,7 @@ static constexpr double frame_interval = 1000.0 / 60;
 #include <LibFetch/Fetch/Engine/InlineFetchExecutor.h>
 #include <LibFetch/Fetch/Fetching/FetchEngine.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
+#include <LibHTTP/HeaderList.h>
 #include <LibRequests/Request.h>
 #include <LibURL/Parser.h>
 #include <LibWeb/DOM/Document.h>
@@ -50,6 +51,8 @@ struct Pending {
     Engine::NetworkLoader::OnComplete complete;
     bool taken { false };
     bool aborted { false };
+    lb_post_type content { LB_UNTYPED };
+    ByteBuffer upload {};
 };
 
 constexpr size_t max_in_flight = 4;
@@ -94,6 +97,23 @@ static bool copy_resource(void* context, uint8_t const* bytes, size_t size)
 // A Fetch retry can start a new load with the same fetch id.
 uint64_t last_serial;
 
+Optional<lb_post_type> post_type(HTTP::HeaderList const& headers)
+{
+    auto header = headers.get("Content-Type"sv);
+    if (!header.has_value())
+        return LB_UNTYPED;
+    auto value = header->view();
+    if (value.equals_ignoring_ascii_case("text/plain;charset=UTF-8"sv))
+        return LB_TEXT_UTF8;
+    if (value.equals_ignoring_ascii_case("application/octet-stream"sv))
+        return LB_OCTETS;
+    if (value.equals_ignoring_ascii_case("application/json"sv))
+        return LB_JSON;
+    if (value.equals_ignoring_ascii_case("application/x-www-form-urlencoded;charset=UTF-8"sv))
+        return LB_FORM_UTF8;
+    return {};
+}
+
 class HostLoader final : public Engine::NetworkLoader {
 public:
     explicit HostLoader(Engine::FetchId id)
@@ -118,8 +138,12 @@ public:
 #else
         constexpr bool image = false;
 #endif
-        if (request.is_navigation_request() || request.method() != "GET"sv
-            || !request.body().is_empty() || !request.url().has_value()
+        auto post = request.method() == "POST"sv && fetch_resource && !worker_requests && !destination.has_value();
+#ifndef LB_MANUAL_TICK
+        post = false;
+#endif
+        if (request.is_navigation_request() || (!post && (request.method() != "GET"sv || !request.body().is_empty()))
+            || !request.url().has_value()
             || !allowed_origin.has_value() || request.url()->includes_credentials()) {
             complete(false, {}, "unsupported request"sv, {});
             return nullptr;
@@ -149,7 +173,7 @@ public:
         }
         auto path = url.serialize_path();
         auto query = request.url()->query();
-        auto live = LB_REQUEST_FETCH;
+        auto live = post ? LB_REQUEST_POST : LB_REQUEST_FETCH;
         if (fetch_resource && parser_finished) {
             if (destination == Destination::Style)
                 live = LB_REQUEST_STYLE;
@@ -207,18 +231,34 @@ public:
             || (path == "/stock"sv && query.has_value() && query->starts_with("item="sv) && query->length() <= 64);
         if ((live == LB_REQUEST_FETCH && destination.has_value()) || path.contains("//"sv) || !path.starts_with('/')
             || (!fetch_resource && !worker_requests && !fixture) || last_serial == UINT64_MAX) {
-            complete(false, {}, "unsupported GET"sv, {});
+            complete(false, {}, "unsupported subresource"sv, {});
             return nullptr;
         }
         auto reference = query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
-        if (reference.is_error() || reference.value().bytes().size() > 4096) {
+        if (reference.is_error() || reference.value().bytes().size() > (post ? 4091u : 4096u)) {
             complete(false, {}, "invalid reference"sv, {});
             return nullptr;
         }
         for (auto& slot : pending) {
             if (!slot.has_value()) {
+                auto content = LB_UNTYPED;
+                ByteBuffer upload;
+                if (post) {
+                    auto type = post_type(request.headers());
+                    if (!type.has_value() || request.body().size() > (1u << 20)) {
+                        complete(false, {}, "unsupported POST body"sv, {});
+                        return nullptr;
+                    }
+                    auto bytes = ByteBuffer::copy(request.body().bytes());
+                    if (bytes.is_error()) {
+                        complete(false, {}, "failed to copy POST body"sv, {});
+                        return nullptr;
+                    }
+                    upload = bytes.release_value();
+                    content = type.value();
+                }
                 slot = Pending { m_id, ++last_serial, reference.release_value(), live,
-                    move(headers), move(data), move(complete) };
+                    move(headers), move(data), move(complete), false, false, content, move(upload) };
                 return nullptr;
             }
             if (!fetch_resource && !worker_requests)
@@ -597,6 +637,17 @@ int lb_next_wake(lb_page* page, uint32_t* milliseconds)
 }
 #endif
 
+bool lb_post_body(lb_page* page, uint64_t serial, uint8_t* type, lb_span* body)
+{
+    auto* slot = taken(page, serial);
+    if (!page || !slot || !type || !body || slot->value().kind != LB_REQUEST_POST)
+        return false;
+    auto const& request = slot->value();
+    *type = request.content;
+    *body = { request.upload.data(), request.upload.size() };
+    return true;
+}
+
 int lb_check_request(lb_page* page, uint64_t serial, int* active)
 {
     auto* slot = taken(page, serial);
@@ -612,12 +663,16 @@ int lb_check_request(lb_page* page, uint64_t serial, int* active)
 int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format, uint8_t const* body, size_t length)
 {
     auto* slot = taken(page, serial);
+    bool const redirect = format == LB_RESPONSE_LOCATION;
     if (!slot || status < 200 || status > 599 || length > (16u << 20)
+        || (redirect && (slot->value().kind != LB_REQUEST_POST || !length || length > 4091
+            || (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)))
         || (length && (status == 204 || status == 205 || status == 304))
-        || (format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM)
-        || (slot->value().kind != LB_REQUEST_FETCH
+        || (!redirect && format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM)
+        || (slot->value().kind != LB_REQUEST_FETCH && slot->value().kind != LB_REQUEST_POST
             && (format != LB_RESPONSE_TEXT || status >= 300 || (status >= 204 && status <= 206)))
         || (length && !body)
+        || (redirect && (body[0] != '/' || (length > 1 && body[1] == '/') || !HTTP::is_header_value(StringView(body, length))))
         || (length && format == LB_RESPONSE_TEXT && !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No)))
         return 1;
 #ifndef LB_MANUAL_TICK
@@ -626,7 +681,10 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
     auto request = slot->release_value();
     if (!request.aborted) {
         auto headers = HTTP::HeaderList::create();
-        if (request.kind == LB_REQUEST_STYLE)
+        if (redirect) {
+            headers->append({ "Location", ByteString(StringView(body, length)) });
+            length = 0;
+        } else if (request.kind == LB_REQUEST_STYLE)
             headers->append({ "Content-Type", "text/css;charset=utf-8" });
         else if (request.kind == LB_REQUEST_SCRIPT)
             headers->append({ "Content-Type", "text/javascript;charset=utf-8" });

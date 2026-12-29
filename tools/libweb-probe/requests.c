@@ -15,6 +15,13 @@
 } while (0)
 
 #ifdef LB_MANUAL_TICK
+static bool input_id(void* context, const struct lb_node* node)
+{
+    if (node->type == 1 && node->name.length == 5 && !memcmp(node->name.data, "input", 5))
+        *(int64_t*)context = node->id;
+    return true;
+}
+
 static unsigned observed_images;
 static bool refused_https;
 static bool refused_http;
@@ -171,7 +178,44 @@ static int overlap(bool named)
     CHECK(lb_response(page, ids[1], 200, LB_RESPONSE_TEXT, INPUT("last")) == 0);
     EVAL("replies.join()", "4:error,0:abort,2:tea,3:error,5:fresh,1:last");
 
-    EVAL("replies=[]; start(6, '/api//path'); start(7, '/orders', 'POST');"
+#ifdef LB_MANUAL_TICK
+    EVAL("let control=document.createElement('input'), changes=[];document.body.append(control);"
+        "control.oninput=e=>changes.push(e.type+':'+e.isTrusted);"
+        "control.onchange=e=>changes.push(e.type+':'+e.isTrusted);'ready'", "ready");
+    int64_t file_node = 0;
+    CHECK(lb_snapshot(page, &file_node, input_id) == 0 && file_node);
+    const struct lb_span filename = { INPUT("orders.bin") };
+    const struct lb_span contents = { INPUT("\x00\xff\x01") };
+    CHECK(lb_select_file(page, file_node, filename, contents) == 2);
+    EVAL("control.type='file'; document.body.prepend(document.createElement('input')); 'moved'", "moved");
+    CHECK(lb_select_file(page, file_node, filename, contents) == 0);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
+    EVAL("[control.files[0].name,control.files[0].size,...changes].join()", "orders.bin,3,input:true,change:true");
+    EVAL("control.remove(); 'detached'", "detached");
+    CHECK(lb_select_file(page, file_node, filename, contents) == 2);
+
+    EVAL("replies=[]; start(7, '/orders', 'POST'); 'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial && destination == LB_REQUEST_POST);
+    CHECK(n == 7 && !memcmp(result, "/orders", 7));
+    uint8_t content;
+    struct lb_span upload;
+    CHECK(lb_post_body(page, serial, &content, &upload) && content == LB_UNTYPED && !upload.length);
+    CHECK(lb_response(page, serial, 201, LB_RESPONSE_LOCATION, INPUT("/confirm")) == 1);
+    CHECK(lb_response(page, serial, 307, LB_RESPONSE_LOCATION, INPUT("//other")) == 1);
+    CHECK(lb_response(page, serial, 307, LB_RESPONSE_LOCATION, INPUT("/confirm")) == 0);
+    CHECK(!lb_post_body(page, serial, &content, &upload));
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && destination == LB_REQUEST_POST);
+    CHECK(n == 8 && !memcmp(result, "/confirm", 8));
+    CHECK(lb_post_body(page, serial, &content, &upload) && content == LB_UNTYPED && !upload.length);
+    CHECK(lb_response(page, serial, 201, LB_RESPONSE_TEXT, INPUT("created")) == 0);
+    CHECK(!lb_post_body(page, serial, &content, &upload));
+    EVAL("replies.join()", "7:created");
+#else
+    EVAL("replies=[]; start(7, '/orders', 'POST'); 'sent'", "sent");
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
+    EVAL("replies.join()", "7:error");
+#endif
+    EVAL("replies=[]; start(6, '/api//path'); start(7, '/orders', 'PUT');"
         "start(8, 'http://127.0.0.1:8001/api/items'); start(9, '/' + 'x'.repeat(4096)); 'sent'", "sent");
     CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && !serial);
     EVAL("replies.sort().join()", "6:error,7:error,8:error,9:error");

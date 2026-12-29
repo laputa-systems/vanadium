@@ -37,6 +37,9 @@
 #    include "service.h"
 #    include <LibURL/RustIntegration.h>
 #    include <LibWeb/Bindings/WrapperWorld.h>
+#    include <LibWeb/FileAPI/Blob.h>
+#    include <LibWeb/FileAPI/BlobURLStore.h>
+#    include <LibWebCommon/HTML/Scripting/SerializedEnvironmentSettingsObject.h>
 #    include <LibWeb/HTML/Window.h>
 #endif
 #include <LibCore/EventLoop.h>
@@ -47,6 +50,9 @@
 #include <LibWeb/CSS/StyleEngineInput.h>
 #include <LibWeb/HTML/DocumentState.h>
 #include <LibWeb/HTML/HTMLDocument.h>
+#ifdef LB_MANUAL_TICK
+#    include <LibWeb/HTML/HTMLInputElement.h>
+#endif
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
@@ -128,6 +134,13 @@ struct PageNavigation {
     lb_navigation_mode mode;
 };
 
+struct LocalDownload {
+    String address;
+    ByteString name;
+    GC::Root<Web::FileAPI::Blob> blob;
+};
+
+Vector<LocalDownload> downloads;
 Optional<PageNavigation> page_navigation;
 
 bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest const& start)
@@ -193,6 +206,38 @@ int lb_take_navigation(lb_page* page, uint32_t* mode, uint8_t* path, size_t capa
     *mode = request.mode;
     target.navigation_ended(request.id);
     return 0;
+}
+
+void TestPageClient::page_did_request_hyperlink_download(Web::HTML::SerializedEnvironmentSettingsObject const& settings,
+    URL::URL const& url, Optional<ByteString> const& name, Web::ReferrerPolicy::ReferrerPolicy)
+{
+    if (!active.document || !name.has_value() || name->is_empty() || name->length() > 255 || downloads.size() >= 8
+        || url.scheme() != "blob"sv || active.document->url().scheme() != "http"sv
+        || active.document->relevant_settings_object().id() != settings.id)
+        return;
+    auto entry = Web::FileAPI::local_blob_url_entry(url);
+    if (!entry.has_value() || entry->environment->id() != settings.id || !entry->object.has<GC::Ref<Web::FileAPI::Blob>>())
+        return;
+    auto address = url.serialize();
+    auto blob = entry->object.get<GC::Ref<Web::FileAPI::Blob>>();
+    size_t remaining = 16 * 1024 * 1024;
+    for (auto const& pending : downloads)
+        remaining -= pending.blob->size();
+    if (blob->size() > remaining || address.bytes().size() > 2048)
+        return;
+    downloads.append(LocalDownload { move(address), *name, blob });
+}
+
+bool lb_take_download(lb_page* page, void* context, lb_download_sink emit)
+{
+    if (!is_open_page(page) || downloads.is_empty() || !emit)
+        return false;
+    auto download = downloads.take_first();
+    auto url = download.address.bytes();
+    auto name = download.name.bytes();
+    auto body = download.blob->raw_bytes();
+    emit(context, { url.data(), url.size() }, { name.data(), name.size() }, { body.data(), body.size() });
+    return true;
 }
 
 void TestPageClient::page_did_schedule_service_worker_job(Web::ServiceWorker::ServiceWorkerJobRequest const& request, JobReply reply)
@@ -716,6 +761,28 @@ static Web::DOM::Node* node_at(Web::DOM::Document& document, uint32_t index)
     return node;
 }
 
+#ifdef LB_MANUAL_TICK
+int lb_select_file(lb_page* page, int64_t node_id, lb_span name, lb_span body)
+{
+    if (!is_open_page(page) || !name.data || !name.length || name.length > 255
+        || (body.length && !body.data) || body.length > (1u << 20))
+        return 1;
+    auto* node = Web::DOM::Node::from_unique_id(Web::UniqueNodeID { node_id });
+    if (!node || &node->document() != &*page->document || !node->is_connected() || !node->is_html_input_element())
+        return 2;
+    auto& input = as<Web::HTML::HTMLInputElement>(*node);
+    if (Web::HTML::input_type_state(input) != Web::HTML::InputTypeState::FileUpload)
+        return 2;
+    auto filename = Utf16String::from_well_formed_utf8(StringView(name.data, name.length));
+    auto bytes = ByteBuffer::copy({ body.data, body.length });
+    if (!filename.has_value() || bytes.is_error())
+        return 1;
+    Web::HTML::SelectedFile file { filename.release_value(), bytes.release_value() };
+    Web::HTML::input_did_select_files(input, { &file, 1 });
+    return 0;
+}
+#endif
+
 int lb_query(lb_page* page, uint32_t scope, uint16_t const* selector, size_t length, uint32_t* index)
 {
     if (!is_open_page(page) || !selector || !index || length > 65536)
@@ -1207,6 +1274,7 @@ void lb_close(lb_page* page)
 #endif
 #ifdef LB_MANUAL_TICK
     page_navigation.clear();
+    downloads.clear();
     remote_child.clear();
     child_fetches.clear();
     frame_sink = nullptr;

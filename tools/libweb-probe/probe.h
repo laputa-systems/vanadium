@@ -117,7 +117,7 @@ typedef int32_t (*lb_send)(const struct lb_service_request*, void*, lb_text);
 bool lb_install_services(lb_send);
 
 // Install before lb_address to enable the browser resource service.
-// It handles same-origin GETs through lb_take_request below. For
+// It handles same-origin requests through lb_take_request below. For
 // parser resources, call the sink once synchronously and return its result,
 // or return false on failure. Styles and scripts require UTF-8. Images carry
 // a complete PNG in the static page. An absolute HTTP(S) image URL is a
@@ -178,6 +178,12 @@ int lb_bounds(struct lb_page*, uint32_t node, struct lb_rect*);
 // success, 1 for bad input, 2 for a missing or unsupported node, 3 on refusal.
 typedef bool (*lb_rect_sink)(void*, double x, double y, double width, double height);
 int lb_fragments(struct lb_page*, uint32_t node, void* context, lb_rect_sink);
+// Select one file on a connected file input using its snapshot record ID.
+// The static page copies both spans synchronously. Name is a validated UTF-8
+// basename, never the path. Returns 2 for a stale or unsuitable control.
+#ifdef LB_MANUAL_TICK
+int lb_select_file(struct lb_page*, int64_t node_id, struct lb_span name, struct lb_span body);
+#endif
 // Return the first selector match in scope. Index zero means no match.
 // Invalid selectors and scopes return 2. The selector is a UTF-16 span.
 int lb_query(struct lb_page*, uint32_t scope, const uint16_t* selector, size_t length, uint32_t* index);
@@ -225,6 +231,10 @@ struct lb_span {
     const uint8_t* data;
     size_t length;
 };
+// Drain one top-level blob offer. The sink may only copy the spans.
+// Their storage belongs to the document and expires on return.
+typedef void (*lb_download_sink)(void*, struct lb_span address, struct lb_span name, struct lb_span body);
+bool lb_take_download(struct lb_page*, void*, lb_download_sink);
 // Static service-worker role. Exactly one top-level client can register a
 // same-origin classic script at its default scope for the document lifetime.
 typedef bool (*lb_register_service)(void* relay, struct lb_span path, struct lb_span environment, bool module);
@@ -394,12 +404,14 @@ int lb_heap(struct lb_page*, size_t* used, size_t* allocated);
 int lb_collect_garbage(struct lb_page*);
 
 // --requests or --local-page. With the browser resource service, take up
-// to four concurrent same-origin GETs in serial order. Hold at most
+// to four concurrent same-origin requests in serial order. Documents
+// in the static page may also POST using up to 4091 path and query
+// bytes. Other requests must use GET. Hold at most
 // eight requests including those already taken. Report a path and
 // optional query of at most 4096 bytes. Replies may arrive in any order.
 // Kind is written only for a nonzero serial. For a script or stylesheet
 // supply a successful, complete UTF-8 response of the requested type.
-// Reject redirects before delivery, since the response has no final URL.
+// Reject script and stylesheet redirects before delivery.
 // Without that service allow one GET at a time to the fixture routes
 // /next (no query) or /stock (item= query of at most 64 bytes).
 // With LB_MANUAL_TICK, take and live completions can advance the event
@@ -416,8 +428,14 @@ int lb_collect_garbage(struct lb_page*);
 // In the static worker role only, pass NULL in place of the document
 // after a successful lb_run_dedicated. The caller pumps before Take.
 // Serial numbers and responses remain local to this process.
-enum lb_response_format { LB_RESPONSE_TEXT, LB_RESPONSE_WASM };
-enum lb_request_kind { LB_REQUEST_FETCH, LB_REQUEST_STYLE, LB_REQUEST_SCRIPT };
+// LB_RESPONSE_LOCATION carries a browser-checked, same-origin path for
+// a POST redirect. LibWeb applies the Fetch redirect mode and body rules.
+enum lb_response_format { LB_RESPONSE_TEXT, LB_RESPONSE_WASM, LB_RESPONSE_LOCATION };
+enum lb_request_kind { LB_REQUEST_FETCH, LB_REQUEST_STYLE, LB_REQUEST_SCRIPT, LB_REQUEST_POST };
+enum lb_post_type { LB_UNTYPED, LB_TEXT_UTF8, LB_OCTETS, LB_JSON, LB_FORM_UTF8 };
+// In the static page, copy the posted bytes before calling any other page
+// function. A successful borrow can have length zero. Workers cannot post.
+bool lb_post_body(struct lb_page*, uint64_t serial, uint8_t* type, struct lb_span* body);
 int lb_take_request(struct lb_page*, uint32_t* kind, uint64_t* serial, uint8_t* path, size_t capacity, size_t* written);
 int lb_check_request(struct lb_page*, uint64_t serial, int* active);
 int lb_response(struct lb_page*, uint64_t serial, unsigned status, unsigned format, const uint8_t* body, size_t length);

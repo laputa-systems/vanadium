@@ -1081,11 +1081,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -2138,6 +2138,111 @@ fn referred_address_binds_browser_metadata_to_a_sealed_address() {
     for bad in ["", "/relative", "http://x/path#token", "http://u:p@x/", "http://x/\n"] {
         assert_eq!(message(bad, bytes).encode(), Err(Error::InvalidReference));
     }
+}
+
+#[test]
+fn file_input_uses_a_bound_document_key_and_only_a_basename() {
+    let select = |key, name: &str, bytes| ToPage::SelectFile {
+        id: ID, key: NonZeroU32::new(key).unwrap(), filename: name.into(), bytes,
+    };
+    for size in [0, 150000, MAX_POST as u32] {
+        let request = select(MAX_NODES as u32, "資料.bin", size);
+        let mut data = request.encode().unwrap();
+        assert_eq!(data[4], 125);
+        assert_eq!(ToPage::decode(&data), Ok(request.clone()));
+        assert_eq!(request.attachment_len(), Ok(Some(size as usize)));
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&request), Ok(()));
+        assert_eq!(FromPage::Idle { id: ID }.validate_reply(&request), Err(Error::UnexpectedReply));
+        data[wire::HEADER..wire::HEADER + 4].fill(0);
+        assert_eq!(ToPage::decode(&data), Err(Error::InvalidNode));
+    }
+    assert_eq!(select(MAX_NODES as u32 + 1, "file", 0).encode(), Err(Error::InvalidNode));
+    assert_eq!(select(1, "file", MAX_POST as u32 + 1).encode(), Err(Error::AttachmentTooLarge));
+    for name in ["", ".settings", "a/b", "a\\b", "a\nb", &"a".repeat(256)] {
+        assert_eq!(select(1, name, 1).encode(), Err(Error::InvalidReference));
+    }
+}
+
+#[test]
+fn a_post_redirect_returns_only_a_local_location_to_fetch() {
+    let pending = FromPage::Post {
+        id: ID, serial: ID, content: PostType::Form, bytes: 7, reference: "/submit".into(),
+    };
+    let get = FromPage::Request { id: ID, serial: ID, reference: "/submit".into(), kind: RequestKind::Fetch };
+    let redirect = |status, bytes| ToPage::Response { id: ID, serial: ID, status, format: ResponseFormat::Location, bytes };
+    for status in [301, 302, 303, 307, 308] {
+        let response = redirect(status, 8);
+        let packet = response.encode().unwrap();
+        assert_eq!(packet[4], 124);
+        assert_eq!(ToPage::decode(&packet), Ok(response.clone()));
+        assert_eq!(response.validate_completion(&pending), Ok(()));
+        assert_eq!(response.validate_completion(&get), Err(Error::UnexpectedReply));
+        assert_eq!(response.redirect_location(b"/confirm"), Ok("/confirm"));
+        assert_eq!(response.redirect_location(b"//remote"), Err(Error::InvalidReference));
+        assert_eq!(response.redirect_location(b"/a\r\ntest"), Err(Error::InvalidReference));
+        assert_eq!(response.redirect_location(b"/bad"), Err(Error::Truncated));
+        assert_eq!(response.response_text(b"/confirm"), Err(Error::UnexpectedReply));
+    }
+    assert_eq!(redirect(200, 1).encode(), Err(Error::InvalidStatus));
+    assert_eq!(redirect(307, 0).encode(), Err(Error::InvalidReference));
+    assert_eq!(redirect(307, MAX_POST_PATH as u32 + 1).encode(), Err(Error::AttachmentTooLarge));
+}
+
+#[test]
+fn post_has_bounded_bytes_and_cannot_choose_an_authority_or_header() {
+    let reference = format!("/{}", "a".repeat(MAX_POST_PATH - 1));
+    let post = |content, bytes, path: &str| FromPage::Post {
+        id: ID, serial: ID, reference: path.into(), content, bytes,
+    };
+    for kind in [PostType::Untyped, PostType::Text, PostType::Binary, PostType::Json, PostType::Form] {
+        for bytes in [0, 150000, MAX_POST as u32] {
+            let request = post(kind, bytes, &reference);
+            let mut data = request.encode().unwrap();
+            assert_eq!(data.len(), MAX_RESOURCE_PACKET);
+            assert_eq!(data[4], 123);
+            assert_eq!(FromPage::decode(&data), Ok(request.clone()));
+            assert_eq!(request.attachment_len(), Ok(Some(bytes as usize)));
+            assert_eq!(request.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+            assert_eq!(request.validate_reply(&ToPage::Title { id: ID }), Err(Error::UnexpectedReply));
+            let response = ToPage::Response { id: ID, serial: ID, status: 422, format: ResponseFormat::Text, bytes: 0 };
+            assert_eq!(response.validate_completion(&request), Ok(()));
+            data[wire::HEADER + 8] = 255;
+            assert_eq!(FromPage::decode(&data), Err(Error::InvalidReference));
+        }
+    }
+    for path in ["", "//host/upload", "/a\\b", "/#1", "https://host/", "/\r", &format!("{reference}x")] {
+        assert_eq!(post(PostType::Text, 1, path).encode(), Err(Error::InvalidReference));
+    }
+    assert_eq!(post(PostType::Binary, MAX_POST as u32 + 1, "/upload").encode(), Err(Error::AttachmentTooLarge));
+}
+
+#[test]
+fn download_offers_one_blob_and_a_basename_only_on_poll() {
+    let url = "blob:http://localhost:8000/example";
+    let offer = |address: &str, filename: &str, bytes| FromPage::Download {
+        id: ID, address: address.into(), filename: filename.into(), bytes,
+    };
+    for bytes in [0, 15, MAX_RESOURCE as u32] {
+        let message = offer(url, "文書.txt", bytes);
+        let packet = message.encode().unwrap();
+        assert_eq!(packet[4], 122);
+        assert_eq!(FromPage::decode(&packet), Ok(message.clone()));
+        assert_eq!(message.attachment_len(), Ok(Some(bytes as usize)));
+        assert_eq!(message.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+        assert_eq!(message.validate_reply(&ToPage::Title { id: ID }), Err(Error::UnexpectedReply));
+        corruptions(&packet, FromPage::decode);
+    }
+    let mut packet = offer(url, "ab", 15).encode().unwrap();
+    packet.pop();
+    packet.push(b'/');
+    assert_eq!(FromPage::decode(&packet), Err(Error::InvalidReference));
+    for name in ["", ".", "..", ".part", "/abc", "a/b", "a\\b", "a\0b", "a\nb", &"e".repeat(256)] {
+        assert_eq!(offer(url, name, 0).encode(), Err(Error::InvalidReference));
+    }
+    for address in ["http://a/b", "blob:file:///x", "blob:http://abc@a/b", &format!("{url}{}", "a".repeat(2048))] {
+        assert_eq!(offer(address, "a", 1).encode(), Err(Error::InvalidReference));
+    }
+    assert_eq!(offer(url, "a", MAX_RESOURCE as u32 + 1).encode(), Err(Error::AttachmentTooLarge));
 }
 
 #[test]

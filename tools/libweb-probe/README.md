@@ -606,6 +606,62 @@ object tokens and cancellation between collection and cleanup. Only
 the separate shell tests collection with moving cells. A host frame
 can hold borrowed cells, so keep stackless collection off for pages.
 
+### Document file input
+
+For one explicitly selected file, send `SelectFile` with a document
+key, a UTF-8 basename and one sealed attachment of at most 1 MiB.
+An empty file still has an attachment. The browser owns the path
+grant and the read. The renderer resolves the key to a stable node
+ID. `lb_select_file` requires a connected file control in the open
+document, copies the bytes and passes the selection to LibWeb.
+The command acknowledges submission. Run the event loop for the
+trusted input and change events.
+
+The static request test moves the node before selection, checks
+the resulting File and events and repeats after removal to require
+rejection. Pair with Manganese's `uploads.py` for the real CDP
+selection, host grants and a binary Fetch through the browser.
+
+### Document HTTP POST
+
+The static request adapter admits a same-origin HTTP Fetch or XHR
+POST from a document. It has no navigation or worker entry point.
+A pending request owns at most 1 MiB of upload data. After taking
+the serial, call `lb_post_body` and copy the span before completing
+or cancelling that request. The content tag distinguishes bytes
+without a declared type, UTF-8 plain text, octets, JSON and UTF-8
+URL-encoded form data. Other types fail the request.
+
+On the page channel, answer `TakeRequest` with `Post` and one
+sealed attachment, including for an empty body. Check the declared
+size and the same strictly increasing serial as a GET. Only the
+browser can resolve the reference, select the origin and attach
+credentials. Cancellation follows the GET path. When the browser
+accepts a same-origin redirect, it returns the status and a sealed
+Location reference. Let Fetch apply the redirect mode, switch to
+GET on 303 or replay the body on 307. Each hop consumes a new
+request serial. Reject locations outside the document origin.
+Run the static `requests` test and Manganese's `journey.py --case post`.
+
+### Local blob downloads
+
+LibWeb dispatches a hyperlink download through the page client.
+The static client accepts HTTP top-level documents and looks up
+the blob in the current agent's store. Both the initiating settings
+and the blob's creating environment must match the live document.
+A pending offer roots its blob until the synchronous copy, even if
+the document revokes the URL after the click. Closing the page
+drops the queue. It holds up to eight blobs and 16 MiB in total.
+
+`lb_take_download` lends three spans to the caller. Copy them
+inside the callback. Answer a `TakeRequest` turn with `Download`
+and a sealed attachment, including a zero-length one for an empty
+blob. The URL is at most 2,048 bytes and the suggested filename
+is a UTF-8 basename of at most 255 bytes. The protocol rejects
+leading dots, separators and controls. The browser checks the
+origin and decides whether to publish. No filename grants the
+page access to a path.
+
 ### Web Locks
 
 A separate renderer has its own LibWeb lock table. In the static

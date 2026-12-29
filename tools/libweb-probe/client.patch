@@ -4,7 +4,7 @@ See LICENSE.ladybird.
 
 --- a/Tests/LibWeb/TestPageClient.h
 +++ b/Tests/LibWeb/TestPageClient.h
-@@ -36,10 +36,16 @@
+@@ -36,10 +36,17 @@
      virtual Web::CSS::PreferredContrast preferred_contrast() const override { return Web::CSS::PreferredContrast::Auto; }
      virtual Web::CSS::PreferredMotion preferred_motion() const override { return Web::CSS::PreferredMotion::NoPreference; }
      virtual size_t screen_count() const override { return 1; }
@@ -17,6 +17,7 @@ See LICENSE.ladybird.
 +    virtual void request_frame() override { frame_requested = true; }
 +    virtual void request_navigation_start(Web::HTML::LocalNavigable&, URL::URL const&, Utf16String, Optional<Web::HTML::NavigationStartRequest>) override;
 +    virtual void request_post_message_to_remote_navigable(Web::HTML::RemoteNavigable&, Web::HTML::PostedMessageDescriptor) override;
++    virtual void page_did_request_hyperlink_download(Web::HTML::SerializedEnvironmentSettingsObject const&, URL::URL const&, Optional<ByteString> const&, Web::ReferrerPolicy::ReferrerPolicy) override;
 +    virtual void page_did_request_history_operation(Web::HTML::CrossProcessId, Web::HistoryOperationParameters) override;
 +    virtual void page_did_schedule_service_worker_job(Web::ServiceWorker::ServiceWorkerJobRequest const&, Function<void(IPC::ReplyOr<Web::ServiceWorker::ServiceWorkerJobResult>)>) override;
 +    virtual void page_did_request_service_worker_ready(Web::HTML::EnvironmentId const&, URL::URL const&, Function<void(IPC::ReplyOr<Web::ServiceWorker::ServiceWorkerRegistrationSnapshot>)>) override;
@@ -24,7 +25,7 @@ See LICENSE.ladybird.
      virtual void request_file(Web::FileRequest) override { }
      virtual bool is_headless() const override { return true; }
      virtual void visit_edges(Visitor& visitor) override
-@@ -56,6 +62,9 @@
+@@ -56,6 +63,9 @@
 
      bool has_favicon_bitmap { false };
      Optional<URL::URL> favicon_url;
