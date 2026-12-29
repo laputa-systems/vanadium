@@ -90,6 +90,10 @@ compile() {
         fi
         set -- "$@" "$argument"
     done < flags
+    if [ "$mode" = --static-page ]; then
+        # Assertions in the patched header include its temporary absolute path.
+        set -- "$@" "-ffile-prefix-map=$stage=libweb-probe" "-ffile-prefix-map=$src=libweb-probe"
+    fi
     "$cxx" "$@" -fPIC -c "$src/$probe.cpp" -o "$probe.o"
 }
 
