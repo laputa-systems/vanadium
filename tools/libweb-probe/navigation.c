@@ -541,9 +541,13 @@ static int extension_worker(void)
         " const mode = {credentials:'include',cache:'no-store',redirect:'error'};"
         " const included = await fetch('https://news.test/item/22.json', mode);"
         " const blocked = await fetch('https://image.test/icon.png', mode).then(() => false, e => e instanceof TypeError);"
+        " const local = {credentials:'omit',headers:{Authorization:'fixture'}};"
+        " const read = await fetch('https://news.test/item/23.json', local);"
+        " const denied = await fetch('https://news.test/item/24.json', local).then(() => false, e => e instanceof TypeError);"
+        " const extra = await fetch('https://news.test/item/25.json', {headers:{'X-Other':'1'}}).then(() => false, e => e instanceof TypeError);"
         " post(0, serial, (await asset.text()) + ':' + image.headers.get('content-type') + ':'"
         " + new Uint8Array(await image.arrayBuffer())[1] + ':' + entry.headers.get('content-type') + ':' + (await entry.json()).id"
-        " + ':' + (await included.json()).id + ':' + blocked);"
+        " + ':' + (await included.json()).id + ':' + blocked + ':' + (await read.json()).id + ':' + denied + ':' + extra);"
         "})().catch(e => post(0,serial,String(e))); return; }"
         "if (serial === 14) return post(0,11,'21',5);"
         "if (serial === 13) return post(0,10,'',4);"
@@ -663,7 +667,8 @@ static int extension_worker(void)
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 0 && !slot && !tab && serial == 2);
     CHECK(lb_extension_request(15, 0, input, LB_MESSAGE));
     const char* references[] = { "/inject/code.js", "http://127.0.0.1:41237/tile.png?q=1",
-        "https://news.test/item/21.json", "https://news.test/item/22.json", "https://image.test/icon.png" };
+        "https://news.test/item/21.json", "https://news.test/item/22.json", "https://image.test/icon.png",
+        "https://news.test/item/23.json", "https://news.test/item/24.json" };
     for (size_t i = 0; i < sizeof(references) / sizeof(*references); ++i) {
         uint64_t transfer = 0;
         uint32_t destination = 0;
@@ -673,11 +678,17 @@ static int extension_worker(void)
             CHECK(!lb_step_dedicated(&delay));
             CHECK(!lb_take_request(NULL, &destination, &transfer, result, sizeof(result), &length));
         }
-        CHECK(transfer && destination == LB_REQUEST_FETCH && length == strlen(references[i])
+        CHECK(transfer && destination == (i >= 5 ? LB_INTERCEPT_EXTENSION_READ : LB_REQUEST_FETCH) && length == strlen(references[i])
               && !memcmp(references[i], result, length));
         if (!i)
             CHECK(!lb_response(NULL, transfer, 200, LB_RESPONSE_TEXT, INPUT("bundle")));
-        else if (i == 1 || i == 4)
+        else if (i == 6)
+            CHECK(!lb_network_error(NULL, transfer));
+        else if (i == 5) {
+            CHECK(lb_response(NULL, transfer, 200, LB_RESPONSE_PNG, INPUT("x")) == 1);
+            CHECK(lb_response(NULL, transfer, 404, LB_RESPONSE_JSON, INPUT("{}")) == 1);
+            CHECK(!lb_response(NULL, transfer, 200, LB_RESPONSE_JSON, INPUT("{\"id\":23}")));
+        } else if (i == 1 || i == 4)
             CHECK(!lb_response(NULL, transfer, 200, LB_RESPONSE_PNG, INPUT("\0\xff")));
         else if (i == 3)
             CHECK(!lb_response(NULL, transfer, 200, LB_RESPONSE_JSON, INPUT("{\"id\":22}")));
@@ -690,7 +701,7 @@ static int extension_worker(void)
         uint32_t delay;
         CHECK(!lb_step_dedicated(&delay));
     }
-    const char expected[] = "bundle:image/png:255:application/json:21:22:true";
+    const char expected[] = "bundle:image/png:255:application/json:21:22:true:23:true:true";
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == sizeof(expected) - 1 &&
           !slot && !tab && serial == 15 && !memcmp(result, expected, sizeof(expected) - 1));
     lb_clear_extension();

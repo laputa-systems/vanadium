@@ -539,6 +539,18 @@ The host continues to send a credential-free GET. A PNG response in
 that mode still fails the worker's check. Ordinary pages do not receive
 either grant.
 
+An extension worker's HTTPS GET with an Authorization header has a
+separate local path. The worker handles the single-header preflight
+for this path. It sends only the URL and serial with
+`LB_INTERCEPT_EXTENSION_READ` (wire tag 143). The host must verify
+the installed worker and its HTTPS origin grant. It can return a
+locally fulfilled JSON 200 or a network error. Absence of a local
+reply, including a request to continue, must fail without opening
+a connection. No header value leaves the worker. The static test
+checks a fulfilled read, a network error, refused PNG and 404
+responses, and an unsupported custom header. This supports local
+extension fixtures. Remote authenticated reads remain out of scope.
+
 The host can send an activated extension worker `SentHeaders`
 with a positive tab number and up to 4096 bytes of request details.
 `lb_notify_headers` borrows this browser-built record for one

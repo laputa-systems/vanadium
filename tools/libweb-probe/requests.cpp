@@ -142,14 +142,40 @@ public:
 #ifndef LB_MANUAL_TICK
         post = false;
 #endif
-        if (request.is_navigation_request() || (!post && (request.method() != "GET"sv || !request.body().is_empty()))
-            || !request.url().has_value()
+        if (request.is_navigation_request() || (!post && !request.body().is_empty()) || !request.url().has_value()
             || !allowed_origin.has_value() || request.url()->includes_credentials()) {
             complete(false, {}, "unsupported request"sv, {});
             return nullptr;
         }
         auto const& url = *request.url();
         bool external_asset = false;
+#ifdef LB_MANUAL_TICK
+        bool const extension_read = worker_requests && !destination.has_value()
+            && allowed_origin->scheme() == "chrome-extension"sv && url.scheme() == "https"sv;
+        if (extension_read && request.method() == "OPTIONS"sv) {
+            auto method = request.headers().get("Access-Control-Request-Method"sv);
+            auto names = request.headers().get("Access-Control-Request-Headers"sv);
+            if (method.has_value() && method->view() == "GET"sv && names.has_value()
+                && names->view().equals_ignoring_ascii_case("authorization"sv)) {
+                // Preflight for the local interception channel. The GET below
+                // cannot go to the network or carry the header to the browser.
+                auto fields = HTTP::HeaderList::create();
+                auto recipient = allowed_origin->serialize();
+                fields->append({ "Access-Control-Allow-Origin", ByteString(recipient.bytes()) });
+                fields->append({ "Access-Control-Allow-Headers", "Authorization" });
+                fields->append({ "Access-Control-Allow-Methods", "GET" });
+                fields->append({ "Access-Control-Max-Age", "0" });
+                headers(nullptr, *fields, 200, {}, Requests::CacheState::NotCached);
+                data(nullptr, Requests::ResponseData::from_bytes({}));
+                complete(true, {}, {}, {});
+                return nullptr;
+            }
+        }
+#endif
+        if (!post && request.method() != "GET"sv) {
+            complete(false, {}, "unsupported method"sv, {});
+            return nullptr;
+        }
 #ifdef LB_MANUAL_TICK
         if (allowed_origin->scheme() == "chrome-extension"sv) {
             bool const entry = module_worker.has_value() && module_worker->source.has_value()
@@ -184,6 +210,8 @@ public:
                 live = LB_REQUEST_SCRIPT;
         }
 #ifdef LB_MANUAL_TICK
+        if (extension_read && request.headers().contains("Authorization"sv))
+            live = LB_INTERCEPT_EXTENSION_READ;
         bool const worker_script = destination == Destination::Worker || destination == Destination::ServiceWorker;
         if (module_worker.has_value() && (worker_script || destination == Destination::Script)) {
             // The browser fetched and checked the entry before spawning us.
@@ -680,8 +708,10 @@ int lb_response(lb_page* page, uint64_t serial, unsigned status, unsigned format
             || (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)))
         || (length && (status == 204 || status == 205 || status == 304))
         || (!redirect && format != LB_RESPONSE_TEXT && format != LB_RESPONSE_WASM && format != LB_RESPONSE_PNG && format != LB_RESPONSE_JSON)
-        || (slot->value().kind != LB_REQUEST_FETCH && slot->value().kind != LB_REQUEST_POST
-            && (format != LB_RESPONSE_TEXT || status >= 300 || (status >= 204 && status <= 206)))
+        || (slot->value().kind == LB_INTERCEPT_EXTENSION_READ
+                ? (format != LB_RESPONSE_JSON || status != 200)
+                : (slot->value().kind != LB_REQUEST_FETCH && slot->value().kind != LB_REQUEST_POST
+                    && (format != LB_RESPONSE_TEXT || status >= 300 || (status >= 204 && status <= 206))))
         || (length && !body)
         || (redirect && (body[0] != '/' || (length > 1 && body[1] == '/') || !HTTP::is_header_value(StringView(body, length))))
         || (length && (format == LB_RESPONSE_TEXT || format == LB_RESPONSE_JSON) && !Utf8View(StringView(body, length)).validate(AllowLonelySurrogates::No)))

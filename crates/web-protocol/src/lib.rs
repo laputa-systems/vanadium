@@ -709,6 +709,9 @@ pub enum FromPage {
     /// enforces origin, response type and status policy for the given kind.
     /// The serial is scoped to this page.
     Request { id: NonZeroU64, serial: NonZeroU64, kind: RequestKind, reference: String },
+    /// A GET from an installed worker that requires a local JSON reply.
+    /// No caller headers cross the boundary. Never fall back to the network.
+    InterceptExtensionRead { id: NonZeroU64, serial: NonZeroU64, reference: String },
     /// A queued POST with a sealed body. Shares the GET serial sequence.
     Post { id: NonZeroU64, serial: NonZeroU64, reference: String, content: PostType, bytes: u32 },
     /// Top-level GET from the current document. The reference is a path
@@ -1117,7 +1120,7 @@ impl FromPage {
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
             | Self::Offscreen { id, .. } | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
-            | Self::Request { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
+            | Self::Request { id, .. } | Self::InterceptExtensionRead { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
             | Self::ClientPost { id, .. } | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
@@ -1274,7 +1277,8 @@ impl FromPage {
                 validate_relative_url(reference)?;
                 attachment(*bytes, MAX_POST)
             }
-            Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
+            Self::InterceptExtensionRead { reference, .. } if !reference.starts_with("https://") => Err(Error::InvalidReference),
+            Self::InterceptExtensionRead { reference, .. } | Self::Fetch { reference, .. } | Self::Request { reference, .. } => {
                 if reference.is_empty() || reference.len() > MAX_REFERENCE || reference.chars().any(char::is_control) {
                     return Err(Error::InvalidReference);
                 }
@@ -1353,7 +1357,7 @@ impl FromPage {
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
-            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::InterceptExtensionRead { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::Offscreen { .. } | Self::ClientPost { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }

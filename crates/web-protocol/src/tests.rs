@@ -1170,6 +1170,8 @@ fn version_one_page_packets() {
             &[16, 1, 2, 3, 4, 5, 6, 7, 8, 3, 0, b'/', 0xc3, 0xa9][..], None),
         (FromPage::Request { id, serial, kind: RequestKind::Style, reference: "/a".into() },
             &[45, 1, 2, 3, 4, 5, 6, 7, 8, 2, 0, b'/', b'a'][..], None),
+        (FromPage::InterceptExtensionRead { id, serial, reference: "https://a/".into() },
+            &[143, 1, 2, 3, 4, 5, 6, 7, 8, 10, 0, b'h', b't', b't', b'p', b's', b':', b'/', b'/', b'a', b'/'][..], None),
         (FromPage::Request { id, serial, kind: RequestKind::Script, reference: "/b".into() },
             &[46, 1, 2, 3, 4, 5, 6, 7, 8, 2, 0, b'/', b'b'][..], None),
         (FromPage::Navigate { id, mode: NavigationMode::Push, reference: "/x".into() }, &[47, 2, 0, b'/', b'x'][..], None),
@@ -1284,7 +1286,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -1605,6 +1607,7 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::Request { kind: RequestKind::Fetch, id, serial: ID, reference: "x".into() }, 13),
         (FromPage::Request { id, serial: ID, kind: RequestKind::Style, reference: "s".into() }, 13),
         (FromPage::Request { id, serial: ID, kind: RequestKind::Script, reference: "j".into() }, 13),
+        (FromPage::InterceptExtensionRead { id, serial: ID, reference: "https://a/".into() }, 13),
         (FromPage::Navigate { id, mode: NavigationMode::Push, reference: "/new".into() }, 13),
         (FromPage::Navigate { id, mode: NavigationMode::Replace, reference: "/replace".into() }, 13),
         (FromPage::Socket { id, serial: ID, action: SocketAction::Open("/".into()) }, 13),
@@ -2534,6 +2537,27 @@ fn completions_use_serials_across_independent_message_ids() {
     assert_eq!(fetched.validate_fetch_reply(&other), wrong);
     assert_eq!(fetched.response_text(b""), Err(Error::UnexpectedReply));
     assert_eq!(ToPage::NetworkError { id, serial }.response_text(b""), Err(Error::UnexpectedReply));
+}
+
+#[test]
+fn intercepted_extension_read_only_accepts_local_json_or_failure() {
+    let read = |reference: &str| FromPage::InterceptExtensionRead { id: ID, serial: ID, reference: reference.into() };
+    for reference in ["/item", "http://a/", "https://a/\n"] {
+        assert_eq!(read(reference).encode(), Err(Error::InvalidReference));
+    }
+    let pending = read("https://a/item");
+    let response = |status, format, serial| ToPage::Response { id: ID, serial, status, format, bytes: 2 };
+    assert_eq!(response(200, ResponseFormat::Json, ID).validate_completion(&pending), Ok(()));
+    assert_eq!(ToPage::NetworkError { id: ID, serial: ID }.validate_completion(&pending), Ok(()));
+    for invalid in [
+        response(200, ResponseFormat::Text, ID),
+        response(200, ResponseFormat::Png, ID),
+        response(404, ResponseFormat::Json, ID),
+        response(200, ResponseFormat::Json, NonZeroU64::MAX),
+        ToPage::NetworkError { id: ID, serial: NonZeroU64::MAX },
+    ] {
+        assert_eq!(invalid.validate_completion(&pending), Err(Error::UnexpectedReply));
+    }
 }
 
 #[test]

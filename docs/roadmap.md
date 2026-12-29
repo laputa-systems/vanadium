@@ -8,17 +8,21 @@
 an isolated function and its arguments inside the existing packet.
 The [facade](../tools/libweb-probe/README.md) now requires an explicit
 output capacity. Rebuild both sides of that call together. The host
-still owns the tab and the permission check. Test a complete
-transcript request through the installed package before counting it
-as browser coverage.
+still owns the tab and the permission check. Manganese
+[read the transcript](https://github.com/laputa-systems/manganese/commit/6c2ff987e46982f30674e91db4c45fafa4fe7f8c)
+through the installed package on both static runtimes.
 
 **Extension worker responses.** The static page facade can now
 preserve the JSON MIME type and UTF-8 text for the worker. Exercise
 `navigation --extension-worker` for invalid input and parsing.
 An HTTPS JSON reply to that extension can now satisfy Fetch credentials
 mode `include` without sending cookies. Keep the host's GET
-credential-free. In the local Organizer fixture the worker read
-two replies before reaching a separate preflight for a custom header.
+credential-free. The [local read](../tools/libweb-probe/README.md) for a worker GET
+with a caller-supplied Authorization header now uses its own request
+type. Do not forward the header or let a local read reach the network.
+The installed Organizer read three synthetic chats and opened a filtered
+preview in Tinyland and headless development builds. Replay that check
+and a listener control with both static runtimes before promotion.
 Manganese [exercised the installed thread archive](https://github.com/laputa-systems/manganese/commit/3258b5aa729ae8bf57a0e8dcf90c037e57b08b36)
 with the pinned worker, local replies and a real download.
 

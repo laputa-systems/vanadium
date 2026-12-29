@@ -45,9 +45,10 @@
 //! coordinates. It is valid only in reply to Mouse or Wheel.
 //! TakeRequest, Idle and Completed have no payload. WakeAfter carries one
 //! nonzero u32 delay in milliseconds. Request carries a nonzero
-//! u64 serial and a u16-length UTF-8 reference. Tags 16 (fetch), 45 (style)
-//! and 46 (script) have the same payload layout. NetworkError carries only
-//! that serial. Response adds a u16 status and u32 byte count after the serial.
+//! u64 serial and a u16-length UTF-8 reference. Tags 16 (fetch), 45 (style),
+//! 46 (script) and 143 (local extension read) use the same layout.
+//! NetworkError carries only that serial. Response adds a u16 status
+//! and u32 byte count after the serial.
 //! Tags 17 (UTF-8), 46 (application/wasm), 139 (image/png) and 142
 //! (application/json) share this layout. Text and JSON require valid UTF-8.
 //! Only the host chooses a response format.
@@ -367,6 +368,7 @@ const PNG_RESPONSE: u8 = 139;
 const PRESENT: u8 = 140;
 const SET_RELAYED_ADDRESS: u8 = 141;
 const JSON_RESPONSE: u8 = 142;
+const INTERCEPT_EXTENSION_READ: u8 = 143;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1722,6 +1724,12 @@ impl FromPage {
                 append_text(&mut out, reference)?;
                 out
             }
+            Self::InterceptExtensionRead { id, serial, ref reference } => {
+                let mut out = header(Direction::From, INTERCEPT_EXTENSION_READ, id, 10 + reference.len());
+                out.extend_from_slice(&serial.get().to_le_bytes());
+                append_text(&mut out, reference)?;
+                out
+            }
             Self::Request { id, serial, kind, ref reference } => {
                 let tag = match kind {
                     RequestKind::Fetch => REQUEST,
@@ -1825,6 +1833,9 @@ impl FromPage {
                 let mode = if tag == NAVIGATION_PUSH { NavigationMode::Push } else { NavigationMode::Replace };
                 Self::Navigate { id, mode, reference: reader.text()? }
             }
+            INTERCEPT_EXTENSION_READ => Self::InterceptExtensionRead {
+                id, serial: reader.request_serial()?, reference: reader.text()?,
+            },
             REQUEST | STYLE_REQUEST | SCRIPT_REQUEST => {
                 let kind = match tag {
                     STYLE_REQUEST => RequestKind::Style,

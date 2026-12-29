@@ -111,12 +111,19 @@ impl ToPage {
     /// # Errors
     /// Rejects mismatched serials, unrelated operations and non-text, partial,
     /// bodyless-status or unsuccessful responses to style and script requests.
+    /// A local extension read accepts a JSON 200 or a network error.
     pub fn validate_completion(&self, pending: &FromPage) -> Result<(), Error> {
         self.attachment_len()?;
         pending.attachment_len()?;
         let (serial, kind) = match pending {
             FromPage::Request { serial, kind, .. } => (serial, *kind),
             FromPage::Post { serial, .. } => (serial, RequestKind::Fetch),
+            FromPage::InterceptExtensionRead { serial, .. } => return match self {
+                Self::NetworkError { serial: number, .. }
+                | Self::Response { serial: number, status: 200, format: ResponseFormat::Json, .. }
+                    if serial == number => Ok(()),
+                _ => Err(Error::UnexpectedReply),
+            },
             _ => return Err(Error::UnexpectedReply),
         };
         match self {

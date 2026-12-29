@@ -469,7 +469,7 @@ int lb_collect_garbage(struct lb_page*);
 // LB_RESPONSE_LOCATION carries a browser-checked, same-origin path for
 // a POST redirect. LibWeb applies the Fetch redirect mode and body rules.
 enum lb_response_format { LB_RESPONSE_TEXT, LB_RESPONSE_WASM, LB_RESPONSE_LOCATION, LB_RESPONSE_PNG, LB_RESPONSE_JSON };
-enum lb_request_kind { LB_REQUEST_FETCH, LB_REQUEST_STYLE, LB_REQUEST_SCRIPT, LB_REQUEST_POST };
+enum lb_request_kind { LB_REQUEST_FETCH, LB_REQUEST_STYLE, LB_REQUEST_SCRIPT, LB_REQUEST_POST, LB_INTERCEPT_EXTENSION_READ };
 enum lb_post_type { LB_UNTYPED, LB_TEXT_UTF8, LB_OCTETS, LB_JSON, LB_FORM_UTF8 };
 // In the static page, copy the posted bytes before calling any other page
 // function. A successful borrow can have length zero. Workers cannot post.
