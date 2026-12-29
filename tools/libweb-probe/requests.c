@@ -393,6 +393,39 @@ static int https(void)
     return 0;
 }
 
+static int activated_navigation(void)
+{
+    uint8_t result[1024];
+    size_t n;
+    uint32_t mode;
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_install_resources(reject_resource));
+    CHECK(lb_https_address(INPUT("https://shop.test/menu")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><style>body{margin:0}a,button{display:block;width:200px;height:70px}</style>"
+        "<a href='/details'>Details</a><form action='/pay?stale' method=get>"
+        "<input type=hidden name=item value='iced tea'><button name=go value=1>Buy</button></form>"));
+    CHECK(page);
+    EVAL("let clicked = false; document.onclick = e => clicked = e.isTrusted; 'ready'", "ready");
+    CHECK(lb_mouse(page, 35, 24, LB_MOUSE_PRESS, 1, NULL) == 0);
+    CHECK(lb_mouse(page, 35, 24, LB_MOUSE_RELEASE, 0, NULL) == 0);
+    EVAL("String(clicked)", "true");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_PUSH);
+    CHECK(n == 8 && !memcmp(result, "/details", n));
+    CHECK(lb_mouse(page, 35, 94, LB_MOUSE_PRESS, 1, NULL) == 0);
+    CHECK(lb_mouse(page, 35, 94, LB_MOUSE_RELEASE, 0, NULL) == 0);
+    EVAL("document.forms.length + ''", "1");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_PUSH);
+    static const char target[] = "/pay?item=iced+tea&go=1";
+    CHECK(n == sizeof(target) - 1 && !memcmp(result, target, n));
+    EVAL("document.forms[0].method='post'; document.forms[0].requestSubmit(); 'post'", "post");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+    EVAL("window.onbeforeunload = e => e.preventDefault(); location.assign('/leave'); 'stay'", "stay");
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &n) == 0 && mode == LB_NAVIGATION_NONE && !n);
+    lb_close(page);
+    puts("PASS activated link, GET form and navigation refusals");
+    return 0;
+}
+
 static int https_receipt(bool other_origin)
 {
     uint8_t result[1024];
@@ -422,6 +455,8 @@ int main(int argc, char** argv)
         return relayed_http();
     if (argc == 2 && !strcmp(argv[1], "--https"))
         return https();
+    if (argc == 2 && !strcmp(argv[1], "--activated"))
+        return activated_navigation();
     if (argc == 2 && !strcmp(argv[1], "--https-receipt"))
         return https_receipt(false);
     if (argc == 2 && !strcmp(argv[1], "--https-refused"))

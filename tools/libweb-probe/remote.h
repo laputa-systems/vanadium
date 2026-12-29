@@ -199,17 +199,20 @@ bool lb_has_remote_frame()
 
 namespace {
 
-// LibWeb defers a tree with a remote descendant to the browser. Each
-// renderer can fire its local event only if the document cannot prompt.
+// LibWeb defers activated documents and remote descendants to the browser.
+// A renderer can fire its local event only if the document cannot prompt.
 bool beforeunload_in_frame_tree(LocalNavigable& local)
 {
     auto document = local.active_document();
     if (local.is_provisional() || !document || document.ptr() != active.document.ptr()
-        || !document->is_fully_active() || document->unload_counter() || !document->window()
-        || document->window()->has_sticky_activation())
+        || !document->is_fully_active() || document->unload_counter() || !document->window())
         return false;
     auto descendants = local.active_document_inclusive_descendant_navigables();
-    if (local.is_top_level_traversable()) {
+    if (document->window()->has_sticky_activation()) {
+        if (!local.is_top_level_traversable() || descendants.size() != 1 || lb_has_remote_frame()
+            || document->window()->has_event_listener(Web::HTML::EventNames::beforeunload))
+            return false;
+    } else if (local.is_top_level_traversable()) {
         if (descendants.size() != 2 || !lb_has_remote_frame())
             return false;
     } else if (descendants.size() != 1 || !remote_peer()) {

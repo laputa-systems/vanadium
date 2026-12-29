@@ -245,6 +245,10 @@ reached the second page of the SDK's document lifecycle fixture.
 The embedded page stayed on the first. The static [page
 client](../tools/libweb-probe/requests.md) now offers a bounded
 same-origin path and query to the browser for a top-level GET.
+Hydrogen and the direct host followed a clicked link, a location
+change inside a click handler and a GET form. The embedded page
+stalled on all three after activation. Use `requests --activated` to
+check the offer after input and keep an unload prompt blocking.
 Reply tags 47 and 48 distinguish push and replacement. Use the
 [matching experimental host](https://github.com/laputa-systems/manganese/tree/026ebed7cfc5fd6d4ec0455b8010ffc4654c887b/oracle/harness/engine-page#page-initiated-document-navigation)
 to exercise new documents, history, cancellation and origin checks.

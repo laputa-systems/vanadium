@@ -13,6 +13,7 @@
 #    include <LibUnicode/Locale.h>
 #    include <LibUnicode/TimeZone.h>
 #    include <LibURL/Parser.h>
+#    include <LibWeb/HTML/EventNames.h>
 #    include <LibWeb/HTML/History.h>
 #    include <LibWeb/HTML/HistoryExecutor.h>
 #    include <LibWeb/Loader/ResourceLoader.h>
@@ -146,21 +147,27 @@ Optional<PageNavigation> page_navigation;
 bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest const& start)
 {
     using Policy = Web::ReferrerPolicy::ReferrerPolicy;
+    using NavigationType = Web::ContentSecurityPolicy::Directives::NavigationType;
     if (!active.document || !active.root_navigable || !active.root_navigable->is_top_level_traversable()
         || &target != active.root_navigable.ptr()
         || target.has_been_destroyed() || target.active_document().ptr() != active.document.ptr()
         || !target.has_navigation_parked_for_population(id)
-        || !start.document_resource.has<Empty>() || start.user_involvement != UserNavigationInvolvement::None
-        || start.csp_navigation_type != Web::ContentSecurityPolicy::Directives::NavigationType::Other
+        || !start.document_resource.has<Empty>()
+        || (start.user_involvement != UserNavigationInvolvement::None && start.user_involvement != UserNavigationInvolvement::Activation)
+        || (start.csp_navigation_type != NavigationType::Other && start.csp_navigation_type != NavigationType::FormSubmission)
         || start.source_snapshot_params.sandboxing_flags != SandboxingFlagSet {}
         || start.target_snapshot_params.sandboxing_flags != SandboxingFlagSet {}
         || !start.source_snapshot_params.source_policy_container.csp_list.is_empty()
         || start.source_snapshot_params.source_policy_container.referrer_policy != Policy::StrictOriginWhenCrossOrigin
         || (start.request_referrer_policy != Policy::EmptyString && start.request_referrer_policy != Policy::StrictOriginWhenCrossOrigin)
         || url.scheme() != active.document->url().scheme()
-        || (url.scheme() != "http"sv && !(url.scheme() == "https"sv && url.origin().is_same_origin(active.document->origin())))
+        || (url.scheme() != "http"sv && url.scheme() != "https"sv)
         || !start.initiator_origin.is_same_origin(active.document->origin())
         || url.includes_credentials() || url.fragment().has_value())
+        return false;
+    auto same_origin = url.origin().is_same_origin(active.document->origin());
+    if (!same_origin && (url.scheme() != "http"sv || start.user_involvement != UserNavigationInvolvement::None
+        || start.csp_navigation_type != NavigationType::Other))
         return false;
     auto path = url.serialize_path();
     auto query = url.query();
@@ -170,7 +177,7 @@ bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String c
         && (!beforeunload_in_frame_tree(target) || target.ongoing_navigation() != id || !target.has_navigation_parked_for_population(id)))
         return false;
     auto replace = start.history_handling == HistoryHandlingBehavior::Replace;
-    if (!url.origin().is_same_origin(active.document->origin())) {
+    if (!same_origin) {
         auto host = url.serialized_host();
         if ((host != "127.0.0.1"sv && host != "localhost"sv) || url.serialize().bytes().size() > 4096)
             return false;

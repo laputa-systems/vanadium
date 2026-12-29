@@ -53,9 +53,10 @@ storage and execution limits. The fixture itself provides no confinement.
    for an existing document. This does not grant a new origin or
    permit a fetch to a different address.
    The static page also accepts a top-level GET from the current
-   document when LibWeb has checked unloading without a prompt and
-   the default referrer policy applies. Forms, URL credentials and
-   fragments stay outside this path. On `TakeRequest`, use
+   document under the default referrer policy. A click or a GET
+   form can offer a same-origin path. LibWeb builds the query from
+   successful controls and the submitter. A body, URL credentials
+   and fragments stay outside this path. On `TakeRequest`, use
    `lb_take_navigation` to copy the latest still-parked request once.
    A short buffer preserves it. Check before taking a transfer and
    again on idle because a take can run timers. Return `Navigate` for
@@ -64,6 +65,12 @@ storage and execution limits. The fixture itself provides no confinement.
    no source identity, target ID, request headers or method. The
    browser must check both hosts, the committed document, the target
    lifetime and each redirect before loading into a fresh renderer.
+   LibWeb can defer the unload decision to the UI after input. In
+   that case accept an activated page only if it is a single active
+   top-level document with no beforeunload listener. Leave frame
+   trees and prompts to the browser. Exercise this boundary with
+   `requests --activated`. A navigation offer carries no grant of
+   user activation to the browser or the new document.
    HTTPS allows only a same-origin path and query. Keep the origin
    and port through the handoff. Send the filtered referrer in
    `SetAddressWithReferrer`. The new renderer calls
