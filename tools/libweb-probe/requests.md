@@ -191,9 +191,11 @@ their IDs with the old page. The new document has a new ID space.
 
 The optional `lb_install_resources` callback lets the browser answer
 a style or script request while the parser is waiting. The loader
-requires a same-origin loopback GET with no credentials, query or body.
-It rejects paths starting with `//` and calls the host with the
-serialized path and destination. A successful callback supplies one
+requires a same-origin GET with no credentials or body.
+It rejects paths starting with `//` and calls the host with the destination
+and up to 4,096 bytes of serialized path and optional query. Web styles
+and scripts keep repeated parameters and escapes. Extension package
+paths still reject queries. A successful callback supplies one
 UTF-8 body of at most 16 MiB and returns its nonzero resource serial.
 Return zero on failure. Build both sides with this `uint32_t` return
 type whenever calling `lb_install_resources`. The fixture sets the destination's MIME

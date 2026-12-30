@@ -115,8 +115,19 @@ static int32_t service(const struct lb_service_request* request, void* context, 
 }
 
 static unsigned resources;
+static unsigned versioned_assets;
 static uint32_t fetch(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
 {
+    static const char style[] = "/style.css?v=a%2Fb&v=x+y";
+    static const char script[] = "/app.js?build";
+    if (kind == LB_STYLE && size == sizeof(style) - 1 && !memcmp(path, style, size)) {
+        ++versioned_assets;
+        return emit(context, INPUT("#sheet{height:23px}")) ? 4 : 0;
+    }
+    if (kind == LB_CLASSIC_SCRIPT && size == sizeof(script) - 1 && !memcmp(path, script, size)) {
+        ++versioned_assets;
+        return emit(context, INPUT("let resourceHeight = document.getElementById('sheet').offsetHeight;")) ? 5 : 0;
+    }
     if (!resources && kind == LB_STYLE && size == 9 && !memcmp(path, "/test.css", size)) {
         ++resources;
         return emit(context, INPUT("#sheet{width:31px}")) ? resources : 0;
@@ -1076,6 +1087,7 @@ int main(int argc, char** argv)
         "document.addEventListener('DOMContentLoaded', () => state += document.readyState);"
         "window.addEventListener('load', () => state += document.readyState);</script>"
         "<link rel=stylesheet href=test.css><div id=sheet></div><script src=test.js></script>"
+        "<link rel=stylesheet href='style.css?v=a%2Fb&amp;v=x+y'><script src='app.js?build'></script>"
         "<script>let observedWidth=String(resourceWidth)</script>"));
     CHECK(page);
     uint64_t serial;
@@ -1084,6 +1096,9 @@ int main(int argc, char** argv)
     size_t size;
     CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
     CHECK(resources == 2);
+    CHECK(versioned_assets == 2);
+    CHECK(lb_eval(page, INPUT("String(resourceHeight)"), result, sizeof(result), &size) == 0);
+    CHECK(size == 2 && !memcmp(result, "23", size));
     CHECK(lb_eval(page, INPUT("observedWidth"), result, sizeof(result), &size) == 0);
     CHECK(size == 2 && !memcmp(result, "31", size));
     CHECK(lb_eval(page, INPUT("state"), result, sizeof(result), &size) == 0);

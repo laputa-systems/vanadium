@@ -233,11 +233,19 @@ public:
             live = LB_REQUEST_SCRIPT;
         }
 #endif
-        if (live == LB_REQUEST_FETCH && fetch_resource && !query.has_value() && !path.starts_with("//"sv)
-            && (destination == Destination::Style || destination == Destination::Script || image)) {
+        // Send the full web URL so only the browser can authorize its origin.
+        auto reference = external_asset ? ErrorOr<String> { url.serialize(URL::ExcludeFragment::Yes) }
+                                        : query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
+        if (reference.is_error() || reference.value().bytes().size() > (post ? 4091u : 4096u)) {
+            complete(false, {}, "invalid reference"sv, {});
+            return nullptr;
+        }
+        if (live == LB_REQUEST_FETCH && fetch_resource && !path.starts_with("//"sv)
+            && (destination == Destination::Style || destination == Destination::Script || (image && !query.has_value()))) {
             auto kind = image ? LB_IMAGE : destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
             Optional<ByteBuffer> body;
-            if (!fetch_resource(kind, path.bytes().data(), path.length(), &body, image ? copy_binary : copy_resource) || !body.has_value()) {
+            auto bytes = reference.value().bytes();
+            if (!fetch_resource(kind, bytes.data(), bytes.size(), &body, image ? copy_binary : copy_resource) || !body.has_value()) {
                 complete(false, {}, "resource unavailable"sv, {});
                 return nullptr;
             }
@@ -274,13 +282,6 @@ public:
         if ((live == LB_REQUEST_FETCH && destination.has_value()) || path.contains("//"sv) || !path.starts_with('/')
             || (!fetch_resource && !worker_requests && !fixture) || last_serial == UINT64_MAX) {
             complete(false, {}, "unsupported subresource"sv, {});
-            return nullptr;
-        }
-        // Send the full web URL so only the browser can authorize its origin.
-        auto reference = external_asset ? ErrorOr<String> { url.serialize(URL::ExcludeFragment::Yes) }
-                                        : query.has_value() ? String::formatted("{}?{}", path, *query) : String::from_utf8(path);
-        if (reference.is_error() || reference.value().bytes().size() > (post ? 4091u : 4096u)) {
-            complete(false, {}, "invalid reference"sv, {});
             return nullptr;
         }
         for (auto& slot : pending) {

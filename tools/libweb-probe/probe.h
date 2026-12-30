@@ -124,7 +124,8 @@ bool lb_install_services(lb_send);
 // Install before lb_address to enable the browser resource service.
 // It handles same-origin requests through lb_take_request below. For
 // parser resources, call the sink once synchronously and return its result,
-// or return false on failure. Styles and scripts require UTF-8. Images carry
+// or return false on failure. Web styles and scripts receive a serialized
+// path and optional query (4096 bytes total) and require UTF-8. Images carry
 // a complete PNG, JPEG or WebP in the static page. An absolute HTTP(S) URL is a
 // refused parser request for observation only. Its sink rejects all bytes,
 // even when the host continues the request. For a child document the callback
