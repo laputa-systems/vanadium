@@ -643,13 +643,19 @@ mod host_navigation {
         })
     }
 
-    // SAFETY: service.cpp lends a nonempty name for this call in the active worker's settings.
+    /// Dispatch a declared browser command in the activated extension worker.
+    ///
+    /// # Safety
+    /// The caller must enter the worker's settings on its owning thread. For a
+    /// non-null pointer and a length of 1..=64, the caller must keep the entire
+    /// range readable, initialized and unmodified until this function returns.
     #[unsafe(no_mangle)]
     unsafe extern "C" fn lb_dispatch_command(tab: u32, window: u32, data: *const u8, length: usize) -> bool {
         use libjs_rust::api::PrimitiveString;
 
         if tab.min(window) == 0 || tab.max(window) > i32::MAX as u32 { return false; }
-        // SAFETY: lb_notify_command checks the pointer and bounds the borrowed span to 64 bytes.
+        if data.is_null() || !(1..=64).contains(&length) { return false; }
+        // SAFETY: the caller lends the checked range for this call.
         let Ok(name) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
         if !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) { return false; }
         deliver(0, |vm| {
