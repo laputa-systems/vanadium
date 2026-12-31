@@ -93,6 +93,15 @@ constexpr bool has_svg_signature(std::string_view contents)
             return false;
         contents.remove_prefix(start);
     }
+    while (contents.starts_with("<!--")) {
+        auto end = contents.find("--", 4);
+        if (end == contents.npos || !contents.substr(end).starts_with("-->"))
+            return false;
+        start = contents.find_first_not_of(whitespace, end + 3);
+        if (start == contents.npos)
+            return false;
+        contents.remove_prefix(start);
+    }
     return contents.starts_with("<svg") && contents.find_first_of(" \t\r\n/>", 4) == 4;
 }
 
@@ -101,6 +110,10 @@ static_assert(has_svg_signature("\xef\xbb\xbf<?xml\nversion='1.0'?>\r\n<svg widt
 static_assert(!has_svg_signature("<?xml version='1.0'?>"));
 static_assert(!has_svg_signature("<?xml version='1.0'?><root/>"));
 static_assert(!has_svg_signature("<svg-data/>"));
+static_assert(has_svg_signature("<?xml version='1.0'?><!--a-->\n<!----><svg/>"));
+static_assert(!has_svg_signature("<!--<svg/>-->"));
+static_assert(!has_svg_signature("<!--a--b--><svg/>"));
+static_assert(!has_svg_signature("<!--a--><root/>"));
 
 extern "C" {
 static bool copy_binary(void* context, uint8_t const* bytes, size_t size)
