@@ -880,7 +880,10 @@ static int keyboard(void)
     CHECK(lb_keyboard(page, LB_KEY_CHAR, 0xff, NULL, 0) == 1);
     CHECK(lb_keyboard(page, LB_KEY_UP, 0xff, NULL, 0) == 1);
     CHECK(lb_keyboard(page, LB_KEY_CHAR, 'a', text, 0) == 1);
-    CHECK(lb_keyboard(page, 5, 'a', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_SELECT_ALL_UP + 1, 'a', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_SELECT_ALL_DOWN, 'b', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_SELECT_ALL_UP, 'b', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_SELECT_ALL_DOWN, 'a', text, 1) == 1);
     CHECK(lb_keyboard(page, LB_KEY_RAW_DOWN, 'a', NULL, 0) == 0);
     CHECK(lb_eval(page, INPUT("keys.join('|')+'|'+field.value"), result, sizeof(result), &n) == 0);
     const char* first = "keydown:a:true|";

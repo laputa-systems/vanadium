@@ -3,8 +3,9 @@ use crate::{Error, MAX_BOX_COORDINATE};
 /// Maximum UTF-8 bytes in one text insertion.
 pub const MAX_INSERT_TEXT: usize = 4096;
 
-/// Input to the currently focused element. Key messages support unmodified
-/// lowercase ASCII letters, digits, space and Enter (carriage return).
+/// Input to the currently focused element. Ordinary key messages support
+/// unmodified lowercase ASCII letters, digits, space and Enter (carriage return).
+/// The select-all messages represent only the browser's Ctrl+A shortcut.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KeyboardInput {
     /// Fire keydown without a subsequent character.
@@ -15,6 +16,10 @@ pub enum KeyboardInput {
     Character(char),
     /// Release a key.
     Up(char),
+    /// Press Ctrl+A with the selectAll editing command.
+    SelectAllDown,
+    /// Release Ctrl+A.
+    SelectAllUp,
     /// Insert Unicode text as one edit without generating key events.
     Text(String),
 }
@@ -23,6 +28,7 @@ impl KeyboardInput {
     pub(super) fn validate(&self) -> Result<(), Error> {
         match self {
             Self::Text(text) if text.len() <= MAX_INSERT_TEXT => Ok(()),
+            Self::SelectAllDown | Self::SelectAllUp => Ok(()),
             Self::RawDown(key) | Self::Down(key) | Self::Character(key) | Self::Up(key)
                 if matches!(key, 'a'..='z' | '0'..='9' | ' ' | '\r') => Ok(()),
             _ => Err(Error::InvalidKeyboardInput),

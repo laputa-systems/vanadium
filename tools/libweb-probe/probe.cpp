@@ -1011,7 +1011,10 @@ extern "C" int lb_handle_keyboard(Web::DOM::Document&, uint8_t, uint8_t, uint16_
 
 int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units, size_t length)
 {
-    if (!is_open_page(page) || phase > LB_KEY_UP)
+    if (!is_open_page(page) || phase > LB_SELECT_ALL_UP)
+        return 1;
+    bool select_all = phase == LB_SELECT_ALL_DOWN || phase == LB_SELECT_ALL_UP;
+    if (select_all && key != 'a')
         return 1;
     if (phase == LB_INSERT) {
         if (!units || key || length > 4096)
@@ -1027,17 +1030,19 @@ int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units
     if (!document || (document != page->document && !document->origin().is_same_origin(page->document->origin())))
         return 2;
     int result;
-    if (phase == LB_KEY_DOWN || phase == LB_KEY_UP) {
+    if (phase == LB_KEY_DOWN || phase == LB_KEY_UP || select_all) {
+        bool down = phase == LB_KEY_DOWN || phase == LB_SELECT_ALL_DOWN;
         auto code = static_cast<Web::UIEvents::KeyCode>(key >= 'a' && key <= 'z' ? key - 'a' + 'A' : key);
         Web::KeyEvent event {
-            .type = phase == LB_KEY_DOWN ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp,
+            .type = down ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp,
             .key = code,
+            .modifiers = select_all ? Web::UIEvents::KeyModifier::Mod_Ctrl : Web::UIEvents::KeyModifier::Mod_None,
             .code_point = key,
             .should_insert_text = phase == LB_KEY_DOWN,
             .physical_key = code,
             .unmodified_key = code,
         };
-        auto handled = phase == LB_KEY_DOWN ? target.handle_keydown(event) : target.handle_keyup(event);
+        auto handled = down ? target.handle_keydown(event) : target.handle_keyup(event);
         result = handled == Web::EventResult::Dropped ? 2 : 0;
     } else {
         if (phase == LB_KEY_RAW_DOWN)

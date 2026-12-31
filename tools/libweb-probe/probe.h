@@ -493,15 +493,17 @@ int lb_network_error(struct lb_page*, uint64_t serial);
 
 #ifdef LB_MANUAL_TICK
 // On the page thread insert up to 4096 UTF-16 units (non-null and
-// aligned, key zero) or send an unmodified key (units NULL, length
-// zero). A key is lowercase ASCII, a digit, space or CR. Script may
-// cancel an edit.
+// aligned, key zero) or send a key (units NULL, length zero).
+// Unmodified keys are lowercase ASCII, digits, space or CR.
+// Both select-all phases require 'a' and dispatch with Control.
 enum lb_key_action {
     LB_INSERT = 0,
     LB_KEY_RAW_DOWN = 1,
     LB_KEY_DOWN = 2,
     LB_KEY_CHAR = 3,
-    LB_KEY_UP = 4
+    LB_KEY_UP = 4,
+    LB_SELECT_ALL_DOWN = 5,
+    LB_SELECT_ALL_UP = 6
 };
 int lb_keyboard(struct lb_page*, uint8_t phase, uint8_t key, uint16_t const* units, size_t length);
 // After an empty take, report milliseconds until the

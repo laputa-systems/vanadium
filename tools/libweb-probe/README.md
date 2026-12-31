@@ -1176,7 +1176,10 @@ and new traversals.
 
 The static trial accepts [one focused input](../../crates/web-protocol/src/input.rs)
 at a time. The browser sends `ToPage::Keyboard` (45) without a
-descriptor. Text carries up to 4096 UTF-8 bytes. The other variants
+descriptor. Text carries up to 4096 UTF-8 bytes. Select-all down
+and up carry only `a` with tags 5 and 6. Both use the Page key
+handlers with Control so a canceled keydown leaves selection intact.
+The other variants
 carry a single unmodified lowercase ASCII letter, digit, space or
 Enter (CR). `KeyboardProcessed` (40) acknowledges dispatch with the
 matching ID even if a listener prevented the edit. Unsupported input

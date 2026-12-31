@@ -38,7 +38,9 @@
 //! action byte and a click count byte. MouseProcessed has no payload.
 //! Keyboard carries either 0 followed by u16-length-prefixed UTF-8 text
 //! or a phase (1 raw down, 2 down, 3 character, 4 up) and one ASCII key
-//! byte. Enter uses CR. KeyboardProcessed has no payload.
+//! byte. Enter uses CR. Phases 5 and 6 are Ctrl+A down (with the selectAll
+//! editing command) and up respectively, each followed by the key byte 'a'.
+//! KeyboardProcessed has no payload.
 //! Wheel carries two u32 viewport dimensions and four little-endian binary64
 //! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
 //! A remote hit instead returns FrameInput (88), two child-local u32
@@ -978,6 +980,8 @@ impl ToPage {
                     KeyboardInput::Down(c) => out.extend_from_slice(&[2, key(*c)?]),
                     KeyboardInput::Character(c) => out.extend_from_slice(&[3, key(*c)?]),
                     KeyboardInput::Up(c) => out.extend_from_slice(&[4, key(*c)?]),
+                    KeyboardInput::SelectAllDown => out.extend_from_slice(&[5, b'a']),
+                    KeyboardInput::SelectAllUp => out.extend_from_slice(&[6, b'a']),
                 }
                 out
             }
@@ -1313,6 +1317,10 @@ impl ToPage {
                 2 => KeyboardInput::Down(char::from(reader.byte()?)),
                 3 => KeyboardInput::Character(char::from(reader.byte()?)),
                 4 => KeyboardInput::Up(char::from(reader.byte()?)),
+                phase @ (5 | 6) => {
+                    if reader.byte()? != b'a' { return Err(Error::InvalidKeyboardInput); }
+                    if phase == 5 { KeyboardInput::SelectAllDown } else { KeyboardInput::SelectAllUp }
+                }
                 _ => return Err(Error::InvalidKeyboardInput),
             } },
             STOP => Self::Stop { id },

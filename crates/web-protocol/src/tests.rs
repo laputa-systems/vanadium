@@ -2349,15 +2349,19 @@ fn keyboard_validates_keys_phases_and_utf8_before_dispatch() {
     ] {
         let request = request(input);
         let mut bytes = request.encode().unwrap();
-        assert_eq!(&bytes[13..], [phase, key]);
+        let mut expected = b"VP\x01\x01\x2d\x01\0\0\0\0\0\0\0".to_vec();
+        expected.extend([phase, key]);
+        assert_eq!(bytes, expected);
         assert_eq!(ToPage::decode(&bytes), Ok(request));
         for invalid in [0, 9, 10, b'A', b'!', 0xff] {
             bytes[14] = invalid;
             assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
         }
         bytes[14] = key;
-        bytes[13] = 5;
-        assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
+        for invalid_phase in 7..=u8::MAX {
+            bytes[13] = invalid_phase;
+            assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
+        }
     }
     for key in ['\0', '\n', 'É', 'š', '🌱'] {
         assert_eq!(request(KeyboardInput::Down(key)).encode(), Err(Error::InvalidKeyboardInput));
@@ -2375,6 +2379,26 @@ fn keyboard_validates_keys_phases_and_utf8_before_dispatch() {
     bytes.push(b'x');
     bytes[14..16].copy_from_slice(&((MAX_INSERT_TEXT + 1) as u16).to_le_bytes());
     assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
+}
+
+#[test]
+fn keyboard_select_all_packets_are_bounded_and_round_trip() {
+    for (phase, input) in [(5, KeyboardInput::SelectAllDown), (6, KeyboardInput::SelectAllUp)] {
+        let request = ToPage::Keyboard { id: ID, input };
+        let mut expected = b"VP\x01\x01\x2d\x01\0\0\0\0\0\0\0".to_vec();
+        expected.extend([phase, b'a']);
+        let mut bytes = request.encode().unwrap();
+        assert_eq!(bytes, expected);
+        assert_eq!(request.attachment_len(), Ok(None));
+        assert_eq!(ToPage::decode(&bytes), Ok(request));
+        corruptions(&bytes, ToPage::decode);
+        for key in 0..=u8::MAX {
+            if key != b'a' {
+                bytes[14] = key;
+                assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput), "phase {phase}, key {key}");
+            }
+        }
+    }
 }
 
 #[test]
