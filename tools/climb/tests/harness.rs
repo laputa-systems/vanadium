@@ -254,6 +254,73 @@ fn an_honest_engine_gets_the_outcome_of_every_case() {
 }
 
 #[test]
+fn run_passes_reports_only_graded_passes_without_changing_the_report_or_exit() {
+    let project = Project::new("honest");
+    let selectors = ["test262/syntax", "test262/built-ins/Map", "test262/built-ins/Set/lack.js", "test262/async/silent.js"];
+    let mut args = vec!["run"];
+    args.extend(selectors);
+    let default = project.climb(&args);
+    assert_eq!(default.code, Some(0), "{}", default.text);
+    assert!(!default.text.lines().any(|line| line.ends_with(": pass")), "{}", default.text);
+    args.push("--passes");
+    let reported = project.climb(&args);
+    assert_eq!(reported.code, default.code);
+    let passes: Vec<_> = reported.text.lines().filter(|line| line.ends_with(": pass")).collect();
+    assert_eq!(passes, [
+        "test262/built-ins/Map/good.js#sloppy: pass",
+        "test262/syntax/early.js#sloppy: pass",
+        "test262/syntax/early.js#strict: pass",
+    ]);
+    assert!(reported.text.starts_with(&format!("{}\n", passes.join("\n"))), "{}", reported.text);
+    let without_passes = format!("{}\n", reported.text.lines().filter(|line| !line.ends_with(": pass")).collect::<Vec<_>>().join("\n"));
+    assert_eq!(without_passes, default.text);
+    holds(&default.text, &["bad.js#sloppy: fail", "silent.js#sloppy: fail", "lack.js#sloppy: unsupported", "6 cases: 2 fail, 3 pass, 1 unsupported"]);
+
+    let strict = project.climb(&["run", "test262/syntax/early.js#strict", "test262/syntax/early.js#strict", "--passes", "--failures", "0"]).succeeds();
+    assert_eq!(strict, "test262/syntax/early.js#strict: pass\n1 cases: 1 pass\n");
+    project.climb(&["run", "test262/no-such-case", "--passes"]).fails_with("no admitted case matches");
+
+    project.write("conformance/passing/test262.built-ins.Map.txt", "test262/built-ins/Map/bad.js#sloppy\n");
+    let default = project.climb(&["run", "test262/built-ins/Map"]);
+    let reported = project.climb(&["run", "test262/built-ins/Map", "--passes"]);
+    assert_eq!(default.code, Some(1), "{}", default.text);
+    assert_eq!(reported.code, default.code);
+    assert_eq!(reported.text, format!("test262/built-ins/Map/good.js#sloppy: pass\n{}", default.text));
+    holds(&reported.text, &["Regressions:", "bad.js#sloppy: fail"]);
+
+    project.engine("claims-success");
+    let unproven = project.climb(&["run", "test262/built-ins/Map/good.js", "--passes"]).succeeds();
+    holds(&unproven, &["1 cases: 1 unproven"]);
+    assert!(!unproven.lines().any(|line| line.ends_with(": pass")), "{unproven}");
+}
+
+#[test]
+fn run_passes_excludes_crashes_and_timeouts_even_when_failures_are_hidden() {
+    let project = Project::new("honest");
+    let text = project.command(".", CLIMB, &["run", "--timeout", "1", "--jobs", "4", "--failures", "0", "--passes"]).succeeds();
+    assert_eq!(text, concat!(
+        "test262/async/done.js#sloppy: pass\n",
+        "test262/built-ins/Map/good.js#sloppy: pass\n",
+        "test262/syntax/early.js#sloppy: pass\n",
+        "test262/syntax/early.js#strict: pass\n",
+        "10 cases: 1 crash, 3 fail, 4 pass, 1 timeout, 1 unsupported\n",
+    ));
+}
+
+#[test]
+fn run_passes_uses_the_final_outcome_after_a_timeout_retry() {
+    let project = Project::new("honest");
+    project.write("conformance/passing/test262.built-ins.Set.txt", "test262/built-ins/Set/hang.js#sloppy\n");
+    let engine = ENGINE.replace("HONESTY", "honest").replace(
+        "*'does: hang'*) while :; do sleep 1; done ;;",
+        "*'does: hang'*) if [ ! -f ../hang-tried ]; then touch ../hang-tried; while :; do sleep 1; done; fi ;;",
+    );
+    project.write("target/debug/vsh", &engine);
+    let text = project.command(".", CLIMB, &["run", "test262/built-ins/Set/hang.js", "--timeout", "1", "--jobs", "1", "--passes"]).succeeds();
+    assert_eq!(text, "test262/built-ins/Set/hang.js#sloppy: timeout, retry alone: pass\ntest262/built-ins/Set/hang.js#sloppy: pass\n1 cases: 1 pass\n");
+}
+
+#[test]
 fn intl_keeps_the_language_denominator_and_reapplies_the_other_exclusions() {
     let project = Project::new("honest");
     let selected = ["intl", "test262/intl402/NumberFormat"];
@@ -722,6 +789,15 @@ fn usage_errors_exit_2_and_help_exits_0() {
     let project = Project::new("honest");
     for arguments in [&["frob"][..], &["run", "--frob"], &["unit"], &["run", "--jobs", "0"], &["run", "--land"]] {
         assert_eq!(project.command(".", CLIMB, arguments).code, Some(2), "{arguments:?}");
+    }
+    for command in ["next", "brief", "unit", "intl", "mjsunit", "web", "contracts", "qualify-web", "show", "status", "ledger", "check", "baseline"] {
+        let bad = project.command(".", CLIMB, &[command, "--passes"]);
+        assert_eq!(bad.code, Some(2), "{command}: {}", bad.text);
+        holds(&bad.text, &["--passes applies to run only"]);
+    }
+    for arguments in [&["run", "--passes", "--passes"][..], &["run", "--passes=true"]] {
+        let bad = project.command(".", CLIMB, arguments);
+        assert_eq!(bad.code, Some(2), "{arguments:?}: {}", bad.text);
     }
     for command in ["contracts", "qualify-web"] {
         let bad = project.command(".", CLIMB, &[command, "extra"]);

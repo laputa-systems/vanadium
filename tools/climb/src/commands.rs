@@ -231,6 +231,11 @@ pub fn run(selectors: &[String], options: &Options) -> Done {
     }
     let mut results = runner.run(&cases)?;
     let regressions = project.regressions(&runner, &mut results, &BTreeSet::new())?;
+    if options.passes {
+        for (id, _) in results.iter().filter(|(_, outcome)| *outcome == Outcome::Pass) {
+            println!("{id}: pass");
+        }
+    }
     print_results(&results, options.failures);
     print_problems("Regressions", &regressions.iter().map(|(id, outcome)| format!("{id}: {}", outcome.describe())).collect::<Vec<_>>());
     if selectors.is_empty() && options.engine.is_none() && !project.areas.is_empty() {

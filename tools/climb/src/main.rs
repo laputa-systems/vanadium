@@ -78,6 +78,7 @@ Options:
   --jobs N           cases to run at once (default: CPU_SLOT_COUNT, else all cores)
   --timeout SECONDS  time limit of one case (default: 10)
   --failures N       failures to print in full (default: 20)
+  --passes           print passing case IDs (run only)
   --gc-stress        collect at every allocation (run and show only). Raise --timeout too
   --land             with unit: also run every passing case, then record the unit (make land only)
   -h, --help         print this help
@@ -105,6 +106,7 @@ pub struct Options {
     pub jobs: usize,
     pub timeout: Duration,
     pub failures: usize,
+    pub passes: bool,
     pub gc_stress: bool,
     pub land: bool,
 }
@@ -186,6 +188,7 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
         jobs: slots.or_else(|| std::thread::available_parallelism().ok().map(usize::from)).unwrap_or(1),
         timeout: Duration::from_secs(10),
         failures: 20,
+        passes: false,
         gc_stress: false,
         land: false,
     };
@@ -203,6 +206,7 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
         }
         let flag = match option {
             "land" => Some(&mut options.land),
+            "passes" => Some(&mut options.passes),
             "gc-stress" => Some(&mut options.gc_stress),
             _ => None,
         };
@@ -240,6 +244,9 @@ fn parse(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Request,
     let name = positional.next().ok_or("no command")?;
     if options.land && name != "unit" {
         return Err("--land applies to unit only".into());
+    }
+    if options.passes && name != "run" {
+        return Err("--passes applies to run only".into());
     }
     if options.gc_stress && !matches!(name.as_str(), "run" | "show") {
         return Err("--gc-stress applies to run and show only".into());

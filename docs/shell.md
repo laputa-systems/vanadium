@@ -121,6 +121,16 @@ An engine that lacks a feature must say so with exit 3. It must not guess, retur
 - `print(text)` writes one line to standard output.
 - `$262` is the host object that test262's `INTERPRETING.md` defines, without `agent`.
 
+## Test262 pass reporting
+
+`climb run --passes` prints `SUITE/PATH#MODE: pass` for each actually
+passing case, in graded result order, before the usual failure report and
+summary. It includes all passing modes, independently of `--failures`.
+Without the flag, individual passes are not printed. The flag does not
+change selection, trust checks, retries, grading or exit status: a run
+still fails for regressions, not merely for a newly failing case. It is
+accepted only by `run`.
+
 ## V8 scripts
 
 Use `climb mjsunit` for a second, independent report on ordinary
