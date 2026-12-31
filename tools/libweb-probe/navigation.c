@@ -894,6 +894,18 @@ static int keyboard(void)
     CHECK(lb_eval(page, INPUT("keys.join('|')+'|'+field.value"), result, sizeof(result), &n) == 0);
     const char* typed = "keydown:a:true|keypress:a:true|keyup:a:true|aé🌱";
     CHECK(n == strlen(typed) && !memcmp(result, typed, n));
+    CHECK(lb_eval(page, INPUT("field.setSelectionRange(1,1);keys.length=0;"
+        "field.addEventListener('keydown',e=>{if(e.ctrlKey)e.preventDefault()},{once:true});'ready'"),
+        result, sizeof(result), &n) == 0);
+    for (int canceled = 1; canceled >= 0; --canceled) {
+        CHECK(lb_keyboard(page, LB_SELECT_ALL_DOWN, 'a', NULL, 0) == 0);
+        CHECK(lb_keyboard(page, LB_SELECT_ALL_UP, 'a', NULL, 0) == 0);
+        CHECK(lb_eval(page, INPUT("[document.activeElement.id,field.selectionStart,field.selectionEnd,"
+            "keys.splice(0).join('|')].join('|')"), result, sizeof(result), &n) == 0);
+        const char* expected = canceled ? "field|1|1|keydown:a:true|keyup:a:true" : "field|0|4|keydown:a:true|keyup:a:true";
+        CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    }
+    CHECK(lb_eval(page, INPUT("field.setSelectionRange(4,4);'ready'"), result, sizeof(result), &n) == 0);
     CHECK(lb_keyboard(page, LB_KEY_DOWN, 'b', NULL, 0) == 0);
     CHECK(lb_keyboard(page, LB_KEY_UP, 'b', NULL, 0) == 0);
     CHECK(lb_keyboard(page, LB_KEY_DOWN, 'c', NULL, 0) == 0);
