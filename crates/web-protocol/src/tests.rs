@@ -2356,6 +2356,8 @@ fn keyboard_validates_keys_phases_and_utf8_before_dispatch() {
         (2, KeyboardInput::Down('\r'), b'\r'),
         (3, KeyboardInput::Character('0'), b'0'),
         (4, KeyboardInput::Up(' '), b' '),
+        (2, KeyboardInput::Down('\x08'), 8),
+        (4, KeyboardInput::Up('\x08'), 8),
     ] {
         let request = request(input);
         let mut bytes = request.encode().unwrap();
@@ -2372,6 +2374,20 @@ fn keyboard_validates_keys_phases_and_utf8_before_dispatch() {
             bytes[13] = invalid_phase;
             assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
         }
+    }
+    for (phase, input) in [(7, KeyboardInput::ShiftRawDown('A')), (8, KeyboardInput::ShiftCharacter('A')),
+        (9, KeyboardInput::ShiftUp('A'))] {
+        let event = request(input);
+        let mut bytes = event.encode().unwrap();
+        assert_eq!(&bytes[13..], &[phase, b'A']);
+        assert_eq!(ToPage::decode(&bytes), Ok(event));
+        for key in 0..=u8::MAX {
+            bytes[14] = key;
+            assert_eq!(ToPage::decode(&bytes).is_ok(), key.is_ascii_uppercase());
+        }
+    }
+    for input in [KeyboardInput::RawDown('\x08'), KeyboardInput::Character('\x08'), KeyboardInput::ShiftUp('a')] {
+        assert_eq!(request(input).encode(), Err(Error::InvalidKeyboardInput));
     }
     for key in ['\0', '\n', 'É', 'š', '🌱'] {
         assert_eq!(request(KeyboardInput::Down(key)).encode(), Err(Error::InvalidKeyboardInput));

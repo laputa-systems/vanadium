@@ -504,7 +504,8 @@ int lb_network_error(struct lb_page*, uint64_t serial);
 #ifdef LB_MANUAL_TICK
 // On the page thread insert up to 4096 UTF-16 units (non-null and
 // aligned, key zero) or send a key (units NULL, length zero).
-// Unmodified keys are lowercase ASCII, digits, space or CR.
+// Unmodified keys are lowercase ASCII, digits, space, CR or BS (down/up only).
+// Uppercase letters imply Shift and use raw down, char and up.
 // Both select-all phases require 'a' and dispatch with Control.
 enum lb_key_action {
     LB_INSERT = 0,

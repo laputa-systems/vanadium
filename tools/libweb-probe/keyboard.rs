@@ -46,7 +46,7 @@ mod host_keyboard {
             // SAFETY: The facade lends the aligned, initialized units for this call.
             Action::Insert(unsafe { core::slice::from_raw_parts(units, len) })
         } else {
-            if !units.is_null() || len != 0 || !matches!(key, b'a'..=b'z' | b'0'..=b'9' | b' ' | b'\r') {
+            if !units.is_null() || len != 0 || !matches!(key, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b' ' | b'\r') {
                 return 1;
             }
             let phase = match phase {
@@ -93,7 +93,8 @@ mod host_keyboard {
             Action::Key(phase, key) => {
                 let code = u32::from(key.to_ascii_uppercase());
                 let stroke = KeyStroke {
-                    key: code, modifiers: 0, code_point: u32::from(key), physical_key: code,
+                    key: code, modifiers: if key.is_ascii_uppercase() { MOD_SHIFT } else { 0 },
+                    code_point: u32::from(key), physical_key: code,
                     unmodified_key: code, repeat: false, should_insert_text: true,
                     async_scroll_performed_default_action: false, native_editing_binding_resolved: false,
                 };

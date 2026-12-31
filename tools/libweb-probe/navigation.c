@@ -950,6 +950,21 @@ static int keyboard(void)
     CHECK(lb_eval(page, INPUT("field.value+'|'+edits.join('|')"), result, sizeof(result), &n) == 0);
     const char* cleared = "|beforeinput:insertText:true:true|input:insertText:true:true";
     CHECK(n == strlen(cleared) && !memcmp(result, cleared, n));
+    CHECK(lb_eval(page, INPUT("field.onkeydown=field.onbeforeinput=field.oninput=null;keys.length=0;"
+        "window.shifted=[];for(const type of ['keydown','keypress','keyup'])"
+        "field.addEventListener(type,e=>shifted.push(e.shiftKey),{once:true});'ready'"),
+        result, sizeof(result), &n) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, 'A', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_CHAR, '\b', NULL, 0) == 1);
+    CHECK(lb_keyboard(page, LB_KEY_RAW_DOWN, 'A', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_CHAR, 'A', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, 'A', NULL, 0) == 0);
+    CHECK(lb_eval(page, INPUT("field.value+'|'+keys.join('|')+'|'+shifted.join(',')"), result, sizeof(result), &n) == 0);
+    const char* shifted = "A|keydown:A:true|keypress:A:true|keyup:A:true|true,true,true";
+    CHECK(n == strlen(shifted) && !memcmp(result, shifted, n));
+    CHECK(lb_keyboard(page, LB_KEY_DOWN, '\b', NULL, 0) == 0);
+    CHECK(lb_keyboard(page, LB_KEY_UP, '\b', NULL, 0) == 0);
+    CHECK(lb_eval(page, INPUT("field.value"), result, sizeof(result), &n) == 0 && n == 0);
     lb_close(page);
     CHECK(lb_keyboard(page, LB_KEY_DOWN, 'a', NULL, 0) == 1);
     puts("PASS trusted keys and text");

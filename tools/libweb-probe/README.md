@@ -1187,8 +1187,10 @@ at a time. The browser sends `ToPage::Keyboard` (45) without a
 descriptor. Text carries up to 4096 UTF-8 bytes. Select-all down
 and up carry only `a` with tags 5 and 6. Both use the Page key
 handlers with Control so a canceled keydown leaves selection intact.
-The other variants
-carry a single unmodified lowercase ASCII letter, digit, space or
+Backspace uses BS for down and up. Shifted letters use uppercase
+ASCII with wire tags 7, 8 and 9 for raw down, character and up.
+The facade takes the same uppercase byte with ordinary split phases.
+Other keys carry an unmodified lowercase ASCII letter, digit, space or
 Enter (CR). `KeyboardProcessed` (40) acknowledges dispatch with the
 matching ID even if a listener prevented the edit. Unsupported input
 cannot be truncated or treated as another key. The production pin

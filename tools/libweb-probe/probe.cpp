@@ -1014,12 +1014,14 @@ int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units
     if (!is_open_page(page) || phase > LB_SELECT_ALL_UP)
         return 1;
     bool select_all = phase == LB_SELECT_ALL_DOWN || phase == LB_SELECT_ALL_UP;
+    bool shifted = key >= 'A' && key <= 'Z' && phase != LB_KEY_DOWN;
+    bool backspace = key == '\b' && (phase == LB_KEY_DOWN || phase == LB_KEY_UP);
     if (select_all && key != 'a')
         return 1;
     if (phase == LB_INSERT) {
         if (!units || key || length > 4096)
             return 1;
-    } else if (units || length || !((key >= 'a' && key <= 'z') || (key >= '0' && key <= '9') || key == ' ' || key == '\r')) {
+    } else if (units || length || !(shifted || backspace || (key >= 'a' && key <= 'z') || (key >= '0' && key <= '9') || key == ' ' || key == '\r')) {
         return 1;
     }
     auto& target = page->document->page();
@@ -1036,7 +1038,8 @@ int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units
         Web::KeyEvent event {
             .type = down ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp,
             .key = code,
-            .modifiers = select_all ? Web::UIEvents::KeyModifier::Mod_Ctrl : Web::UIEvents::KeyModifier::Mod_None,
+            .modifiers = select_all ? Web::UIEvents::KeyModifier::Mod_Ctrl
+                : shifted ? Web::UIEvents::KeyModifier::Mod_Shift : Web::UIEvents::KeyModifier::Mod_None,
             .code_point = key,
             .should_insert_text = phase == LB_KEY_DOWN,
             .physical_key = code,

@@ -4,7 +4,8 @@ use crate::{Error, MAX_BOX_COORDINATE};
 pub const MAX_INSERT_TEXT: usize = 4096;
 
 /// Input to the currently focused element. Ordinary key messages support
-/// unmodified lowercase ASCII letters, digits, space and Enter (carriage return).
+/// lowercase ASCII letters, digits, space and Enter (carriage return).
+/// Backspace (BS) only has down and up phases.
 /// The select-all messages represent only the browser's Ctrl+A shortcut.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KeyboardInput {
@@ -20,6 +21,12 @@ pub enum KeyboardInput {
     SelectAllDown,
     /// Release Ctrl+A.
     SelectAllUp,
+    /// Shifted ASCII letter pressed before separate character input.
+    ShiftRawDown(char),
+    /// Uppercase ASCII letter typed with Shift.
+    ShiftCharacter(char),
+    /// Release the shifted ASCII letter.
+    ShiftUp(char),
     /// Insert Unicode text as one edit without generating key events.
     Text(String),
 }
@@ -29,6 +36,8 @@ impl KeyboardInput {
         match self {
             Self::Text(text) if text.len() <= MAX_INSERT_TEXT => Ok(()),
             Self::SelectAllDown | Self::SelectAllUp => Ok(()),
+            Self::Down('\x08') | Self::Up('\x08') => Ok(()),
+            Self::ShiftRawDown('A'..='Z') | Self::ShiftCharacter('A'..='Z') | Self::ShiftUp('A'..='Z') => Ok(()),
             Self::RawDown(key) | Self::Down(key) | Self::Character(key) | Self::Up(key)
                 if matches!(key, 'a'..='z' | '0'..='9' | ' ' | '\r') => Ok(()),
             _ => Err(Error::InvalidKeyboardInput),

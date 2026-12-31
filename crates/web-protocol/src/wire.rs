@@ -42,6 +42,8 @@
 //! or a phase (1 raw down, 2 down, 3 character, 4 up) and one ASCII key
 //! byte. Enter uses CR. Phases 5 and 6 are Ctrl+A down (with the selectAll
 //! editing command) and up respectively, each followed by the key byte 'a'.
+//! Backspace uses BS only in phases 2 and 4. Phases 7, 8 and 9 carry
+//! uppercase ASCII letters for Shift raw down, character and up.
 //! KeyboardProcessed has no payload.
 //! Wheel carries two u32 viewport dimensions and four little-endian binary64
 //! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
@@ -985,6 +987,9 @@ impl ToPage {
                     KeyboardInput::Up(c) => out.extend_from_slice(&[4, key(*c)?]),
                     KeyboardInput::SelectAllDown => out.extend_from_slice(&[5, b'a']),
                     KeyboardInput::SelectAllUp => out.extend_from_slice(&[6, b'a']),
+                    KeyboardInput::ShiftRawDown(c) => out.extend_from_slice(&[7, key(*c)?]),
+                    KeyboardInput::ShiftCharacter(c) => out.extend_from_slice(&[8, key(*c)?]),
+                    KeyboardInput::ShiftUp(c) => out.extend_from_slice(&[9, key(*c)?]),
                 }
                 out
             }
@@ -1325,6 +1330,9 @@ impl ToPage {
                     if reader.byte()? != b'a' { return Err(Error::InvalidKeyboardInput); }
                     if phase == 5 { KeyboardInput::SelectAllDown } else { KeyboardInput::SelectAllUp }
                 }
+                7 => KeyboardInput::ShiftRawDown(char::from(reader.byte()?)),
+                8 => KeyboardInput::ShiftCharacter(char::from(reader.byte()?)),
+                9 => KeyboardInput::ShiftUp(char::from(reader.byte()?)),
                 _ => return Err(Error::InvalidKeyboardInput),
             } },
             STOP => Self::Stop { id },
