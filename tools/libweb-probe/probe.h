@@ -177,6 +177,13 @@ struct lb_rect {
     double height;
 };
 int lb_bounds(struct lb_page*, uint32_t node, struct lb_rect*);
+// Emit committed element boxes in snapshot order. Borrow all rectangles
+// synchronously. Never reenter the page. Return 3 on sink refusal.
+typedef bool (*lb_box_sink)(void*, uint32_t, const struct lb_rect* content, const struct lb_rect* padding, const struct lb_rect* border, const struct lb_rect* margin);
+int lb_boxes(struct lb_page*, void* context, lb_box_sink);
+// Retain a light DOM node in the page realm. Use lb_release_object to drop
+// it. Return 1 for invalid input, 2 for missing node, 6 for full or reused ID.
+int lb_resolve_node(struct lb_page*, uint32_t node, uint64_t id);
 // Emit getClientRects() fragments in order, including none for hidden
 // elements. For a text node use a range covering its contents. Lend
 // the context only for this call.

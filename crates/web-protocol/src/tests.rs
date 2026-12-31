@@ -1270,6 +1270,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x0c\x01\x02\x03\x04\x05\x06\x07\x08\x02\x01\0\0\x04\0\0\0"[..], Some(4)),
         (ToPage::OuterHtml { id, node: 258 },
             &b"VP\x01\x01\x0d\x01\x02\x03\x04\x05\x06\x07\x08\x02\x01\0\0"[..], None),
+        (ToPage::ResolveNode { id, node: 258 },
+            &b"VP\x01\x01\x98\x01\x02\x03\x04\x05\x06\x07\x08\x02\x01\0\0"[..], None),
         (ToPage::Title { id }, &b"VP\x01\x01\x05\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Serialize { id }, &b"VP\x01\x01\x06\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
         (ToPage::Accessibility { id }, &b"VP\x01\x01\x97\x01\x02\x03\x04\x05\x06\x07\x08"[..], None),
@@ -1288,6 +1290,15 @@ fn version_one_browser_packets() {
         assert_eq!(FromPage::decode(packet), Err(Error::WrongDirection));
         corruptions(packet, ToPage::decode);
     }
+}
+
+#[test]
+fn resolved_nodes_require_a_node_handle() {
+    let request = ToPage::ResolveNode { id: ID, node: 1 };
+    assert_eq!(FromPage::Retained { id: ID, kind: ObjectKind::Node }.validate_reply(&request), Ok(()));
+    assert_eq!(FromPage::Failed { id: ID, reason: Failure::Limit }.validate_reply(&request), Ok(()));
+    assert_eq!(FromPage::Retained { id: ID, kind: ObjectKind::Object }.validate_reply(&request), Err(Error::UnexpectedReply));
+    assert!(ToPage::ResolveNode { id: ID, node: MAX_NODES as u32 }.encode().is_err());
 }
 
 #[test]
@@ -1449,7 +1460,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=151) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=152) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }

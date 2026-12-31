@@ -15,6 +15,7 @@
 //! carries one byte. Terminal events have distinct tags and empty bodies.
 //! Accessibility (151) has no payload. Its ByValue array holds preorder rows
 //! [parent index or null, snapshot key or null, role, name, description].
+//! ResolveNode (152) takes a u32 preorder index and returns a retained Node.
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
@@ -399,6 +400,7 @@ const ALARM_CREATE: u8 = 148;
 const ALARM_FIRED: u8 = 149;
 const EXTENSION_COMMAND: u8 = 150;
 const ACCESSIBILITY: u8 = 151;
+const RESOLVE_NODE: u8 = 152;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1029,6 +1031,7 @@ impl ToPage {
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
             Self::Accessibility { id } => header(Direction::To, ACCESSIBILITY, *id, 0),
+            Self::ResolveNode { id, node } => word(Direction::To, RESOLVE_NODE, *id, *node),
             Self::HitTest { id, width, height, x, y } => {
                 let mut out = header(Direction::To, HIT_TEST, *id, 16);
                 for value in [width, height, x, y] { out.extend_from_slice(&value.to_le_bytes()); }
@@ -1370,6 +1373,7 @@ impl ToPage {
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },
             ACCESSIBILITY => Self::Accessibility { id },
+            RESOLVE_NODE => Self::ResolveNode { id, node: reader.number()? },
             HIT_TEST => Self::HitTest {
                 id, width: reader.number()?, height: reader.number()?, x: reader.number()?, y: reader.number()?,
             },

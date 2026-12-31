@@ -72,9 +72,11 @@
 #    include <LibWeb/Layout/NodeArena.h>
 #    include <LibWeb/Layout/RenderDocument.h>
 #    include <LibWeb/Painting/BoxViews.h>
+#    include <LibWeb/Painting/BoxModelMetrics.h>
 #    include <LibWebCommon/Page/InputEvent.h>
 #    include <math.h>
 extern "C" void lb_begin_loading(Web::DOM::Document&);
+extern "C" int lb_bind_node(Web::DOM::Node const&, uint64_t);
 extern "C" bool lb_set_document_referrer(Web::DOM::Document const&, uint8_t const*, size_t);
 extern "C" bool lb_text_rects(Web::DOM::Node const&, uint32_t, void*, lb_rect_sink);
 extern "C" bool lb_element_rects(Web::DOM::Node const&, void*, lb_rect_sink);
@@ -802,6 +804,18 @@ static Web::DOM::Node* node_at(Web::DOM::Document& document, uint32_t index)
 }
 
 #ifdef LB_MANUAL_TICK
+int lb_resolve_node(lb_page* page, uint32_t index, uint64_t id)
+{
+    if (!is_open_page(page) || !id)
+        return 1;
+    auto& document = *page->document;
+    auto* node = node_at(document, index);
+    if (!node)
+        return 2;
+    Web::HTML::TemporaryExecutionContext execution { document.relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    return lb_bind_node(*node, id);
+}
+
 int lb_select_file(lb_page* page, int64_t node_id, lb_span name, lb_span body)
 {
     if (!is_open_page(page) || !name.data || !name.length || name.length > 255
@@ -862,6 +876,42 @@ int lb_fragments(lb_page* page, uint32_t index, void* context, lb_rect_sink emit
     if (!node->is_text() || node->length() > UINT32_MAX)
         return 2;
     return lb_text_rects(*node, node->length(), context, emit) ? 0 : 3;
+}
+
+int lb_boxes(lb_page* page, void* context, lb_box_sink emit)
+{
+    if (!is_open_page(page) || !emit)
+        return 1;
+    auto& document = *page->document;
+    Web::Layout::ForcedReadScope read { document };
+    document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+    uint32_t index = 0;
+    for (Web::DOM::Node* node = &document; node; node = node->next_in_pre_order(), ++index) {
+        if (!is<Web::DOM::Element>(*node))
+            continue;
+        auto* layout = node->layout_node(read);
+        if (!layout || !Web::Painting::has_committed_box(*layout))
+            continue;
+        auto viewport = [&](Web::CSSPixelRect const& box) -> lb_rect {
+            auto rect = Web::Painting::rect_to_viewport(*layout, box, Web::Layout::RustFFI::ViewportSpace::VisualViewport);
+            return { rect.x().to_double(), rect.y().to_double(), rect.width().to_double(), rect.height().to_double() };
+        };
+        auto expand = [](Web::CSSPixelRect const& rect, Web::Painting::PixelBox const& edges) -> Web::CSSPixelRect {
+            return { rect.x() - edges.left, rect.y() - edges.top,
+                max(Web::CSSPixels {}, rect.width() + edges.left + edges.right),
+                max(Web::CSSPixels {}, rect.height() + edges.top + edges.bottom) };
+        };
+        auto metrics = Web::Painting::box_model(*layout);
+        auto inner = Web::Painting::absolute_rect(*layout);
+        auto outer = Web::Painting::absolute_border_box_rect(*layout);
+        auto content = viewport(inner);
+        auto padding = viewport(expand(inner, metrics.padding));
+        auto border = viewport(outer);
+        auto margin = viewport(expand(outer, metrics.margin));
+        if (!emit(context, index, &content, &padding, &border, &margin))
+            return 3;
+    }
+    return 0;
 }
 
 int lb_bounds(lb_page* page, uint32_t index, lb_rect* out)

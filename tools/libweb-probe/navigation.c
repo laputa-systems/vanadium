@@ -373,6 +373,12 @@ static int snapshot_document(void)
     CHECK(lb_address(INPUT("http://127.0.0.1:8080/live")) == 0);
     struct lb_page* page = lb_open(INPUT("<!doctype html><div id=box>A<!--note--></div><svg><a xlink:href='#box'></a></svg>"));
     CHECK(page);
+    CHECK(lb_resolve_node(page, 0, 0) == 1);
+    CHECK(lb_resolve_node(page, UINT32_MAX, 11) == 2);
+    CHECK(lb_resolve_node(page, 0, 11) == 0);
+    CHECK(lb_resolve_node(page, 0, 11) == 6);
+    CHECK(lb_release_object(page, 11));
+    CHECK(!lb_release_object(page, 11));
     uint8_t result[64];
     size_t size;
     CHECK(lb_eval(page, INPUT("const box=document.querySelector('div');"

@@ -314,6 +314,23 @@ mod host_navigation {
         })
     }
 
+    fn can_retain(id: u64) -> bool {
+        OBJECTS.with(|slots| {
+            let slots = slots.borrow();
+            slots.len() < 256 && !slots.iter().any(|slot| slot.id == id)
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_bind_node(node: &NodeCell, id: u64) -> Status {
+        if id == 0 { return Status::Invalid; }
+        if !can_retain(id) { return Status::Limit; }
+        let realm = current_settings_object(Vm::of_this_thread()).realm();
+        let object = CellRoot::new(crate::bindings::dom_node::wrap_node_in_realm(realm, node));
+        OBJECTS.with(|slots| slots.borrow_mut().push(Retained { id, object }));
+        Status::Complete
+    }
+
     fn retain(sink: &ResultSink, id: u64, value: Value) -> Status {
         let root = CellRoot::new(value.as_object());
         let object = root.cell();
@@ -821,12 +838,8 @@ mod host_navigation {
                 _ => return Status::Invalid,
             },
         };
-        if matches!(completion, Completion::Retain) {
-            let ready = OBJECTS.with(|slots| {
-                let slots = slots.borrow();
-                slots.len() < 256 && !slots.iter().any(|slot| slot.id == id)
-            });
-            if !ready { return Status::Limit; }
+        if matches!(completion, Completion::Retain) && !can_retain(id) {
+            return Status::Limit;
         }
         if matches!(completion, Completion::Await) {
             let ready = AWAITED.with(|slots| {

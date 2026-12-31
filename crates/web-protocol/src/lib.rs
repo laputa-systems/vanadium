@@ -524,6 +524,8 @@ pub enum ToPage {
     Serialize { id: NonZeroU64 },
     /// Read computed accessibility nodes in tree order as a ByValue array.
     Accessibility { id: NonZeroU64 },
+    /// Retain a light DOM snapshot node in the current document's main realm.
+    ResolveNode { id: NonZeroU64, node: u32 },
     /// Read the live document tree in preorder. Node numbers are zero-based
     /// indices in this snapshot. The embedder must invalidate stale numbers.
     Snapshot { id: NonZeroU64 },
@@ -935,6 +937,7 @@ impl ToPage {
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::Accessibility { id }
+            | Self::ResolveNode { id, .. }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
             | Self::Snapshot { id } | Self::LocalFrames { id } | Self::Query { id, .. } | Self::OuterHtml { id, .. }
             | Self::SelectFile { id, .. }
@@ -1012,7 +1015,7 @@ impl ToPage {
                 validate_filename(filename)?;
                 attachment(*bytes, MAX_POST)
             }
-            Self::OuterHtml { node, .. } => {
+            Self::OuterHtml { node, .. } | Self::ResolveNode { node, .. } => {
                 validate_node(*node)?;
                 Ok(None)
             }
@@ -1437,6 +1440,7 @@ impl FromPage {
             | (ToPage::Title { .. }, Self::Title { .. } | Self::Failed { .. })
             | (ToPage::Serialize { .. }, Self::Serialized { .. } | Self::Failed { .. })
             | (ToPage::Accessibility { .. }, Self::ByValue { .. } | Self::Failed { .. })
+            | (ToPage::ResolveNode { .. }, Self::Retained { kind: ObjectKind::Node, .. } | Self::Failed { .. })
             | (ToPage::Render { .. } | ToPage::Present { .. } | ToPage::Capture { .. }, Self::Failed { .. })
             | (ToPage::Stop { .. }, Self::Stopped { .. }) => Ok(()),
             (ToPage::Render { width, height, .. } | ToPage::Present { width, height, .. }

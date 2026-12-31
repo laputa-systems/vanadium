@@ -1307,6 +1307,12 @@ a fulfilled Promise and checks that a closed page refuses it.
 
 ### Retained results
 
+`ToPage::ResolveNode` adds a request to exhaustive protocol consumers.
+The embedded page binds a current snapshot index directly to its main
+realm wrapper with `lb_resolve_node`. The browser checks the session and
+document before sending the index. The returned node shares the same
+quota and release path as evaluated objects.
+
 Use [the object commands](../../crates/web-protocol/src/handles.rs)
 for one document. `lb_inspect_object` accepts a fresh request number
 and a borrowed invocation. With `LB_RETAIN`, a primitive returns
@@ -1408,6 +1414,9 @@ static browser to run the two roles together.
 ### Viewport and interaction
 
 The viewport call uses LibWeb's layout overflow and scroll offsets.
+`lb_boxes` reads committed element boxes in a single layout pass and
+maps each to an axis-aligned visual viewport rectangle. Elements without
+committed boxes are omitted. This does not represent rotated corners.
 It reserves a 15 CSS pixel gutter on either axis with overflow and
 reflows to the resulting client size. The bitmap uses the outer size.
 When there is no room for content, restore the last client size and
