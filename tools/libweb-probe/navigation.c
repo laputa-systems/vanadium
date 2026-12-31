@@ -537,6 +537,7 @@ static int extension_worker(void)
     CHECK(lb_initialize_service() == 0);
     struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab, reply, event, window) => {"
         "if (event === 'sent') return post(0, 29, tab + ':' + json);"
+        "if (event === 'alarm' && tab === undefined) { post(0,30,json,22); return post(0,31,'30000\\n60000\\n' + json,23); }"
         "if (event === 'external') return post(0, serial, tab + ':' + window + ':' + json);"
         "if (event === 'connect') return post(0, serial, tab + ':' + json, 2);"
         "if (event === 'post') return post(0, serial, json, 2);"
@@ -573,7 +574,8 @@ static int extension_worker(void)
         " post(0,10,'',16); post(0,11,'chrome-extension://a/doc',17); post(0,12,'',18);"
         " post(0,13,'a.txt\\nblob:test',19); return; }"
         "if (serial === 11) for (const args of [[0,7,'',2], [0,7,'x',3], [0,7,'',-1,7], [0,7,'x',tab,7],"
-        " [0,7,'abc',tab,10], [1,7,'ON',tab,8], [0,7,'',tab,256], [0,7,'',20], [0,7,'x',tab,20], [1,7,'x',20]]) {"
+        " [0,7,'abc',tab,10], [1,7,'ON',tab,8], [0,7,'',tab,256], [0,7,'',20], [0,7,'x',tab,20], [1,7,'x',20],"
+        " [0,7,'',22], [0,7,'',23], [1,7,'x',22], [1,7,'x',23]]) {"
         " try { post(...args); } catch (error) { if (error instanceof TypeError) continue; throw error; }"
         " throw new Error('accepted invalid extension route'); }"
         "if (serial === 11) { post(0, 3, 'ON', tab, 8); post(0, 4, '', tab, 7); post(0, 5, '', tab, 11); return; }"
@@ -590,6 +592,7 @@ static int extension_worker(void)
     CHECK(!lb_run_extension(url, bootstrap, module));
     struct lb_span input = { INPUT("21") };
     CHECK(!lb_notify_headers(123, input));
+    CHECK(!lb_notify_alarm(input));
     CHECK(!lb_notify_tab(123, 7, LB_TAB_LOADING));
     CHECK(!lb_extension_request(1, 0, input, LB_MESSAGE));
     enum lb_registration state = LB_SERVICE_IDLE;
@@ -627,6 +630,12 @@ static int extension_worker(void)
     CHECK(lb_notify_headers(123, input));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 6 && !slot && !tab && !kind
         && serial == 29 && !memcmp(result, "123:21", 6));
+    CHECK(!lb_notify_alarm(empty));
+    CHECK(lb_notify_alarm(input));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 2 && !slot && !tab && kind == 22
+        && serial == 30 && !memcmp(result, "21", 2));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 14 && !slot && !tab && kind == 23
+        && serial == 31 && !memcmp(result, "30000\n60000\n21", 14));
     struct lb_span site = { INPUT("https://shop.test/menu") };
     CHECK(!lb_external_message(0, 123, site, input));
     CHECK(!lb_external_message(1, 0, site, input));

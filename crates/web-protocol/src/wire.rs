@@ -96,6 +96,13 @@
 //! the document may return a reply and empty text means no response.
 //! SentHeaders (129) carries a positive tab number and a u16-length
 //! UTF-8 JSON record. No page can send this notification.
+//! AlarmGet (147) and AlarmCreate (148) travel only from a worker and use
+//! the ExtensionMessage slot, serial and u16-length UTF-8 name layout.
+//! Create appends u32 delay and period milliseconds; zero period is one-shot.
+//! AlarmFired (149) travels only from the browser, with u16-length name,
+//! u64 scheduled Unix-epoch milliseconds and u32 period. Names are nonempty
+//! and bounded, delays and nonzero periods are at least 30000 milliseconds.
+//! The worker operations use ExtensionResult; delivery expects Completed.
 //! EnableExternal (127) is empty. DispatchExternal (128) carries the
 //! serial and sending tab as nonzero u32s, then the committed URL and
 //! message JSON as two u16-length UTF-8 strings.
@@ -378,6 +385,9 @@ const INTERCEPT_EXTENSION_READ: u8 = 143;
 const NOTIFY: u8 = 144;
 const WRITE_CLIPBOARD: u8 = 145;
 const AUDIO: u8 = 146;
+const ALARM_GET: u8 = 147;
+const ALARM_CREATE: u8 = 148;
+const ALARM_FIRED: u8 = 149;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -745,6 +755,8 @@ fn frame_post(direction: Direction, id: NonZeroU64, message: &FrameMessage) -> V
 fn extension_packet(direction: Direction, id: NonZeroU64, message: &ExtensionMessage) -> Result<Vec<u8>, Error> {
     let tag = match message.payload {
         ExtensionPayload::Message(_) => EXTENSION_MESSAGE,
+        ExtensionPayload::AlarmGet(_) => ALARM_GET,
+        ExtensionPayload::AlarmCreate { .. } => ALARM_CREATE,
         ExtensionPayload::Connect(_) => PORT_CONNECT,
         ExtensionPayload::Post(_) => PORT_POST,
         ExtensionPayload::Broadcast(_) => BROADCAST,
@@ -757,6 +769,10 @@ fn extension_packet(direction: Direction, id: NonZeroU64, message: &ExtensionMes
     out.push(message.slot.map_or(0, WorldSlot::get));
     out.extend_from_slice(&message.serial.get().to_le_bytes());
     append_text(&mut out, message.payload.text())?;
+    if let ExtensionPayload::AlarmCreate { delay_ms, period_ms, .. } = message.payload {
+        out.extend_from_slice(&delay_ms.to_le_bytes());
+        out.extend_from_slice(&period_ms.to_le_bytes());
+    }
     Ok(out)
 }
 
@@ -847,6 +863,10 @@ impl<'a> Reader<'a> {
             BROADCAST => Ok(ExtensionPayload::Broadcast(self.text()?)),
             DOCUMENT_REPLY => Ok(ExtensionPayload::DocumentReply(self.text()?)),
             WRITE_CLIPBOARD => Ok(ExtensionPayload::WriteClipboard(self.text()?)),
+            ALARM_GET => Ok(ExtensionPayload::AlarmGet(self.text()?)),
+            ALARM_CREATE => Ok(ExtensionPayload::AlarmCreate {
+                name: self.text()?, delay_ms: self.number()?, period_ms: self.number()?,
+            }),
             UNANSWERED if self.text()?.is_empty() => Ok(ExtensionPayload::Unanswered),
             PORT_DISCONNECT | DISPATCH_DISCONNECT if self.text()?.is_empty() => Ok(ExtensionPayload::Disconnect),
             _ => Err(Error::InvalidWorker),
@@ -1085,6 +1105,13 @@ impl ToPage {
                 append_text(&mut out, details)?;
                 out
             }
+            Self::AlarmFired { id, name, scheduled_ms, period_ms } => {
+                let mut out = header(Direction::To, ALARM_FIRED, *id, 14 + name.len());
+                append_text(&mut out, name)?;
+                out.extend_from_slice(&scheduled_ms.to_le_bytes());
+                out.extend_from_slice(&period_ms.to_le_bytes());
+                out
+            }
             Self::EnableExternal { id } => header(Direction::To, ENABLE_EXTERNAL, *id, 0),
             Self::DispatchExternal { id, serial, sender: WebsiteSender { tab, url }, json } => {
                 let mut out = header(Direction::To, DISPATCH_EXTERNAL, *id, 12 + url.len() + json.len());
@@ -1100,7 +1127,8 @@ impl ToPage {
                     ExtensionPayload::Connect(_) => DISPATCH_CONNECT,
                     ExtensionPayload::Post(_) => DISPATCH_POST,
                     ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_) | ExtensionPayload::DocumentReply(_)
-                        | ExtensionPayload::WriteClipboard(_) => return Err(Error::InvalidWorker),
+                        | ExtensionPayload::WriteClipboard(_) | ExtensionPayload::AlarmGet(_)
+                        | ExtensionPayload::AlarmCreate { .. } => return Err(Error::InvalidWorker),
                     ExtensionPayload::Disconnect => DISPATCH_DISCONNECT,
                 };
                 let mut out = header(Direction::To, tag, *id, 10 + payload.text().len());
@@ -1364,6 +1392,9 @@ impl ToPage {
             DELIVER_CLIENT => Self::DeliverClient { id, bytes: reader.number()?, source: reader.text()? },
             READ_EXTENSION_BLOB => Self::ReadExtensionBlob { id, address: reader.text()? },
             SENT_HEADERS => Self::SentHeaders { id, tab: reader.serial()?, details: reader.text()? },
+            ALARM_FIRED => Self::AlarmFired {
+                id, name: reader.text()?, scheduled_ms: u64::from_le_bytes(reader.read()?), period_ms: reader.number()?,
+            },
             ENABLE_EXTERNAL => Self::EnableExternal { id },
             DISPATCH_EXTERNAL => Self::DispatchExternal {
                 id, serial: reader.serial()?,
@@ -1937,7 +1968,7 @@ impl FromPage {
                 Self::InjectScript { id, serial, tab, script }
             }
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
-            EXTENSION_MESSAGE | UNANSWERED | BROADCAST | DOCUMENT_REPLY | WRITE_CLIPBOARD
+            EXTENSION_MESSAGE | UNANSWERED | BROADCAST | DOCUMENT_REPLY | WRITE_CLIPBOARD | ALARM_GET | ALARM_CREATE
             | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
             WEB_LOCK => Self::WebLock { id, serial: reader.serial()?, command: LockCommand::read(&mut reader)? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },

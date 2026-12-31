@@ -274,6 +274,8 @@ enum lb_tab_event { LB_TAB_LOADING = 1, LB_TAB_COMPLETE = 2, LB_TAB_REMOVED = 3 
 bool lb_notify_tab(uint32_t tab, uint32_t window, enum lb_tab_event event);
 // Notify the active worker only. Borrow 1..4096 UTF-8 bytes until return.
 bool lb_notify_headers(uint32_t tab, struct lb_span details);
+// Alarms have no originating tab. Borrow 1..4096 UTF-8 bytes until return.
+bool lb_notify_alarm(struct lb_span details);
 // The browser supplies the sender's tab number (zero for a popup) on a message
 // or connection. Later events on the same port name just the worker's serial.
 enum lb_extension_kind { LB_MESSAGE, LB_CONNECT, LB_POST, LB_DISCONNECT, LB_UNANSWERED, LB_BROADCAST, LB_DOCUMENT_REPLY };
@@ -293,6 +295,8 @@ bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct l
 // that many bytes. Functions take up to 8192 bytes, other messages up to 4096.
 // With tab zero, kind is an lb_extension_kind, a worker operation or
 // an isolated document asking to copy nonempty plain text (21).
+// Worker alarm requests supply a name (22) or decimal delay and period
+// in milliseconds followed by the name, separated by two LF bytes (23).
 // Basic notifications (20) supply title, message and packaged icon URL,
 // separated by two LF bytes. An empty LB_MESSAGE closes a
 // request without a reply value. A nonzero tab is a worker request with a function

@@ -166,7 +166,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{BasicNotification, ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{BasicNotification, ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_ALARM_NAME, MIN_ALARM_DELAY_MS, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -215,6 +215,8 @@ const _: () = assert!(wire::HEADER + 4 + AUDIO_BYTES <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 4 + 1 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_SOCKET_MESSAGE <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_WORKER_MESSAGE <= MAX_RESOURCE_PACKET);
+const _: () = assert!(wire::HEADER + 1 + 4 + 2 + MAX_ALARM_NAME + 8 <= MAX_RESOURCE_PACKET);
+const _: () = assert!(wire::HEADER + 2 + MAX_ALARM_NAME + 8 + 4 <= MAX_RESOURCE_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_EXTENSION_FUNCTION <= MAX_PACKET);
 const _: () = assert!(wire::HEADER + 8 + 2 + MAX_REFERENCE <= MAX_RESOURCE_PACKET);
 
@@ -578,6 +580,10 @@ pub enum ToPage {
     /// Notify an observing extension worker of an outgoing request. The
     /// browser supplies the tab and builds the bounded JSON details.
     SentHeaders { id: NonZeroU64, tab: NonZeroU32, details: String },
+    /// Deliver a browser-owned alarm to its installed worker. The scheduled time
+    /// is milliseconds since the Unix epoch; zero period denotes a one-shot.
+    /// Expects [FromPage::Completed].
+    AlarmFired { id: NonZeroU64, name: String, scheduled_ms: u64, period_ms: u32 },
     /// Deliver a website's message to an installed worker. Only the browser
     /// supplies the committed document address and tab number.
     DispatchExternal { id: NonZeroU64, serial: NonZeroU32, sender: WebsiteSender, json: String },
@@ -592,7 +598,7 @@ pub enum ToPage {
     /// Notify an installed worker. No page metadata or host grant travels with this event.
     /// Expects [FromPage::Completed].
     ExtensionTab { id: NonZeroU64, tab: NonZeroU32, window: NonZeroU32, event: TabEvent },
-    /// Settle [FromPage::InjectScript], [FromPage::TabAction], [FromPage::Offscreen], [FromPage::Notify] or [FromPage::ManageTabs]. The worker shares
+    /// Settle [FromPage::InjectScript], [FromPage::TabAction], [FromPage::Offscreen], [FromPage::Notify], [FromPage::ManageTabs] or alarm operations in [FromPage::ExtensionMessage]. The worker shares
     /// one serial sequence across these calls. Empty data denotes denial or failure.
     ExtensionResult { id: NonZeroU64, serial: NonZeroU32, json: String },
     /// Deliver a worker's reply or port event to a document. Expects [FromPage::Completed].
@@ -890,7 +896,7 @@ impl ToPage {
         matches!(self, Self::Commit { .. } | Self::Execute { .. } | Self::Evaluate { .. } | Self::EvaluateByValue { .. }
             | Self::Retain { .. } | Self::CallFunction { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
-            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::EnableExternal { .. } | Self::DispatchExternal { .. } | Self::SentHeaders { .. }
+            | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::EnableExternal { .. } | Self::DispatchExternal { .. } | Self::SentHeaders { .. } | Self::AlarmFired { .. }
             | Self::ExtensionTab { .. } | Self::ExtensionResult { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
@@ -918,7 +924,7 @@ impl ToPage {
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
             | Self::Evaluate { id, .. } | Self::EvaluateByValue { id, .. } | Self::AwaitValue { id, .. }
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
-            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. } | Self::SentHeaders { id, .. } | Self::ReadExtensionBlob { id, .. }
+            | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. } | Self::SentHeaders { id, .. } | Self::AlarmFired { id, .. } | Self::ReadExtensionBlob { id, .. }
             | Self::SetOffscreenClient { id, .. } | Self::DeliverClient { id, .. }
             | Self::ExtensionTab { id, .. } | Self::ExtensionResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
@@ -1051,6 +1057,11 @@ impl ToPage {
                 if details.len() > MAX_WORKER_MESSAGE { return Err(Error::PacketTooLarge); }
                 Ok(None)
             }
+            Self::AlarmFired { name, period_ms, .. } => {
+                worker::check_alarm_name(name)?;
+                worker::check_alarm_period(*period_ms)?;
+                Ok(None)
+            }
             Self::DispatchExternal { sender, json, .. } => {
                 sender.validate()?;
                 if json.is_empty() { return Err(Error::InvalidWorker); }
@@ -1069,7 +1080,8 @@ impl ToPage {
                 payload.check()?;
                 if tab.is_some_and(|n| n.get() > i32::MAX as u32)
                     || matches!(payload, ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_)
-                        | ExtensionPayload::DocumentReply(_) | ExtensionPayload::WriteClipboard(_))
+                        | ExtensionPayload::DocumentReply(_) | ExtensionPayload::WriteClipboard(_)
+                        | ExtensionPayload::AlarmGet(_) | ExtensionPayload::AlarmCreate { .. })
                     || matches!(payload, ExtensionPayload::Message(text) if text.is_empty())
                     || (tab.is_some() && matches!(payload, ExtensionPayload::Post(_) | ExtensionPayload::Disconnect))
                 {
@@ -1079,7 +1091,8 @@ impl ToPage {
             }
             Self::ExtensionMessage { message, .. } => {
                 if matches!(message.payload, ExtensionPayload::Connect(_) | ExtensionPayload::DocumentReply(_)
-                    | ExtensionPayload::WriteClipboard(_))
+                    | ExtensionPayload::WriteClipboard(_) | ExtensionPayload::AlarmGet(_)
+                    | ExtensionPayload::AlarmCreate { .. })
                     || (message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)))
                 {
                     return Err(Error::InvalidWorker);
@@ -1232,7 +1245,8 @@ impl FromPage {
             Self::RemoteFrame { .. } => Ok(None),
             Self::ExtensionMessage { message, .. } => {
                 if (message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)
-                    | ExtensionPayload::DocumentReply(_) | ExtensionPayload::Unanswered))
+                    | ExtensionPayload::DocumentReply(_) | ExtensionPayload::Unanswered
+                    | ExtensionPayload::AlarmGet(_) | ExtensionPayload::AlarmCreate { .. }))
                     || (message.slot.is_none() && matches!(message.payload, ExtensionPayload::WriteClipboard(_)))
                 {
                     return Err(Error::InvalidWorker);
@@ -1382,7 +1396,7 @@ impl FromPage {
                 | Self::Idle { .. } | Self::Audio { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
                 | ToPage::SetOffscreenClient { .. } | ToPage::DeliverClient { .. }
-                | ToPage::SentHeaders { .. } | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
+                | ToPage::SentHeaders { .. } | ToPage::AlarmFired { .. } | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
                 | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. } | ToPage::SelectFile { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })

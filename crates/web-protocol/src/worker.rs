@@ -139,6 +139,12 @@ pub enum ExtensionTabs {
 pub enum ExtensionPayload {
     /// A single JSON value. An empty reply closes the request without a value.
     Message(String),
+    /// Look up a browser-owned alarm by its nonempty UTF-8 name. Worker only.
+    /// The browser must authenticate the worker channel; a zero slot alone
+    /// also describes package pages and does not establish worker authority.
+    AlarmGet(String),
+    /// Create or replace a browser-owned alarm. Worker only; zero period is one-shot.
+    AlarmCreate { name: String, delay_ms: u32, period_ms: u32 },
     /// An isolated script asks the user to copy plain text in the active window.
     WriteClipboard(String),
     /// A worker asks the browser to contact this package's extension documents.
@@ -159,6 +165,7 @@ impl ExtensionPayload {
         match self {
             Self::Message(text) | Self::Connect(text) | Self::Post(text)
                 | Self::Broadcast(text) | Self::DocumentReply(text) | Self::WriteClipboard(text) => text,
+            Self::AlarmGet(name) | Self::AlarmCreate { name, .. } => name,
             Self::Disconnect | Self::Unanswered => "",
         }
     }
@@ -171,6 +178,15 @@ impl ExtensionPayload {
             return Err(Error::InvalidWorker);
         }
         if matches!(self, Self::Post(text) | Self::Broadcast(text) if text.is_empty()) { return Err(Error::InvalidWorker); }
+        match self {
+            Self::AlarmGet(name) => check_alarm_name(name)?,
+            Self::AlarmCreate { name, delay_ms, period_ms } => {
+                check_alarm_name(name)?;
+                if *delay_ms < MIN_ALARM_DELAY_MS { return Err(Error::InvalidWorker); }
+                check_alarm_period(*period_ms)?;
+            }
+            _ => {}
+        }
         Ok(())
     }
 }
@@ -201,6 +217,22 @@ pub struct ExtensionMessage {
     pub slot: Option<WorldSlot>,
     pub serial: NonZeroU32,
     pub payload: ExtensionPayload,
+}
+
+/// Leave room for six-byte JSON escapes in the 4096-byte event record.
+pub const MAX_ALARM_NAME: usize = 512;
+/// Minimum alarm delay and repeating period, in milliseconds.
+pub const MIN_ALARM_DELAY_MS: u32 = 30_000;
+
+pub(super) fn check_alarm_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() { return Err(Error::InvalidWorker); }
+    if name.len() > MAX_ALARM_NAME { return Err(Error::PacketTooLarge); }
+    Ok(())
+}
+
+pub(super) fn check_alarm_period(period_ms: u32) -> Result<(), Error> {
+    if period_ms != 0 && period_ms < MIN_ALARM_DELAY_MS { return Err(Error::InvalidWorker); }
+    Ok(())
 }
 
 /// Maximum UTF-8 bytes of an installed worker's serialized function and arguments.

@@ -609,6 +609,15 @@ grants and header selection. Run `navigation --extension-worker`
 for inactive, invalid and live calls, then the paired Manganese
 `extension-headers` case for matching and delivery.
 
+The worker can ask for a named alarm (22) or supply a delay, period
+and name (23). Only the browser owns the schedule and checks the
+installed extension's grant. It can start a fresh worker after idle
+termination and deliver `AlarmFired` through `lb_notify_alarm`. The
+event borrows up to 4096 bytes of UTF-8 JSON for one synchronous call
+and has no sender tab. Rebuild both sides of the worker protocol.
+Run `navigation --extension-worker` for routing and the Manganese
+`worker-alarms` journey for permission, replacement and wakeup.
+
 An activated extension worker accepts `lb_notify_tab`. Only the
 browser can send `ExtensionTab` (98) with a tab number, a window
 number and loading, complete or removed. Both numbers must fit

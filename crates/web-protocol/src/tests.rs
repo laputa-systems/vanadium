@@ -1369,11 +1369,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=146) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=148) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -4220,4 +4220,129 @@ fn maximum_change_attachment_and_aggregate_utf8_budget_are_independent() {
     encoded.extend_from_slice(b"\x03\x02\0\0\0\x01\0\0\0x");
     assert!(encoded.len() < MAX_CHANGE_ATTACHMENT);
     assert_eq!(decode_changes(&encoded), Err(Error::AttachmentTooLarge));
+}
+
+#[test]
+fn alarm_operations_are_bounded_worker_only_requests() {
+    use ExtensionPayload::{AlarmCreate, AlarmGet};
+    let serial = NonZeroU32::MAX;
+    let send = |slot, payload| FromPage::ExtensionMessage { id: ID, message: ExtensionMessage { slot, serial, payload } };
+    let world = Some(WorldSlot::new(2).unwrap());
+    let operations = [
+        (147, AlarmGet("tea".into())),
+        (148, AlarmCreate { name: "茶".into(), delay_ms: 30_000, period_ms: 0 }),
+        (148, AlarmCreate { name: "repeat".into(), delay_ms: u32::MAX, period_ms: 30_000 }),
+    ];
+    for (tag, payload) in operations {
+        let request = send(None, payload.clone());
+        let packet = request.encode().unwrap();
+        assert_eq!(packet[4], tag);
+        assert_eq!(packet[13], 0);
+        assert_eq!(FromPage::decode(&packet), Ok(request.clone()));
+        assert_eq!(request.attachment_len(), Ok(None));
+        assert_eq!(request.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+        corruptions(&packet, FromPage::decode);
+        assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
+        let mut wrong = packet.clone();
+        wrong[3] = 1;
+        assert_eq!(ToPage::decode(&wrong), Err(Error::UnknownTag(tag)));
+        let mut bad = packet.clone();
+        bad[13] = world.unwrap().get();
+        assert_eq!(FromPage::decode(&bad), Err(Error::InvalidWorker));
+        bad[13] = 0;
+        bad[14..18].fill(0);
+        assert_eq!(FromPage::decode(&bad), Err(Error::ZeroSerial));
+        assert_eq!(send(world, payload.clone()).encode(), Err(Error::InvalidWorker));
+        let message = ExtensionMessage { slot: None, serial, payload: payload.clone() };
+        assert_eq!(ToPage::ExtensionMessage { id: ID, message }.encode(), Err(Error::InvalidWorker));
+        assert_eq!(ToPage::DispatchExtension { id: ID, serial, tab: None, payload }.encode(), Err(Error::InvalidWorker));
+    }
+    let get = |name: String| send(None, AlarmGet(name));
+    for name in ["a".into(), "π".repeat(MAX_ALARM_NAME / 2)] {
+        let request = get(name);
+        let packet = request.encode().unwrap();
+        assert_eq!(packet.len(), wire::HEADER + 1 + 4 + 2 + request_name_len(&request));
+        assert_eq!(FromPage::decode(&packet), Ok(request));
+    }
+    assert_eq!(get(String::new()).encode(), Err(Error::InvalidWorker));
+    assert_eq!(get("x".repeat(MAX_ALARM_NAME + 1)).encode(), Err(Error::PacketTooLarge));
+    let mut oversized = get("x".repeat(MAX_ALARM_NAME)).encode().unwrap();
+    oversized[18..20].copy_from_slice(&((MAX_ALARM_NAME + 1) as u16).to_le_bytes());
+    oversized.push(b'x');
+    assert_eq!(FromPage::decode(&oversized), Err(Error::PacketTooLarge));
+    let mut invalid_utf8 = get("x".into()).encode().unwrap();
+    invalid_utf8[20] = 255;
+    assert_eq!(FromPage::decode(&invalid_utf8), Err(Error::InvalidUtf8));
+    let response = ToPage::ExtensionResult { id: ID, serial, json: "{}".into() };
+    assert_eq!(ToPage::decode(&response.encode().unwrap()), Ok(response.clone()));
+    assert_eq!(FromPage::Completed { id: ID }.validate_reply(&response), Ok(()));
+}
+
+fn request_name_len(request: &FromPage) -> usize {
+    match request {
+        FromPage::ExtensionMessage { message: ExtensionMessage { payload: ExtensionPayload::AlarmGet(name), .. }, .. } => name.len(),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn alarm_timing_and_browser_delivery_are_checked() {
+    let create = |name: &str, delay_ms, period_ms| FromPage::ExtensionMessage {
+        id: ID, message: ExtensionMessage { slot: None, serial: NonZeroU32::MIN,
+            payload: ExtensionPayload::AlarmCreate { name: name.into(), delay_ms, period_ms } },
+    };
+    for delay in [0, 1, 29_999] {
+        assert_eq!(create("a", delay, 0).encode(), Err(Error::InvalidWorker));
+    }
+    for period in [1, 29_999] {
+        assert_eq!(create("a", 30_000, period).encode(), Err(Error::InvalidWorker));
+    }
+    for (delay, period) in [(30_000, 0), (30_000, 30_000), (u32::MAX, u32::MAX)] {
+        let request = create("a", delay, period);
+        let packet = request.encode().unwrap();
+        assert_eq!(packet.len(), wire::HEADER + 1 + 4 + 2 + 1 + 8);
+        assert_eq!(&packet[21..25], &delay.to_le_bytes());
+        assert_eq!(&packet[25..29], &period.to_le_bytes());
+        assert_eq!(FromPage::decode(&packet), Ok(request));
+        let mut bad = packet.clone();
+        bad[21..25].copy_from_slice(&29_999_u32.to_le_bytes());
+        assert_eq!(FromPage::decode(&bad), Err(Error::InvalidWorker));
+        bad[21..25].copy_from_slice(&30_000_u32.to_le_bytes());
+        bad[25..29].copy_from_slice(&1_u32.to_le_bytes());
+        assert_eq!(FromPage::decode(&bad), Err(Error::InvalidWorker));
+    }
+    assert_eq!(create("", 30_000, 0).encode(), Err(Error::InvalidWorker));
+    assert_eq!(create(&"a".repeat(MAX_ALARM_NAME + 1), 30_000, 0).encode(), Err(Error::PacketTooLarge));
+    let fired = |name: String, scheduled_ms, period_ms| ToPage::AlarmFired { id: ID, name, scheduled_ms, period_ms };
+    for (name, scheduled, period) in [("a".into(), 0, 0), ("茶".into(), u64::MAX, 30_000),
+        ("a".repeat(MAX_ALARM_NAME), 123, u32::MAX)] {
+        let event = fired(name.clone(), scheduled, period);
+        let packet = event.encode().unwrap();
+        assert_eq!(packet[4], 149);
+        assert_eq!(packet.len(), wire::HEADER + 2 + name.len() + 8 + 4);
+        assert_eq!(&packet[15 + name.len()..23 + name.len()], &scheduled.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Ok(event.clone()));
+        assert_eq!(event.attachment_len(), Ok(None));
+        assert_eq!(event.id(), ID);
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&event), Ok(()));
+        assert_eq!(FromPage::Completed { id: NonZeroU64::MAX }.validate_reply(&event), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::Prepared { id: ID }.validate_reply(&event), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::ReadCookie { id: ID, serial: NonZeroU32::MIN }.validate_cookie(&event, NonZeroU32::MIN), Ok(()));
+        corruptions(&packet, ToPage::decode);
+        assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+        let mut wrong = packet.clone();
+        wrong[3] = 2;
+        assert_eq!(FromPage::decode(&wrong), Err(Error::UnknownTag(149)));
+        let mut bad = packet;
+        let offset = 23 + name.len();
+        bad[offset..offset + 4].copy_from_slice(&29_999_u32.to_le_bytes());
+        assert_eq!(ToPage::decode(&bad), Err(Error::InvalidWorker));
+    }
+    assert_eq!(fired(String::new(), 0, 0).encode(), Err(Error::InvalidWorker));
+    assert_eq!(fired("a".repeat(MAX_ALARM_NAME + 1), 0, 0).encode(), Err(Error::PacketTooLarge));
+    assert_eq!(fired("a".into(), 0, 1).encode(), Err(Error::InvalidWorker));
+    let mut oversized = fired("a".repeat(MAX_ALARM_NAME), 0, 0).encode().unwrap();
+    oversized[13..15].copy_from_slice(&((MAX_ALARM_NAME + 1) as u16).to_le_bytes());
+    oversized.insert(15, b'x');
+    assert_eq!(ToPage::decode(&oversized), Err(Error::PacketTooLarge));
 }

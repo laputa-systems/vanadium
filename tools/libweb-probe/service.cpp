@@ -35,7 +35,7 @@
 
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
 extern "C" bool lb_dispatch_tab(uint32_t, uint32_t, uint8_t);
-extern "C" bool lb_dispatch_headers(uint32_t, uint8_t const*, size_t);
+extern "C" bool lb_dispatch_worker_event(uint32_t, uint8_t const*, size_t);
 extern "C" bool lb_dispatch_external(uint32_t, uint32_t, uint8_t const*, size_t, uint8_t const*, size_t);
 extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool, uint8_t);
 
@@ -387,13 +387,23 @@ static bool deliver_extension(uint32_t serial, uint32_t tab, lb_span text, lb_ex
     return lb_dispatch_extension(0, serial, tab, text.data, text.length, result, static_cast<uint8_t>(kind));
 }
 
-bool lb_notify_headers(uint32_t tab, lb_span details)
+static bool notify_worker(uint32_t tab, lb_span details)
 {
     if (!active_extension())
         return false;
     auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
     Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
-    return lb_dispatch_headers(tab, details.data, details.length);
+    return lb_dispatch_worker_event(tab, details.data, details.length);
+}
+
+bool lb_notify_headers(uint32_t tab, lb_span details)
+{
+    return tab != 0 && notify_worker(tab, details);
+}
+
+bool lb_notify_alarm(lb_span details)
+{
+    return notify_worker(0, details);
 }
 
 bool lb_external_message(uint32_t serial, uint32_t tab, lb_span url, lb_span json)

@@ -407,6 +407,8 @@ mod host_navigation {
         CloseOffscreen,
         Download,
         Notify,
+        AlarmGet,
+        AlarmCreate,
         WriteClipboard,
         Tab(std::num::NonZeroU32, TabCall),
     }
@@ -429,6 +431,8 @@ mod host_navigation {
                     19 if slot == 0 && length != 0 => Some(Self::Download),
                     20 if slot == 0 && length != 0 => Some(Self::Notify),
                     21 if slot != 0 && length != 0 => Some(Self::WriteClipboard),
+                    22 if slot == 0 && length != 0 => Some(Self::AlarmGet),
+                    23 if slot == 0 && length != 0 => Some(Self::AlarmCreate),
                     3 if length == 0 => Some(Self::Disconnect),
                     _ => None,
                 },
@@ -482,6 +486,8 @@ mod host_navigation {
                 Self::Download => (0, 19),
                 Self::Notify => (0, 20),
                 Self::WriteClipboard => (0, 21),
+                Self::AlarmGet => (0, 22),
+                Self::AlarmCreate => (0, 23),
                 Self::Tab(tab, call) => (tab.get(), call as u8),
             }
         }
@@ -598,15 +604,16 @@ mod host_navigation {
     /// The active worker lends the event details until this synchronous turn returns.
     // SAFETY: service.cpp enters the worker context and declares this ABI.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn lb_dispatch_headers(tab: u32, data: *const u8, length: usize) -> bool {
+    unsafe extern "C" fn lb_dispatch_worker_event(tab: u32, data: *const u8, length: usize) -> bool {
         use libjs_rust::api::PrimitiveString;
-        if tab == 0 || tab > i32::MAX as u32 || data.is_null() || !(1..=4096).contains(&length) { return false; }
+        if tab > i32::MAX as u32 || data.is_null() || !(1..=4096).contains(&length) { return false; }
         // SAFETY: the caller supplies a readable span for this call.
         let Ok(details) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
         deliver(0, |vm| {
             let json = Root::new(vm, Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(details))));
-            let event = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8("sent")));
-            [Value::UNDEFINED, json.value(), Value::from_f64(tab as f64), Value::from_bool(false), event]
+            let (kind, sender) = if tab == 0 { ("alarm", Value::UNDEFINED) } else { ("sent", Value::from_f64(tab as f64)) };
+            let event = Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(kind)));
+            [Value::UNDEFINED, json.value(), sender, Value::from_bool(false), event]
         })
     }
 
