@@ -354,6 +354,11 @@ struct lb_preload {
 // UTF-16 code units before changing the document. Borrow the spans
 // only until return. A throw does not prevent later scripts or parsing.
 struct lb_page* lb_open_with_scripts(const uint8_t* html, size_t length, const struct lb_preload* scripts, size_t count);
+// The static page accepts these document encodings after the browser's
+// prescan. The byte limit applies before decoding. Scripts remain UTF-8.
+// Invalid encodings and invalid UTF-8 fail before running any scripts.
+enum lb_document_encoding { LB_UTF8, LB_WINDOWS_1250, LB_ISO_8859_15 };
+struct lb_page* lb_open_encoded(const uint8_t* html, size_t length, const struct lb_preload* scripts, size_t count, uint8_t encoding);
 // Run UTF-8 source (at most 524288 UTF-16 code units) on the live
 // document, discarding its value. Borrow the span only during this call.
 // Return 0 on success, 1 on invalid input and 2 on a script exception.

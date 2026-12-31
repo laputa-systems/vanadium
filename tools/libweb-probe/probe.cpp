@@ -10,12 +10,14 @@
 #include <AK/ScopeGuard.h>
 #ifdef LB_MANUAL_TICK
 #    include <LibGC/BlockDescriptor.h>
+#    include <LibTextCodec/Decoder.h>
 #    include <LibUnicode/Locale.h>
 #    include <LibUnicode/TimeZone.h>
 #    include <LibURL/Parser.h>
 #    include <LibWeb/HTML/EventNames.h>
 #    include <LibWeb/HTML/History.h>
 #    include <LibWeb/HTML/HistoryExecutor.h>
+#    include <LibWeb/HTML/Parser/HTMLParser.h>
 #    include <LibWeb/HTML/Navigation.h>
 #    include <LibWeb/Loader/ResourceLoader.h>
 #    include <LibWebCommon/HTML/NavigationPopulationRequest.h>
@@ -568,11 +570,33 @@ lb_page* lb_open(uint8_t const* html, size_t length)
 
 lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload const* scripts, size_t count)
 {
+    return lb_open_encoded(html, length, scripts, count, LB_UTF8);
+}
+
+lb_page* lb_open_encoded(uint8_t const* html, size_t length, lb_preload const* scripts, size_t count, uint8_t encoding)
+{
     if (!active.document || opened || !html || length > (1u << 20) || count > max_preloads || (count && !scripts))
         return nullptr;
-    auto input = Utf16String::from_well_formed_utf8(StringView(html, length));
-    if (!input.has_value())
+    Optional<Utf16String> input;
+    Optional<Utf16String> label;
+    if (encoding == LB_UTF8) {
+        input = Utf16String::from_well_formed_utf8(StringView(html, length));
+        if (!input.has_value())
+            return nullptr;
+#ifdef LB_MANUAL_TICK
+    } else if (encoding == LB_WINDOWS_1250 || encoding == LB_ISO_8859_15) {
+        label = encoding == LB_WINDOWS_1250 ? "windows-1250"_utf16 : "ISO-8859-15"_utf16;
+        auto decoder = TextCodec::decoder_for(label.value());
+        if (!decoder.has_value())
+            return nullptr;
+        auto decoded = decoder->to_utf16({ html, length });
+        if (decoded.is_error())
+            return nullptr;
+        input = decoded.release_value();
+#endif
+    } else {
         return nullptr;
+    }
     Vector<Utf16String, max_preloads> preloads;
     auto remaining = max_script_units;
     for (size_t i = 0; i < count; ++i) {
@@ -602,6 +626,8 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload con
         return nullptr;
 #endif
     opened = true;
+    if (label.has_value())
+        active.document->set_encoding(label);
     active.document->remove_all_children();
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     if (address_configured) {
@@ -619,7 +645,18 @@ lb_page* lb_open_with_scripts(uint8_t const* html, size_t length, lb_preload con
         if (!ok && scripts[i].world == LB_EXTERNAL_WORLD)
             return nullptr;
     }
-    active.document->parse_html_from_a_string(input.value());
+#ifdef LB_MANUAL_TICK
+    if (label.has_value()) {
+        // parse_html_from_a_string always supplies UTF-8 to the parser.
+        auto& document = *active.document;
+        document.set_document_type(Web::DOM::Document::Type::HTML);
+        auto mode = document.is_scripting_enabled() ? Web::HTML::ParserScriptingMode::Normal : Web::HTML::ParserScriptingMode::Disabled;
+        auto parser = Web::HTML::HTMLParser::create_for_decoded_string(document, input.value(), mode, label.value());
+        parser->set_allow_declarative_shadow_roots(document.allow_declarative_shadow_roots());
+        parser->run_and_record_source();
+    } else
+#endif
+        active.document->parse_html_from_a_string(input.value());
 #if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
     pump_requests(true);
 #endif

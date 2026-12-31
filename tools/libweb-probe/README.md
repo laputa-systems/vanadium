@@ -405,6 +405,15 @@ extra script and an extra code unit. It then opens at both limits.
 LibWeb runs the scripts before parsing and preserves a microtask
 and the next script after an exception.
 
+The static host can also pass a prescanned encoding to
+`lb_open_encoded`. Only the HTML bytes use that encoding. The original
+entry points and all preloads still require valid UTF-8. The
+`--windows-1250` and `--iso-8859-15` navigation checks decode the same
+two non-ASCII bytes differently. They verify the encoding both before
+parsing and in the parsed document. The decoded-string parser needs the
+label explicitly because the ordinary HTML string entry point selects
+UTF-8 again.
+
 The static facade takes a world number with each source span. Zero
 selects the page. Slots 1 through 32 use LibWeb's wrapper worlds as
 in [the donor's content script loader](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Libraries/LibWeb/WebExtensions/ContentScripts.cpp).

@@ -1093,8 +1093,33 @@ static int child_form(void)
 
 #endif
 
+static int encoded_document(uint8_t encoding)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("about:blank")) == 0);
+    CHECK(!lb_open_encoded(INPUT("<p>x"), NULL, 0, 255));
+    CHECK(!lb_open_encoded(INPUT("<p>\xff"), NULL, 0, LB_UTF8));
+    struct lb_preload invalid = { { INPUT("\xff") }, 0 };
+    CHECK(!lb_open_encoded(INPUT("<p>x"), &invalid, 1, encoding));
+    struct lb_preload preload = { { INPUT("window.before = document.characterSet") }, 0 };
+    struct lb_page* page = lb_open_encoded(INPUT("<!doctype html><p>\xe8\xa4"), &preload, 1, encoding);
+    CHECK(page);
+    uint8_t result[128];
+    size_t size;
+    CHECK(lb_eval(page, INPUT("[before,document.characterSet,...Array.from(document.body.textContent,c=>c.codePointAt(0))].join('|')"),
+        result, sizeof(result), &size) == 0);
+    const char* expected = encoding == LB_WINDOWS_1250 ? "windows-1250|windows-1250|269|164" : "ISO-8859-15|ISO-8859-15|232|8364";
+    CHECK(size == strlen(expected) && !memcmp(result, expected, size));
+    lb_close(page);
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--windows-1250"))
+        return encoded_document(LB_WINDOWS_1250);
+    if (argc == 2 && !strcmp(argv[1], "--iso-8859-15"))
+        return encoded_document(LB_ISO_8859_15);
 #ifdef LB_MANUAL_TICK
     if (argc == 2 && !strcmp(argv[1], "--extension-worker"))
         return extension_worker();
