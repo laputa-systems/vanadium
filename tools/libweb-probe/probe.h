@@ -531,9 +531,13 @@ enum lb_key_action {
     LB_KEY_CHAR = 3,
     LB_KEY_UP = 4,
     LB_SELECT_ALL_DOWN = 5,
-    LB_SELECT_ALL_UP = 6
+    LB_SELECT_ALL_UP = 6,
+    LB_PASTE = 7
 };
 int lb_keyboard(struct lb_page*, uint8_t phase, uint8_t key, uint16_t const* units, size_t length);
+// Plain UTF-8 from the focused same-origin selection. Protected fields yield no bytes.
+// Caller lends capacity writable bytes. Returns 3 instead of truncating.
+int lb_selection(struct lb_page*, uint8_t* output, size_t capacity, size_t* written);
 // After an empty take, report milliseconds until the
 // next turn, or zero if idle. Returns 1 for a closed page or null output.
 int lb_next_wake(struct lb_page*, uint32_t* milliseconds);

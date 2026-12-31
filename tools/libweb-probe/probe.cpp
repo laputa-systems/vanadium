@@ -1124,30 +1124,52 @@ int lb_capture(lb_page* page, uint32_t width, uint32_t height, uint8_t* output, 
 #ifdef LB_MANUAL_TICK
 extern "C" int lb_handle_keyboard(Web::DOM::Document&, uint8_t, uint8_t, uint16_t const*, size_t);
 
+static GC::Ptr<Web::HTML::LocalNavigable> input_target(lb_page* page)
+{
+    auto focused = page->document->page().hosted_focused_navigable();
+    if (!focused)
+        return nullptr;
+    auto document = focused->active_document();
+    if (!document || (document.ptr() != page->document.ptr() && !document->origin().is_same_origin(page->document->origin())))
+        return nullptr;
+    return focused;
+}
+
+int lb_selection(lb_page* page, uint8_t* output, size_t capacity, size_t* written)
+{
+    if (!is_open_page(page) || !output || !written)
+        return 1;
+    auto focused = input_target(page);
+    if (!focused)
+        return 2;
+    return copy_result(focused->selected_text(), output, capacity, written);
+}
+
 int lb_keyboard(lb_page* page, uint8_t phase, uint8_t key, uint16_t const* units, size_t length)
 {
-    if (!is_open_page(page) || phase > LB_SELECT_ALL_UP)
+    if (!is_open_page(page) || phase > LB_PASTE)
         return 1;
     bool select_all = phase == LB_SELECT_ALL_DOWN || phase == LB_SELECT_ALL_UP;
     bool shifted = key >= 'A' && key <= 'Z' && phase != LB_KEY_DOWN;
     bool backspace = key == '\b' && (phase == LB_KEY_DOWN || phase == LB_KEY_UP);
     if (select_all && key != 'a')
         return 1;
-    if (phase == LB_INSERT) {
+    if (phase == LB_INSERT || phase == LB_PASTE) {
         if (!units || key || length > 4096)
             return 1;
     } else if (units || length || !(shifted || backspace || (key >= 'a' && key <= 'z') || (key >= '0' && key <= '9') || key == ' ' || key == '\r')) {
         return 1;
     }
     auto& target = page->document->page();
-    auto focused = target.hosted_focused_navigable();
+    auto focused = input_target(page);
     if (!focused)
         return 2;
     GC::Root<Web::DOM::Document> document = focused->active_document();
-    if (!document || (document != page->document && !document->origin().is_same_origin(page->document->origin())))
-        return 2;
     int result;
-    if (phase == LB_KEY_DOWN || phase == LB_KEY_UP || select_all) {
+    if (phase == LB_PASTE) {
+        focused->paste(Utf16View { reinterpret_cast<char16_t const*>(units), length });
+        result = 0;
+    } else if (phase == LB_KEY_DOWN || phase == LB_KEY_UP || select_all) {
         bool down = phase == LB_KEY_DOWN || phase == LB_SELECT_ALL_DOWN;
         auto code = static_cast<Web::UIEvents::KeyCode>(key >= 'a' && key <= 'z' ? key - 'a' + 'A' : key);
         Web::KeyEvent event {

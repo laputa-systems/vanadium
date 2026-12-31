@@ -29,12 +29,14 @@ pub enum KeyboardInput {
     ShiftUp(char),
     /// Insert Unicode text as one edit without generating key events.
     Text(String),
+    /// Paste plain text supplied by the browser after a seat gesture.
+    Paste(String),
 }
 
 impl KeyboardInput {
     pub(super) fn validate(&self) -> Result<(), Error> {
         match self {
-            Self::Text(text) if text.len() <= MAX_INSERT_TEXT => Ok(()),
+            Self::Text(text) | Self::Paste(text) if text.len() <= MAX_INSERT_TEXT => Ok(()),
             Self::SelectAllDown | Self::SelectAllUp => Ok(()),
             Self::Down('\x08') | Self::Up('\x08') => Ok(()),
             Self::ShiftRawDown('A'..='Z') | Self::ShiftCharacter('A'..='Z') | Self::ShiftUp('A'..='Z') => Ok(()),

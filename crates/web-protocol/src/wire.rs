@@ -46,6 +46,8 @@
 //! Backspace uses BS only in phases 2 and 4. Phases 7, 8 and 9 carry
 //! uppercase ASCII letters for Shift raw down, character and up.
 //! KeyboardProcessed has no payload.
+//! CopySelection has no payload. SelectionText and keyboard phase 10 (paste)
+//! carry a u16 byte length followed by up to 4096 UTF-8 bytes.
 //! Wheel carries two u32 viewport dimensions and four little-endian binary64
 //! values (x, y, deltaX, deltaY). WheelProcessed has no payload.
 //! A remote hit instead returns FrameInput (88), two child-local u32
@@ -408,6 +410,8 @@ const RESOLVE_NODE: u8 = 152;
 const TRAVERSE_FRAGMENT: u8 = 153;
 const FRAGMENT_CHANGED_PUSH: u8 = 154;
 const FRAGMENT_CHANGED_REPLACE: u8 = 155;
+const COPY_SELECTION: u8 = 156;
+const SELECTION_TEXT: u8 = 157;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -981,13 +985,17 @@ impl ToPage {
                 }
                 out
             }
+            Self::CopySelection { id } => header(Direction::To, COPY_SELECTION, *id, 0),
             Self::Keyboard { id, input } => {
-                let len = if let KeyboardInput::Text(text) = input { 3 + text.len() } else { 2 };
+                let len = match input {
+                    KeyboardInput::Text(text) | KeyboardInput::Paste(text) => 3 + text.len(),
+                    _ => 2,
+                };
                 let mut out = header(Direction::To, KEYBOARD, *id, len);
                 let key = |c| u8::try_from(c).map_err(|_| Error::InvalidKeyboardInput);
                 match input {
-                    KeyboardInput::Text(text) => {
-                        out.push(0);
+                    KeyboardInput::Text(text) | KeyboardInput::Paste(text) => {
+                        out.push(if matches!(input, KeyboardInput::Paste(_)) { 10 } else { 0 });
                         append_text(&mut out, text)?;
                     }
                     KeyboardInput::RawDown(c) => out.extend_from_slice(&[1, key(*c)?]),
@@ -1349,6 +1357,7 @@ impl ToPage {
                 7 => KeyboardInput::ShiftRawDown(char::from(reader.byte()?)),
                 8 => KeyboardInput::ShiftCharacter(char::from(reader.byte()?)),
                 9 => KeyboardInput::ShiftUp(char::from(reader.byte()?)),
+                10 if reader.0.len() >= 2 => KeyboardInput::Paste(reader.text()?),
                 _ => return Err(Error::InvalidKeyboardInput),
             } },
             STOP => Self::Stop { id },
@@ -1373,6 +1382,7 @@ impl ToPage {
             GET_SNAPSHOT => Self::Snapshot { id },
             LOCAL_FRAMES => Self::LocalFrames { id },
             QUERY => Self::Query { id, scope: reader.number()?, bytes: reader.number()? },
+            COPY_SELECTION => Self::CopySelection { id },
             SELECT_FILE => Self::SelectFile {
                 id, key: NonZeroU32::new(reader.number()?).ok_or(Error::InvalidNode)?,
                 bytes: reader.number()?, filename: reader.text()?,
@@ -1609,6 +1619,11 @@ impl FromPage {
             Self::FrameInput { id, x, y } => pair(Direction::From, FRAME_INPUT, id, x, y),
             Self::WheelProcessed { id } => header(Direction::From, WHEEL_PROCESSED, id, 0),
             Self::KeyboardProcessed { id } => header(Direction::From, KEYBOARD_PROCESSED, id, 0),
+            Self::SelectionText { id, ref text } => {
+                let mut out = header(Direction::From, SELECTION_TEXT, id, 2 + text.len());
+                append_text(&mut out, text)?;
+                out
+            }
             Self::MouseProcessed { id } => header(Direction::From, MOUSE_PROCESSED, id, 0),
             Self::Selected { id, node } => word(Direction::From, SELECTED, id, node.map_or(0, NonZeroU32::get)),
             Self::Executed { id } => header(Direction::From, EXECUTED, id, 0),
@@ -1916,6 +1931,7 @@ impl FromPage {
             FRAME_INPUT => Self::FrameInput { id, x: reader.number()?, y: reader.number()? },
             WHEEL_PROCESSED => Self::WheelProcessed { id },
             KEYBOARD_PROCESSED => Self::KeyboardProcessed { id },
+            SELECTION_TEXT => Self::SelectionText { id, text: reader.text()? },
             MOUSE_PROCESSED => Self::MouseProcessed { id },
             SELECTED => Self::Selected { id, node: NonZeroU32::new(reader.number()?) },
             EXECUTED => Self::Executed { id },

@@ -1226,6 +1226,15 @@ matching ID even if a listener prevented the edit. Unsupported input
 cannot be truncated or treated as another key. The production pin
 predates this command.
 
+For a seat copy, `CopySelection` (156) requests the focused selection.
+`SelectionText` (157) carries at most 4096 UTF-8 bytes. An empty
+selection, including a password selection, leaves the clipboard alone.
+Paste uses keyboard wire phase 10 and facade phase `LB_PASTE`. It takes
+the normal paste path so the document can cancel insertion. Both
+operations use the same focused, same-origin check as keyboard input.
+The browser owns the clipboard and must authorize the seat gesture.
+Update both ends before using these tags.
+
 The [facade](probe.h) accepts at most 4096 UTF-16 code units.
 This is a bound on the memory it may borrow. The browser and wire
 separately limit UTF-8 bytes before conversion. Only an insertion

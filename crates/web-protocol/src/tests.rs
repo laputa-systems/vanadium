@@ -1466,11 +1466,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=153) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=153 | 156) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=148 | 154..=155) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=148 | 154..=155 | 157) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -2427,6 +2427,32 @@ fn keyboard_validates_keys_phases_and_utf8_before_dispatch() {
     bytes.push(b'x');
     bytes[14..16].copy_from_slice(&((MAX_INSERT_TEXT + 1) as u16).to_le_bytes());
     assert_eq!(ToPage::decode(&bytes), Err(Error::InvalidKeyboardInput));
+}
+
+#[test]
+fn seat_selection_and_paste_are_bounded_and_correlated() {
+    let copy = ToPage::CopySelection { id: ID };
+    let packet = copy.encode().unwrap();
+    assert_eq!(packet[4], 156);
+    assert_eq!(ToPage::decode(&packet), Ok(copy.clone()));
+    corruptions(&packet, ToPage::decode);
+    for text in [String::new(), "é中🌱".into(), "é".repeat(MAX_INSERT_TEXT / 2)] {
+        let paste = ToPage::Keyboard { id: ID, input: KeyboardInput::Paste(text.clone()) };
+        let reply = FromPage::SelectionText { id: ID, text };
+        let packet = paste.encode().unwrap();
+        assert_eq!(packet[13], 10);
+        assert_eq!(ToPage::decode(&packet), Ok(paste.clone()));
+        let response = reply.clone().encode().unwrap();
+        assert_eq!(response[4], 157);
+        assert_eq!(FromPage::decode(&response), Ok(reply.clone()));
+        assert_eq!(reply.validate_reply(&copy), Ok(()));
+        assert_eq!(reply.validate_reply(&paste), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::KeyboardProcessed { id: ID }.validate_reply(&copy), Err(Error::UnexpectedReply));
+    }
+    let text = "x".repeat(MAX_INSERT_TEXT + 1);
+    let paste = ToPage::Keyboard { id: ID, input: KeyboardInput::Paste(text.clone()) };
+    assert_eq!(paste.encode(), Err(Error::InvalidKeyboardInput));
+    assert_eq!(FromPage::SelectionText { id: ID, text }.encode(), Err(Error::InvalidKeyboardInput));
 }
 
 #[test]

@@ -480,6 +480,8 @@ pub enum ToPage {
     Wheel { id: NonZeroU64, width: u32, height: u32, input: WheelInput },
     /// Deliver trusted keyboard input to the page's current focus.
     Keyboard { id: NonZeroU64, input: KeyboardInput },
+    /// Read the focused selection for a browser-initiated plain text copy.
+    CopySelection { id: NonZeroU64 },
     /// Stop the page and acknowledge with [FromPage::Stopped].
     Stop { id: NonZeroU64 },
     /// Evaluate a classic script supplied as one sealed UTF-16LE attachment.
@@ -727,6 +729,8 @@ pub enum FromPage {
     WheelProcessed { id: NonZeroU64 },
     /// Acknowledge [ToPage::Keyboard] even if the page canceled the edit.
     KeyboardProcessed { id: NonZeroU64 },
+    /// Empty for an absent or protected selection. Never truncated.
+    SelectionText { id: NonZeroU64, text: String },
     /// A matching element number or no match. No attachment in either case.
     Selected { id: NonZeroU64, node: Option<NonZeroU32> },
     /// Acknowledge [ToPage::Preload] or [ToPage::PreloadWorld] without an attachment or execution result.
@@ -948,7 +952,7 @@ impl ToPage {
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. } | Self::Scroll { id, .. } | Self::Reveal { id, .. }
-            | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Keyboard { id, .. }
+            | Self::Mouse { id, .. } | Self::Wheel { id, .. } | Self::Keyboard { id, .. } | Self::CopySelection { id }
             | Self::Counters { id } | Self::TakeRequest { id }
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Emulate { id, .. }
@@ -1030,7 +1034,7 @@ impl ToPage {
                 input.validate()?;
                 Ok(None)
             }
-            Self::Stop { .. } | Self::Title { .. } | Self::Serialize { .. } | Self::Snapshot { .. } | Self::LocalFrames { .. }
+            Self::Stop { .. } | Self::Title { .. } | Self::CopySelection { .. } | Self::Serialize { .. } | Self::Snapshot { .. } | Self::LocalFrames { .. }
             | Self::Accessibility { .. }
             | Self::ObserveChanges { .. } | Self::DrainChanges { .. } | Self::DisableChanges { .. }
             | Self::CreateWorld { .. } => Ok(None),
@@ -1194,7 +1198,7 @@ impl FromPage {
             | Self::WorldCreated { id, .. } | Self::Changes { id, .. } | Self::ChangesDisabled { id }
             | Self::Thrown { id, .. } | Self::Serialized { id, .. } | Self::Prepared { id }
             | Self::Snapshot { id, .. } | Self::LocalFrames { id, .. } | Self::Boxes { id, .. } | Self::MouseProcessed { id } | Self::WheelProcessed { id } | Self::FrameInput { id, .. }
-            | Self::KeyboardProcessed { id }
+            | Self::KeyboardProcessed { id } | Self::SelectionText { id, .. }
             | Self::HitTest { id, .. } | Self::ClientRects { id, .. }
             | Self::ContentQuads { id, .. } | Self::InspectorBounds { id, .. }
             | Self::Viewport { id, .. }
@@ -1252,6 +1256,10 @@ impl FromPage {
             Self::Snapshot { bytes, .. } => {
                 if *bytes < snapshot::MIN_BYTES { return Err(Error::InvalidSnapshot); }
                 attachment(*bytes, MAX_DOM)
+            }
+            Self::SelectionText { text, .. } => {
+                if text.len() > MAX_INSERT_TEXT { return Err(Error::InvalidKeyboardInput); }
+                Ok(None)
             }
             Self::Selected { node, .. } | Self::HitTest { node, .. } => {
                 if let Some(index) = node { validate_node(index.get())?; }
@@ -1458,6 +1466,7 @@ impl FromPage {
             | (ToPage::ContentQuads { .. }, Self::ContentQuads { .. } | Self::Failed { .. })
             | (ToPage::InspectorBounds { .. }, Self::InspectorBounds { .. } | Self::Failed { .. })
             | (ToPage::Mouse { .. }, Self::MouseProcessed { .. } | Self::FrameInput { .. } | Self::Failed { .. })
+            | (ToPage::CopySelection { .. }, Self::SelectionText { .. } | Self::Failed { .. })
             | (ToPage::Keyboard { .. }, Self::KeyboardProcessed { .. } | Self::Failed { .. })
             | (ToPage::Wheel { .. }, Self::WheelProcessed { .. } | Self::FrameInput { .. } | Self::Failed { .. })
             | (ToPage::Counters { .. }, Self::Counters { .. } | Self::Failed { .. })
