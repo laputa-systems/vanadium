@@ -37,6 +37,7 @@ static constexpr double frame_interval = 1000.0 / 60;
 #include <LibWeb/HTML/EventLoop/TaskQueue.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <string_view>
 
 namespace {
 namespace Engine = Web::Fetch::Engine;
@@ -74,21 +75,34 @@ lb_decode_image decode_image;
 CanvasCallbacks canvas;
 #endif
 
-extern "C" {
-static bool has_svg_signature(StringView contents)
+constexpr bool has_svg_signature(std::string_view contents)
 {
-    if (contents.starts_with("\xef\xbb\xbf"sv))
-        contents = contents.substring_view(3);
-    contents = contents.trim_whitespace();
-    if (contents.starts_with("<?xml "sv)) {
-        auto end = contents.find("?>"sv);
-        if (!end.has_value())
+    constexpr std::string_view whitespace = " \t\r\n";
+    if (contents.starts_with("\xef\xbb\xbf"))
+        contents.remove_prefix(3);
+    auto start = contents.find_first_not_of(whitespace);
+    if (start == contents.npos)
+        return false;
+    contents.remove_prefix(start);
+    if (contents.starts_with("<?xml") && contents.find_first_of(whitespace, 5) == 5) {
+        auto end = contents.find("?>");
+        if (end == contents.npos)
             return false;
-        contents = contents.substring_view(*end + 2).trim_whitespace();
+        start = contents.find_first_not_of(whitespace, end + 2);
+        if (start == contents.npos)
+            return false;
+        contents.remove_prefix(start);
     }
-    return contents.starts_with("<svg"sv) && contents.length() > 4 && " \t\r\n/>"sv.contains(contents[4]);
+    return contents.starts_with("<svg") && contents.find_first_of(" \t\r\n/>", 4) == 4;
 }
 
+static_assert(has_svg_signature("<svg/>"));
+static_assert(has_svg_signature("\xef\xbb\xbf<?xml\nversion='1.0'?>\r\n<svg width='2'/>"));
+static_assert(!has_svg_signature("<?xml version='1.0'?>"));
+static_assert(!has_svg_signature("<?xml version='1.0'?><root/>"));
+static_assert(!has_svg_signature("<svg-data/>"));
+
+extern "C" {
 static bool copy_binary(void* context, uint8_t const* bytes, size_t size)
 {
     auto& body = *static_cast<Optional<ByteBuffer>*>(context);
@@ -286,7 +300,7 @@ public:
                     fields->append({ "Content-Type", "image/x-icon" });
                 else if (body->bytes().starts_with(jxl) || body->bytes().starts_with(jxl_box))
                     fields->append({ "Content-Type", "image/jxl" });
-                else if (has_svg_signature(contents))
+                else if (has_svg_signature({ contents.characters_without_null_termination(), contents.length() }))
                     fields->append({ "Content-Type", "image/svg+xml" });
                 else {
                     complete(false, {}, "unknown image type"sv, {});
