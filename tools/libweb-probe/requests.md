@@ -209,6 +209,14 @@ runs the work on the page thread and delivers the result through the
 existing deferred callback. The ten-tab Shadowdriver test exercises
 both resources through the browser's network service.
 
+## TrueType fonts
+
+The static page can request a same-origin HTTP(S) font through
+`LB_FONT` (wire destination 5). The host must check the path and
+optional query against the committing document, reject redirects and
+return only bounded `font/ttf` bytes. The loader passes binary data
+to the font decoder. Workers and extension assets cannot use this path.
+
 ## Child HTML
 
 The static host may answer `LB_CHILD_DOCUMENT` through the same

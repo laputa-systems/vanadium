@@ -1966,7 +1966,7 @@ fn parser_exchange_packets_and_closed_codes() {
     let serial = NonZeroU32::new(0xfedc_ba98).unwrap();
     for (destination, code) in [
         (Destination::Style, 1), (Destination::ClassicScript, 2),
-        (Destination::Image, 3), (Destination::ChildDocument, 4),
+        (Destination::Image, 3), (Destination::ChildDocument, 4), (Destination::Font, 5),
     ] {
         let request = FromPage::Fetch { id, serial, destination, reference: "é".into() };
         let mut packet = b"VP\x01\x02\x09\x01\0\0\0\0\0\0\0\x98\xba\xdc\xfe".to_vec();
@@ -1977,7 +1977,7 @@ fn parser_exchange_packets_and_closed_codes() {
         assert_eq!(FromPage::decode(&packet), Ok(request));
         assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
         corruptions(&packet, FromPage::decode);
-        for invalid in [0, 5, 255] {
+        for invalid in [0, 6, 255] {
             packet[17] = invalid;
             assert_eq!(FromPage::decode(&packet), Err(Error::UnknownDestination(invalid)));
         }

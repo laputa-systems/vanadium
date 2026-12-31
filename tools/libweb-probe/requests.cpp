@@ -159,12 +159,14 @@ public:
         auto destination = request.destination();
 #ifdef LB_MANUAL_TICK
         bool const image = destination == Destination::Image;
+        bool const font = destination == Destination::Font && !worker_requests;
         auto guard = ArmedScopeGuard([&] {
             if (image)
                 image_unavailable = true;
         });
 #else
         constexpr bool image = false;
+        constexpr bool font = false;
 #endif
         auto post = request.method() == "POST"sv && fetch_resource && !worker_requests && !destination.has_value();
 #ifndef LB_MANUAL_TICK
@@ -269,11 +271,11 @@ public:
             return nullptr;
         }
         if (live == LB_REQUEST_FETCH && fetch_resource && !path.starts_with("//"sv)
-            && (destination == Destination::Style || destination == Destination::Script || (image && !query.has_value()))) {
-            auto kind = image ? LB_IMAGE : destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
+            && (destination == Destination::Style || destination == Destination::Script || font || (image && !query.has_value()))) {
+            auto kind = font ? LB_FONT : image ? LB_IMAGE : destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
             Optional<ByteBuffer> body;
             auto bytes = reference.value().bytes();
-            if (!fetch_resource(kind, bytes.data(), bytes.size(), &body, image ? copy_binary : copy_resource) || !body.has_value()) {
+            if (!fetch_resource(kind, bytes.data(), bytes.size(), &body, (image || font) ? copy_binary : copy_resource) || !body.has_value()) {
                 complete(false, {}, "resource unavailable"sv, {});
                 return nullptr;
             }
@@ -306,7 +308,9 @@ public:
                     complete(false, {}, "unknown image type"sv, {});
                     return nullptr;
                 }
-            } else if (kind == LB_STYLE)
+            } else if (font)
+                fields->append({ "Content-Type", "font/ttf" });
+            else if (kind == LB_STYLE)
                 fields->append({ "Content-Type", "text/css;charset=utf-8" });
             else
                 fields->append({ "Content-Type", "text/javascript;charset=utf-8" });

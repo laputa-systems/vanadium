@@ -131,7 +131,7 @@ bool lb_install_services(lb_send);
 // even when the host continues the request. For a child document the callback
 // receives the serialized path and optional query and returns UTF-8 HTML.
 // Borrow all spans for one call. Never retain pointers or reenter the VM.
-enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT, LB_IMAGE, LB_CHILD_DOCUMENT };
+enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT, LB_IMAGE, LB_CHILD_DOCUMENT, LB_FONT };
 typedef bool (*lb_resource_sink)(void*, const uint8_t*, size_t);
 // A successful fetch returns its nonzero commit-local resource serial. Zero marks refusal.
 typedef uint32_t (*lb_fetch)(uint32_t, const uint8_t*, size_t, void*, lb_resource_sink);

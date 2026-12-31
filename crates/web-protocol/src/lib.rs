@@ -402,6 +402,8 @@ pub enum Destination {
     Image,
     /// A child HTML document, bounded by the same limit as its parent.
     ChildDocument,
+    /// A same-origin binary font loaded during document commit.
+    Font,
 }
 
 /// A resource load cannot report a script exception or page cancellation.

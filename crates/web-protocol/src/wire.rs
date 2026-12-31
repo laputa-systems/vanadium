@@ -505,6 +505,7 @@ impl Destination {
     const CLASSIC_SCRIPT: u8 = 2;
     const IMAGE: u8 = 3;
     const CHILD_DOCUMENT: u8 = 4;
+    const FONT: u8 = 5;
 
     fn code(self) -> u8 {
         match self {
@@ -512,6 +513,7 @@ impl Destination {
             Self::ClassicScript => Self::CLASSIC_SCRIPT,
             Self::Image => Self::IMAGE,
             Self::ChildDocument => Self::CHILD_DOCUMENT,
+            Self::Font => Self::FONT,
         }
     }
 
@@ -521,6 +523,7 @@ impl Destination {
             Self::CLASSIC_SCRIPT => Ok(Self::ClassicScript),
             Self::IMAGE => Ok(Self::Image),
             Self::CHILD_DOCUMENT => Ok(Self::ChildDocument),
+            Self::FONT => Ok(Self::Font),
             _ => Err(Error::UnknownDestination(code)),
         }
     }

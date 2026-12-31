@@ -144,6 +144,37 @@ static uint32_t fetch(uint32_t kind, const uint8_t* path, size_t size, void* con
     return 0;
 }
 
+#ifdef LB_MANUAL_TICK
+static unsigned font_requests;
+static bool unexpected_font;
+static uint32_t refuse_font(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+{
+    (void)context;
+    (void)emit;
+    static const char reference[] = "/face.ttf?v=a%2Fb";
+    ++font_requests;
+    unexpected_font = kind != LB_FONT || size != sizeof(reference) - 1 || memcmp(path, reference, size);
+    return 0;
+}
+
+static int font_document(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_install_resources(refuse_font));
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><style>"
+        "@font-face{font-family:Face;src:url(http://127.0.0.1:8081/other.ttf),url(/face.ttf?v=a%2Fb)}"
+        "body{font-family:Face}</style><body>text<script>document.body.offsetWidth</script>"));
+    CHECK(page && font_requests == 1 && !unexpected_font);
+    uint8_t result[16];
+    size_t size;
+    CHECK(lb_eval(page, INPUT("Array.from(document.fonts)[0].status"), result, sizeof(result), &size) == 0);
+    CHECK(size == 5 && !memcmp(result, "error", size));
+    lb_close(page);
+    return 0;
+}
+#endif
+
 static int incomplete_document(bool frame)
 {
     CHECK(lb_initialize() == 0);
@@ -1125,6 +1156,8 @@ int main(int argc, char** argv)
     if (argc == 2 && !strcmp(argv[1], "--iso-8859-15"))
         return encoded_document(LB_ISO_8859_15);
 #ifdef LB_MANUAL_TICK
+    if (argc == 2 && !strcmp(argv[1], "--font"))
+        return font_document();
     if (argc == 2 && !strcmp(argv[1], "--extension-worker"))
         return extension_worker();
     if (argc == 2 && !strcmp(argv[1], "--external-message"))
