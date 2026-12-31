@@ -643,6 +643,23 @@ mod host_navigation {
         })
     }
 
+    // SAFETY: service.cpp lends a nonempty name for this call in the active worker's settings.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn lb_dispatch_command(tab: u32, window: u32, data: *const u8, length: usize) -> bool {
+        use libjs_rust::api::PrimitiveString;
+
+        if tab.min(window) == 0 || tab.max(window) > i32::MAX as u32 { return false; }
+        // SAFETY: lb_notify_command checks the pointer and bounds the borrowed span to 64 bytes.
+        let Ok(name) = core::str::from_utf8(unsafe { core::slice::from_raw_parts(data, length) }) else { return false };
+        if !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) { return false; }
+        deliver(0, |vm| {
+            let string = |s: &str| Value::from_string(PrimitiveString::create(vm, ak::Utf16String::from_utf8(s)));
+            let command = Root::new(vm, string(name));
+            [Value::UNDEFINED, command.value(), Value::from_f64(tab as f64), Value::from_bool(false),
+                string("command"), Value::from_f64(window as f64)]
+        })
+    }
+
     // SAFETY: service.cpp enters the activated worker's settings on this thread.
     #[unsafe(no_mangle)]
     extern "C" fn lb_dispatch_tab(tab: u32, window: u32, event: u8) -> bool {

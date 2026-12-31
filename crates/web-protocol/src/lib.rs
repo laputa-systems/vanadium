@@ -166,7 +166,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{BasicNotification, ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_ALARM_NAME, MIN_ALARM_DELAY_MS, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{BasicNotification, ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_ALARM_NAME, MAX_EXTENSION_COMMAND_NAME, MIN_ALARM_DELAY_MS, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -598,6 +598,9 @@ pub enum ToPage {
     /// Notify an installed worker. No page metadata or host grant travels with this event.
     /// Expects [FromPage::Completed].
     ExtensionTab { id: NonZeroU64, tab: NonZeroU32, window: NonZeroU32, event: TabEvent },
+    /// Deliver a browser-selected command to an installed worker for the target tab and window.
+    /// The browser owns command routing and authorization. Expects [FromPage::Completed].
+    ExtensionCommand { id: NonZeroU64, tab: NonZeroU32, window: NonZeroU32, name: String },
     /// Settle [FromPage::InjectScript], [FromPage::TabAction], [FromPage::Offscreen], [FromPage::Notify], [FromPage::ManageTabs] or alarm operations in [FromPage::ExtensionMessage]. The worker shares
     /// one serial sequence across these calls. Empty data denotes denial or failure.
     ExtensionResult { id: NonZeroU64, serial: NonZeroU32, json: String },
@@ -897,7 +900,7 @@ impl ToPage {
             | Self::Retain { .. } | Self::CallFunction { .. }
             | Self::AwaitValue { .. } | Self::EvaluateWorld { .. } | Self::EvaluateWorldByValue { .. }
             | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::EnableExternal { .. } | Self::DispatchExternal { .. } | Self::SentHeaders { .. } | Self::AlarmFired { .. }
-            | Self::ExtensionTab { .. } | Self::ExtensionResult { .. }
+            | Self::ExtensionTab { .. } | Self::ExtensionCommand { .. } | Self::ExtensionResult { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
             | Self::NavigateFragment { .. }
             | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::DispatchExtension { .. }
@@ -926,7 +929,7 @@ impl ToPage {
             | Self::PollEvaluation { id, .. } | Self::CancelEvaluation { id, .. }
             | Self::InstallExtension { id, .. } | Self::EvaluateExtension { id, .. } | Self::EnableExternal { id } | Self::DispatchExternal { id, .. } | Self::SentHeaders { id, .. } | Self::AlarmFired { id, .. } | Self::ReadExtensionBlob { id, .. }
             | Self::SetOffscreenClient { id, .. } | Self::DeliverClient { id, .. }
-            | Self::ExtensionTab { id, .. } | Self::ExtensionResult { id, .. }
+            | Self::ExtensionTab { id, .. } | Self::ExtensionCommand { id, .. } | Self::ExtensionResult { id, .. }
             | Self::CreateWorld { id, .. } | Self::EvaluateWorld { id, .. } | Self::EvaluateWorldByValue { id, .. }
             | Self::Execute { id, .. } | Self::Title { id } | Self::Serialize { id }
             | Self::ObserveChanges { id } | Self::DrainChanges { id } | Self::DisableChanges { id }
@@ -1070,6 +1073,11 @@ impl ToPage {
             }
             Self::ExtensionTab { tab, window, .. } => {
                 if tab.get().max(window.get()) > i32::MAX as u32 { return Err(Error::InvalidWorker); }
+                Ok(None)
+            }
+            Self::ExtensionCommand { tab, window, name, .. } => {
+                if tab.get().max(window.get()) > i32::MAX as u32 { return Err(Error::InvalidWorker); }
+                worker::check_extension_command_name(name)?;
                 Ok(None)
             }
             Self::ExtensionResult { json, .. } => {
@@ -1396,7 +1404,7 @@ impl FromPage {
                 | Self::Idle { .. } | Self::Audio { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
                 | ToPage::SetOffscreenClient { .. } | ToPage::DeliverClient { .. }
-                | ToPage::SentHeaders { .. } | ToPage::AlarmFired { .. } | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionResult { .. }
+                | ToPage::SentHeaders { .. } | ToPage::AlarmFired { .. } | ToPage::DispatchExternal { .. } | ToPage::DispatchExtension { .. } | ToPage::ExtensionMessage { .. } | ToPage::ExtensionTab { .. } | ToPage::ExtensionCommand { .. } | ToPage::ExtensionResult { .. }
                 | ToPage::RemoteFrame { .. } | ToPage::WebLock { .. } | ToPage::SelectFile { .. }, Self::Completed { .. } | Self::Failed { .. })
             | (ToPage::Query { .. }, Self::Failed { .. })
             | (ToPage::LocalFrames { .. }, Self::LocalFrames { .. } | Self::Failed { .. })

@@ -137,6 +137,9 @@
 //! the top-frame isolated file. ClosePopup (97) has no payload.
 //! ExtensionTab (98) carries the tab and window as positive signed-range
 //! u32s, then a byte for loading (1), complete (2) or removal (3).
+//! ExtensionCommand (150) is browser-to-worker only: positive signed-range
+//! u32 tab and window numbers followed by a u16-length command name of 1 to
+//! 64 ASCII alphanumeric, dash or underscore bytes. It expects Completed.
 //! Port connect, post and disconnect use the ExtensionMessage layout
 //! (99 to 101) or DispatchExtension layout (102 to 104). A connect carries
 //! the name and only travels from a document to its installed worker via
@@ -388,6 +391,7 @@ const AUDIO: u8 = 146;
 const ALARM_GET: u8 = 147;
 const ALARM_CREATE: u8 = 148;
 const ALARM_FIRED: u8 = 149;
+const EXTENSION_COMMAND: u8 = 150;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1072,6 +1076,13 @@ impl ToPage {
                 out.push(*event as u8);
                 out
             }
+            Self::ExtensionCommand { id, tab, window, name } => {
+                let mut out = header(Direction::To, EXTENSION_COMMAND, *id, 10 + name.len());
+                out.extend_from_slice(&tab.get().to_le_bytes());
+                out.extend_from_slice(&window.get().to_le_bytes());
+                append_text(&mut out, name)?;
+                out
+            }
             Self::ExtensionResult { id, serial, json } => {
                 let mut out = header(Direction::To, EXTENSION_RESULT, *id, 6 + json.len());
                 out.extend_from_slice(&serial.get().to_le_bytes());
@@ -1379,6 +1390,9 @@ impl ToPage {
                     3 => TabEvent::Removed,
                     _ => return Err(Error::InvalidWorker),
                 },
+            },
+            EXTENSION_COMMAND => Self::ExtensionCommand {
+                id, tab: reader.serial()?, window: reader.serial()?, name: reader.text()?,
             },
             EXTENSION_RESULT => Self::ExtensionResult { id, serial: reader.serial()?, json: reader.text()? },
             SET_OFFSCREEN_CLIENT => Self::SetOffscreenClient {

@@ -35,6 +35,7 @@
 
 extern "C" bool lb_extension_script(Web::HTML::ClassicScript&, uint8_t);
 extern "C" bool lb_dispatch_tab(uint32_t, uint32_t, uint8_t);
+extern "C" bool lb_dispatch_command(uint32_t, uint32_t, uint8_t const*, size_t);
 extern "C" bool lb_dispatch_worker_event(uint32_t, uint8_t const*, size_t);
 extern "C" bool lb_dispatch_external(uint32_t, uint32_t, uint8_t const*, size_t, uint8_t const*, size_t);
 extern "C" bool lb_dispatch_extension(uint8_t, uint32_t, uint32_t, uint8_t const*, size_t, bool, uint8_t);
@@ -376,6 +377,15 @@ bool lb_notify_tab(uint32_t tab, uint32_t window, lb_tab_event event)
     auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
     Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
     return lb_dispatch_tab(tab, window, static_cast<uint8_t>(event));
+}
+
+bool lb_notify_command(uint32_t tab, uint32_t window, lb_span name)
+{
+    if (!active_extension() || !name.data || !name.length || name.length > 64)
+        return false;
+    auto& settings = Web::HTML::relevant_settings_object(*agent.scope);
+    Web::HTML::TemporaryExecutionContext execution { settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    return lb_dispatch_command(tab, window, name.data, name.length);
 }
 
 static bool deliver_extension(uint32_t serial, uint32_t tab, lb_span text, lb_extension_kind kind, bool result)

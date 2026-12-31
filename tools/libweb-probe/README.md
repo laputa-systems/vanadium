@@ -618,6 +618,13 @@ and has no sender tab. Rebuild both sides of the worker protocol.
 Run `navigation --extension-worker` for routing and the Manganese
 `worker-alarms` journey for permission, replacement and wakeup.
 
+The browser resolves a declared shortcut against the selected tab
+and sends `ExtensionCommand` (150) to the installed worker. Rebuild
+both protocol endpoints together. `lb_notify_command` borrows the
+command name (1 to 64 ASCII letters, digits, underscores or hyphens)
+for the call. It delivers the name, tab and window with the status
+`command`. Both IDs must fit positive signed 32-bit integers.
+
 An activated extension worker accepts `lb_notify_tab`. Only the
 browser can send `ExtensionTab` (98) with a tab number, a window
 number and loading, complete or removed. Both numbers must fit

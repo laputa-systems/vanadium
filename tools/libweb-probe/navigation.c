@@ -537,6 +537,7 @@ static int extension_worker(void)
     CHECK(lb_initialize_service() == 0);
     struct lb_span bootstrap = { INPUT("(_s, _q, _o, post) => (serial, json, tab, reply, event, window) => {"
         "if (event === 'sent') return post(0, 29, tab + ':' + json);"
+        "if (event === 'command') return post(0, 32, tab + ':' + window + ':' + json);"
         "if (event === 'alarm' && tab === undefined) { post(0,30,json,22); return post(0,31,'30000\\n60000\\n' + json,23); }"
         "if (event === 'external') return post(0, serial, tab + ':' + window + ':' + json);"
         "if (event === 'connect') return post(0, serial, tab + ':' + json, 2);"
@@ -593,6 +594,7 @@ static int extension_worker(void)
     struct lb_span input = { INPUT("21") };
     CHECK(!lb_notify_headers(123, input));
     CHECK(!lb_notify_alarm(input));
+    CHECK(!lb_notify_command(123, 7, input));
     CHECK(!lb_notify_tab(123, 7, LB_TAB_LOADING));
     CHECK(!lb_extension_request(1, 0, input, LB_MESSAGE));
     enum lb_registration state = LB_SERVICE_IDLE;
@@ -647,6 +649,10 @@ static int extension_worker(void)
         && serial == 1 && !memcmp(result, external, sizeof(external) - 1));
     CHECK(!lb_notify_tab(UINT32_MAX, 7, LB_TAB_COMPLETE) && !lb_notify_tab(123, 0, LB_TAB_REMOVED));
     CHECK(!lb_notify_tab(123, 7, 0));
+    CHECK(!lb_notify_command(0, 7, input) && !lb_notify_command(123, UINT32_MAX, input));
+    CHECK(!lb_notify_command(123, 7, empty) && !lb_notify_command(123, 7, (struct lb_span) { INPUT("bad name") }));
+    CHECK(lb_notify_command(123, 7, (struct lb_span) { INPUT("save-page") }));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 15 && !slot && serial == 32 && !memcmp(result, "123:7:save-page", 15));
     CHECK(lb_notify_tab(123, 7, LB_TAB_LOADING));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 11 && !slot && serial == 7 && !memcmp(result, "123:loading", 11));
     CHECK(lb_notify_tab(123, 8, LB_TAB_COMPLETE));

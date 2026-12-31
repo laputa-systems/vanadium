@@ -906,6 +906,76 @@ fn tab_notifications_have_distinct_host_only_tags_and_positive_ids() {
 }
 
 #[test]
+fn extension_command_is_bounded_and_browser_to_worker_only() {
+    let command = |tab, window, name: String| ToPage::ExtensionCommand { id: ID, tab, window, name };
+    let first = NonZeroU32::MIN;
+    let last = NonZeroU32::new(i32::MAX as u32).unwrap();
+    assert_eq!(MAX_EXTENSION_COMMAND_NAME, 64);
+    for name in ["a".into(), "aZ09-_".into(), "x".repeat(MAX_EXTENSION_COMMAND_NAME)] {
+        let event = command(first, last, name.clone());
+        let packet = event.encode().unwrap();
+        assert_eq!(packet[4], 150);
+        assert_eq!(&packet[13..21], &[1, 0, 0, 0, 255, 255, 255, 127]);
+        assert_eq!(&packet[21..23], &(name.len() as u16).to_le_bytes());
+        assert_eq!(&packet[23..], name.as_bytes());
+        assert_eq!(ToPage::decode(&packet), Ok(event.clone()));
+        assert_eq!(event.id(), ID);
+        assert_eq!(event.attachment_len(), Ok(None));
+        assert_eq!(FromPage::Completed { id: ID }.validate_reply(&event), Ok(()));
+        assert_eq!(FromPage::Failed { id: ID, reason: Failure::Internal }.validate_reply(&event), Ok(()));
+        assert_eq!(FromPage::Completed { id: NonZeroU64::MAX }.validate_reply(&event), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::Prepared { id: ID }.validate_reply(&event), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::ReadCookie { id: ID, serial: first }.validate_cookie(&event, first), Ok(()));
+        assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+        let mut wrong = packet.clone();
+        wrong[3] = 2;
+        assert_eq!(FromPage::decode(&wrong), Err(Error::UnknownTag(150)));
+        corruptions(&packet, ToPage::decode);
+        for start in [13, 17] {
+            let mut bad = packet.clone();
+            bad[start..start + 4].fill(0);
+            assert_eq!(ToPage::decode(&bad), Err(Error::ZeroSerial));
+            bad[start..start + 4].copy_from_slice(&(i32::MAX as u32 + 1).to_le_bytes());
+            assert_eq!(ToPage::decode(&bad), Err(Error::InvalidWorker));
+        }
+    }
+    for (tab, window) in [(NonZeroU32::MAX, first), (first, NonZeroU32::MAX)] {
+        assert_eq!(command(tab, window, "a".into()).encode(), Err(Error::InvalidWorker));
+    }
+    for byte in 0u8..=127 {
+        let name = String::from(char::from(byte));
+        let valid = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+        let event = command(first, last, name);
+        let mut packet = command(first, last, "a".into()).encode().unwrap();
+        packet[23] = byte;
+        if valid {
+            assert_eq!(ToPage::decode(&packet), Ok(event.clone()), "byte {byte}");
+            assert_eq!(event.encode(), Ok(packet), "byte {byte}");
+        } else {
+            assert_eq!(event.encode(), Err(Error::InvalidWorker), "byte {byte}");
+            assert_eq!(ToPage::decode(&packet), Err(Error::InvalidWorker), "byte {byte}");
+        }
+    }
+    for name in ["", "é", "a b", "a.b"] {
+        assert_eq!(command(first, last, name.into()).encode(), Err(Error::InvalidWorker));
+    }
+    assert_eq!(command(first, last, "a".repeat(65)).encode(), Err(Error::PacketTooLarge));
+    let mut empty = command(first, last, "a".into()).encode().unwrap();
+    empty[21..23].copy_from_slice(&0u16.to_le_bytes());
+    empty.pop();
+    assert_eq!(ToPage::decode(&empty), Err(Error::InvalidWorker));
+    let mut long = command(first, last, "a".repeat(64)).encode().unwrap();
+    long[21..23].copy_from_slice(&65u16.to_le_bytes());
+    long.push(b'a');
+    assert_eq!(ToPage::decode(&long), Err(Error::PacketTooLarge));
+    let mut non_ascii = command(first, last, "aa".into()).encode().unwrap();
+    non_ascii[23..].copy_from_slice("é".as_bytes());
+    assert_eq!(ToPage::decode(&non_ascii), Err(Error::InvalidWorker));
+    non_ascii[23] = 0xff;
+    assert_eq!(ToPage::decode(&non_ascii), Err(Error::InvalidUtf8));
+}
+
+#[test]
 fn worker_dispatch_has_a_browser_supplied_tab_number_or_a_popup() {
     let command = |tab, json| ToPage::DispatchExtension {
         id: ID, serial: NonZeroU32::MAX, tab, payload: ExtensionPayload::Message(json),
@@ -1369,7 +1439,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=150) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }

@@ -123,6 +123,17 @@ pub enum OffscreenRequest {
     Download { address: String, filename: DownloadName },
 }
 
+/// Maximum length in bytes of a browser-delivered extension command name.
+pub const MAX_EXTENSION_COMMAND_NAME: usize = 64;
+
+pub(super) fn check_extension_command_name(name: &str) -> Result<(), Error> {
+    if name.len() > MAX_EXTENSION_COMMAND_NAME { return Err(Error::PacketTooLarge); }
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return Err(Error::InvalidWorker);
+    }
+    Ok(())
+}
+
 /// Operations on the browser's tab strip from a live installed worker.
 /// Only the browser knows the worker's package and the tabs it can see.
 #[derive(Clone, Debug, Eq, PartialEq)]
