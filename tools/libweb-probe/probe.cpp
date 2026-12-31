@@ -584,8 +584,20 @@ lb_page* lb_open_encoded(uint8_t const* html, size_t length, lb_preload const* s
         if (!input.has_value())
             return nullptr;
 #ifdef LB_MANUAL_TICK
-    } else if (encoding == LB_WINDOWS_1250 || encoding == LB_ISO_8859_15) {
-        label = encoding == LB_WINDOWS_1250 ? "windows-1250"_utf16 : "ISO-8859-15"_utf16;
+    } else {
+        switch (encoding) {
+        case LB_WINDOWS_1250:
+            label = "windows-1250"_utf16;
+            break;
+        case LB_ISO_8859_15:
+            label = "ISO-8859-15"_utf16;
+            break;
+        case LB_WINDOWS_1252:
+            label = "windows-1252"_utf16;
+            break;
+        default:
+            return nullptr;
+        }
         auto decoder = TextCodec::decoder_for(label.value());
         if (!decoder.has_value())
             return nullptr;
@@ -593,9 +605,10 @@ lb_page* lb_open_encoded(uint8_t const* html, size_t length, lb_preload const* s
         if (decoded.is_error())
             return nullptr;
         input = decoded.release_value();
-#endif
+#else
     } else {
         return nullptr;
+#endif
     }
     Vector<Utf16String, max_preloads> preloads;
     auto remaining = max_script_units;

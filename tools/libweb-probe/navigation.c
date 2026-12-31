@@ -1108,7 +1108,9 @@ static int encoded_document(uint8_t encoding)
     size_t size;
     CHECK(lb_eval(page, INPUT("[before,document.characterSet,...Array.from(document.body.textContent,c=>c.codePointAt(0))].join('|')"),
         result, sizeof(result), &size) == 0);
-    const char* expected = encoding == LB_WINDOWS_1250 ? "windows-1250|windows-1250|269|164" : "ISO-8859-15|ISO-8859-15|232|8364";
+    const char* expected = encoding == LB_WINDOWS_1250 ? "windows-1250|windows-1250|269|164"
+        : encoding == LB_WINDOWS_1252 ? "windows-1252|windows-1252|232|164"
+                                     : "ISO-8859-15|ISO-8859-15|232|8364";
     CHECK(size == strlen(expected) && !memcmp(result, expected, size));
     lb_close(page);
     return 0;
@@ -1118,6 +1120,8 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && !strcmp(argv[1], "--windows-1250"))
         return encoded_document(LB_WINDOWS_1250);
+    if (argc == 2 && !strcmp(argv[1], "--windows-1252"))
+        return encoded_document(LB_WINDOWS_1252);
     if (argc == 2 && !strcmp(argv[1], "--iso-8859-15"))
         return encoded_document(LB_ISO_8859_15);
 #ifdef LB_MANUAL_TICK
