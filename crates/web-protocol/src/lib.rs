@@ -266,6 +266,8 @@ pub enum Error {
     InvalidUtf8,
     InvalidPath,
     InvalidAddress,
+    /// History traversal delta is zero or outside the supported range.
+    InvalidHistoryDelta,
     InvalidNode,
     InvalidSnapshot,
     InvalidChanges,
@@ -328,6 +330,7 @@ impl fmt::Display for Error {
             Self::InvalidKeyboardInput => "invalid keyboard input",
             Self::InvalidPath => "invalid origin-relative document path",
             Self::InvalidAddress => "empty document address or control character",
+            Self::InvalidHistoryDelta => "invalid fragment history traversal delta",
             Self::AttachmentTooLarge => "page attachment exceeds the size limit",
             Self::OddUtf16Length => "UTF-16 attachment has an odd byte length",
             Self::UnknownPrimitive(tag) => return write!(f, "unknown primitive tag {tag}"),
@@ -570,7 +573,7 @@ pub enum ToPage {
     StorageResult { id: NonZeroU64, serial: NonZeroU32, result: StorageResult },
     /// Advance page tasks and take one queued action. Timer and frame callbacks
     /// may use cookies and storage under this command's ID before the final
-    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Notify], [FromPage::Offscreen], [FromPage::ClientPost], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle], [FromPage::Audio] or [FromPage::WakeAfter].
+    /// [FromPage::Request], [FromPage::Post], [FromPage::Download], [FromPage::Navigate], [FromPage::NavigateUrl], [FromPage::FragmentChanged], [FromPage::Socket], [FromPage::Worker], [FromPage::ExtensionMessage], [FromPage::InjectScript], [FromPage::TabAction], [FromPage::ManageTabs], [FromPage::Notify], [FromPage::Offscreen], [FromPage::ClientPost], [FromPage::ClosePopup], [FromPage::RemoteFrame], [FromPage::Idle], [FromPage::Audio] or [FromPage::WakeAfter].
     TakeRequest { id: NonZeroU64 },
     /// Deliver one event to the named socket. The serial belongs to this
     /// document and is independent of GET serials and command IDs.
@@ -641,6 +644,14 @@ pub enum ToPage {
     /// Push a fragment on the current document. The sealed URL must match
     /// the active address up to the fragment and include a '#' delimiter.
     NavigateFragment { id: NonZeroU64, bytes: u32 },
+    /// Traverse same-document history by a nonzero delta in -49..=49.
+    /// The sealed URL follows [Self::NavigateFragment]'s attachment rules,
+    /// but may omit '#' when returning to the unfragmented original. The
+    /// receiver must compare its exact base (before the first '#', if any)
+    /// with the active address's base and verify the target history entry. This can
+    /// run script and use the same services as [Self::NavigateFragment].
+    /// Expects [FromPage::FragmentNavigated] or [FromPage::Failed].
+    TraverseFragment { id: NonZeroU64, bytes: u32, delta: i32 },
     /// Complete a page-local request with HTTP status 200 through 599.
     /// Supply one sealed attachment of the stated format even for an empty body.
     Response { id: NonZeroU64, serial: NonZeroU64, status: u16, format: ResponseFormat, bytes: u32 },
@@ -742,6 +753,14 @@ pub enum FromPage {
     /// parses the address, checks both origins and authorizes a new page.
     /// The requesting page receives neither the response nor credentials.
     NavigateUrl { id: NonZeroU64, mode: NavigationMode, address: String },
+    /// A same-document fragment commit notice, not a network request. Only
+    /// answers [ToPage::TakeRequest]. The inline address must include '#',
+    /// be ASCII graphic and at most [MAX_REFERENCE] bytes, and have an HTTP(S)
+    /// base accepted by the web URL validator or the exact base `about:blank`,
+    /// without credentials. The browser must recheck that the exact base before
+    /// the first '#' matches its active address's base before applying the
+    /// push or replace to history.
+    FragmentChanged { id: NonZeroU64, mode: NavigationMode, address: String },
     /// Take a WebSocket action. Opening requires a fresh serial. Later
     /// actions must match the same document and live socket.
     Socket { id: NonZeroU64, serial: NonZeroU64, action: SocketAction },
@@ -889,6 +908,15 @@ fn validate_web_url(address: &str) -> Result<(), Error> {
     validate_relative_url(&rest[slash..])
 }
 
+fn validate_fragment_changed(address: &str) -> Result<(), Error> {
+    if address.len() > MAX_REFERENCE || !address.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(Error::InvalidReference);
+    }
+    let (base, _) = address.split_once('#').ok_or(Error::InvalidReference)?;
+    if base != "about:blank" { validate_web_url(base)?; }
+    Ok(())
+}
+
 fn validate_path(path: &str) -> Result<(), Error> {
     if path.len() > MAX_PATH || !path.starts_with('/') || path.contains("//")
         || path.contains(['\\', '?', '#']) || path.chars().any(char::is_control)
@@ -906,7 +934,7 @@ impl ToPage {
             | Self::InstallExtension { .. } | Self::EvaluateExtension { .. } | Self::EnableExternal { .. } | Self::DispatchExternal { .. } | Self::SentHeaders { .. } | Self::AlarmFired { .. }
             | Self::ExtensionTab { .. } | Self::ExtensionCommand { .. } | Self::ExtensionResult { .. }
             | Self::Mouse { .. } | Self::Wheel { .. } | Self::Keyboard { .. } | Self::TakeRequest { .. }
-            | Self::NavigateFragment { .. }
+            | Self::NavigateFragment { .. } | Self::TraverseFragment { .. }
             | Self::Response { .. } | Self::NetworkError { .. } | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::DispatchExtension { .. }
             | Self::RemoteFrame { .. } | Self::WebLock { .. })
     }
@@ -925,7 +953,7 @@ impl ToPage {
             | Self::HeapUsage { id } | Self::CollectGarbage { id } | Self::SetIdentity { id, .. }
             | Self::Emulate { id, .. }
             | Self::SetAddress { id, .. } | Self::SetRelayedAddress { id, .. } | Self::SetAddressWithReferrer { id, .. }
-            | Self::NavigateFragment { id, .. } | Self::StorageResult { id, .. }
+            | Self::NavigateFragment { id, .. } | Self::TraverseFragment { id, .. } | Self::StorageResult { id, .. }
             | Self::Response { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::DispatchExtension { id, .. }
             | Self::WebLock { id, .. } | Self::RemoteFrame { id, .. } | Self::NetworkError { id, .. } | Self::CheckRequest { id, .. }
             | Self::Retain { id, .. } | Self::CallFunction { id, .. } | Self::ReleaseObject { id, .. }
@@ -1035,6 +1063,11 @@ impl ToPage {
             | Self::EvaluateWorld { bytes, .. } | Self::EvaluateWorldByValue { bytes, .. }
             | Self::Execute { bytes, .. } | Self::Preload { bytes, .. } | Self::PreloadWorld { bytes, .. } => {
                 Utf16::Script.attachment(*bytes)
+            }
+            Self::TraverseFragment { bytes, delta, .. } => {
+                if *delta == 0 || !(-49..=49).contains(delta) { return Err(Error::InvalidHistoryDelta); }
+                if *bytes == 0 { return Err(Error::InvalidAddress); }
+                attachment(*bytes, MAX_ADDRESS)
             }
             Self::SetAddressWithReferrer { bytes: 0, .. }
             | Self::SetAddress { bytes: 0, .. } | Self::SetRelayedAddress { bytes: 0, .. }
@@ -1167,7 +1200,7 @@ impl FromPage {
             | Self::Viewport { id, .. }
             | Self::Offscreen { id, .. } | Self::Notify { id, .. } | Self::ManageTabs { id, .. } | Self::TabAction { id, .. } | Self::InjectScript { id, .. } | Self::ClosePopup { id }
             | Self::Request { id, .. } | Self::InterceptExtensionRead { id, .. } | Self::Post { id, .. } | Self::Socket { id, .. } | Self::Worker { id, .. } | Self::ExtensionMessage { id, .. } | Self::RemoteFrame { id, .. } | Self::Navigate { id, .. }
-            | Self::ClientPost { id, .. } | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::Idle { id } | Self::Audio { id, .. } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
+            | Self::ClientPost { id, .. } | Self::ExtensionBlob { id, .. } | Self::Download { id, .. } | Self::NavigateUrl { id, .. } | Self::FragmentChanged { id, .. } | Self::Idle { id } | Self::Audio { id, .. } | Self::WakeAfter { id, .. } | Self::Completed { id } | Self::Counters { id, .. }
             | Self::HeapUsage { id, .. } | Self::GarbageCollected { id } | Self::IdentitySet { id }
             | Self::Retained { id, .. } | Self::ObjectReleased { id }
             | Self::Emulated { id } | Self::EvaluationPending { id } | Self::EvaluationCanceled { id }
@@ -1321,6 +1354,7 @@ impl FromPage {
                 attachment(*bytes, MAX_RESOURCE)
             }
             Self::NavigateUrl { address, .. } => validate_navigation_url(address).map(|()| None),
+            Self::FragmentChanged { address, .. } => validate_fragment_changed(address).map(|()| None),
             Self::Post { reference, bytes, .. } => {
                 if reference.len() > MAX_POST_PATH { return Err(Error::InvalidReference); }
                 validate_relative_url(reference)?;
@@ -1406,7 +1440,7 @@ impl FromPage {
             (ToPage::Viewport { .. } | ToPage::Scroll { .. } | ToPage::Reveal { .. }, Self::Failed { .. })
             | (ToPage::CheckRequest { .. }, Self::Failed { .. })
             | (ToPage::CreateWorld { .. }, Self::Failed { .. })
-            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::InterceptExtensionRead { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. }
+            | (ToPage::TakeRequest { .. }, Self::Request { .. } | Self::InterceptExtensionRead { .. } | Self::Post { .. } | Self::Download { .. } | Self::Navigate { .. } | Self::NavigateUrl { .. } | Self::FragmentChanged { .. }
                 | Self::Socket { .. } | Self::Worker { .. } | Self::ExtensionMessage { .. } | Self::Offscreen { .. } | Self::Notify { .. } | Self::ClientPost { .. } | Self::ManageTabs { .. } | Self::TabAction { .. } | Self::InjectScript { .. } | Self::ClosePopup { .. } | Self::RemoteFrame { .. }
                 | Self::Idle { .. } | Self::Audio { .. } | Self::WakeAfter { .. } | Self::Failed { .. })
             | (ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. } | ToPage::Worker { .. }
@@ -1431,7 +1465,7 @@ impl FromPage {
             | (ToPage::SetIdentity { .. }, Self::IdentitySet { .. } | Self::Failed { .. })
             | (ToPage::CancelEvaluation { .. }, Self::EvaluationCanceled { .. } | Self::Failed { .. })
             | (ToPage::Emulate { .. }, Self::Emulated { .. } | Self::Failed { .. })
-            | (ToPage::NavigateFragment { .. }, Self::FragmentNavigated { .. } | Self::Failed { .. })
+            | (ToPage::NavigateFragment { .. } | ToPage::TraverseFragment { .. }, Self::FragmentNavigated { .. } | Self::Failed { .. })
             | (ToPage::SetAddress { .. } | ToPage::SetRelayedAddress { .. } | ToPage::SetAddressWithReferrer { .. }, Self::AddressSet { .. } | Self::Failed { .. })
             | (ToPage::CollectGarbage { .. }, Self::GarbageCollected { .. } | Self::Failed { .. })
             | (ToPage::OuterHtml { .. }, Self::Serialized { .. } | Self::Failed { .. })

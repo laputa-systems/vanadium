@@ -268,13 +268,26 @@ static int document_scripts(void)
         url, sizeof(url), &length) == 0);
     expected = "#review|2|2|1|false|1|true|true";
     CHECK(length == strlen(expected) && !memcmp(url, expected, length));
+    uint32_t mode;
+    expected = "http://127.0.0.1:8080/start#review";
+    CHECK(!lb_take_navigation(page, &mode, url, sizeof(url), &length) && mode == LB_FRAGMENT_PUSH);
+    CHECK(length == strlen(expected) && !memcmp(url, expected, length));
+    CHECK(lb_traverse_fragment(page, INPUT("http://127.0.0.1:8080/wrong"), -1) == 1);
+    CHECK(lb_traverse_fragment(page, INPUT("http://127.0.0.1:8080/start"), -2) == 1);
+    CHECK(!lb_traverse_fragment(page, INPUT("http://127.0.0.1:8080/start"), -1));
+    CHECK(lb_eval(page, INPUT("[location.hash,history.length,navigation.currentEntry.index,"
+        "entry===navigation.currentEntry,changes.length].join('|')"), url, sizeof(url), &length) == 0);
+    expected = "|2|0|true|2";
+    CHECK(length == strlen(expected) && !memcmp(url, expected, length));
+    CHECK(!lb_traverse_fragment(page, INPUT("http://127.0.0.1:8080/start#review"), 1));
+    CHECK(!lb_take_navigation(page, &mode, url, sizeof(url), &length) && mode == LB_NAVIGATION_NONE && !length);
     CHECK(lb_eval(page, INPUT("navigation.addEventListener('navigate', e=>e.preventDefault(), { once:true });'registered'"),
         url, sizeof(url), &length) == 0);
     CHECK(lb_navigate_fragment(page, INPUT("http://127.0.0.1:8080/start#review")) == 2);
     CHECK(lb_eval(page, INPUT("history.replaceState(7, '', '#replace'); history.pushState(9, '', '#push');"
         "[location.hash, history.state, history.length, navigation.entries().length,"
         "navigation.currentEntry.index, changes.length].join('|')"), url, sizeof(url), &length) == 0);
-    expected = "#push|9|3|3|2|1";
+    expected = "#push|9|3|3|2|3";
     CHECK(length == strlen(expected) && !memcmp(url, expected, length));
     static uint8_t pixels[LB_WIDTH * LB_HEIGHT * 4];
     CHECK(lb_eval(page, INPUT("window.kid = document.createElement('iframe'); document.body.appendChild(kid);"

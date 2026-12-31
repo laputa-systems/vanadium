@@ -406,14 +406,16 @@ bool lb_deliver_frame(struct lb_span);
 // Copy one set of viewport and regional settings on the page thread.
 // Borrow both ASCII spans until return. Return 1 without changes on invalid input.
 int lb_emulate(uint32_t width, uint32_t height, struct lb_span locale, struct lb_span time_zone);
-// Take the latest HTTP or same-origin HTTPS top-level navigation once.
-// Copy up to 4096 bytes without a terminator. Only cross-origin HTTP uses
-// URL modes. Other modes carry only a path and optional query.
+// Drain committed top-level fragment changes before the latest navigation.
+// Fragment modes carry the full address and must never initiate a fetch.
+// Copy up to 4096 bytes without a terminator. For fetches, URL modes
+// denote cross-origin HTTP. PUSH and REPLACE carry a path and optional query.
 // Return 0 with mode NONE and zero length if idle, 1 on bad arguments
 // or 3 with required length and mode NONE if the buffer is short.
 enum lb_navigation_mode {
     LB_NAVIGATION_NONE, LB_NAVIGATION_PUSH, LB_NAVIGATION_REPLACE,
     LB_NAVIGATION_URL_PUSH, LB_NAVIGATION_URL_REPLACE,
+    LB_FRAGMENT_PUSH, LB_FRAGMENT_REPLACE,
 };
 int lb_take_navigation(struct lb_page*, uint32_t* mode, uint8_t* path, size_t capacity, size_t* written);
 // Borrow the URL and browser-filtered referrer until return on the page thread
@@ -424,6 +426,9 @@ int lb_address_with_referrer(const uint8_t* address, size_t length, struct lb_sp
 // entry. Return 1 for invalid input, 2 for unchanged URL and entry,
 // or 3 if the page moved elsewhere and cannot be reused by this host.
 int lb_navigate_fragment(struct lb_page*, const uint8_t* address, size_t length);
+// Borrow the expected URL during traversal within the live document only.
+// Return codes as for lb_navigate_fragment. The signed offset must be nonzero.
+int lb_traverse_fragment(struct lb_page*, const uint8_t* address, size_t length, int32_t delta);
 // For a browser-accepted top-level HTTPS response. The page needs a
 // resource callback and the same initial state and span as lb_address.
 int lb_https_address(const uint8_t* address, size_t length);

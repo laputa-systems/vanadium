@@ -1131,6 +1131,22 @@ URL. A handler can cancel even a repeated destination. The browser
 keeps the loader and services any storage or cookie calls during
 the operation.
 
+Script and link fragment commits produce `FragmentChanged` records
+before the next document request. They carry the full address and
+push or replace mode. The browser checks the live document and base
+URL before updating history. A commit notice cannot authorize a fetch.
+Browser-initiated pushes already have their own synchronous reply.
+
+For Back and Forward on that loader, `TraverseFragment` supplies
+the signed entry offset and expected address. The page checks both
+against the live Navigation API entries and document identity, then
+uses LibWeb to fire the traversal event and apply the history step.
+The static `navigation --scripts` test rejects a wrong address and
+out-of-range offset, then traverses both ways, checking the original
+entry, hash changes and absence of duplicate notifications. This
+does not implement a joint history for child frames or the Hub's
+script-initiated traversal queue.
+
 Run static `navigation --blank-history` to check the initial entry
 and automation flag, rejected base changes, repeated destinations
 and a trailing empty fragment. Three pushes produce three new

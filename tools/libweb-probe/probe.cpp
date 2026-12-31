@@ -16,6 +16,7 @@
 #    include <LibWeb/HTML/EventNames.h>
 #    include <LibWeb/HTML/History.h>
 #    include <LibWeb/HTML/HistoryExecutor.h>
+#    include <LibWeb/HTML/Navigation.h>
 #    include <LibWeb/Loader/ResourceLoader.h>
 #    include <LibWebCommon/HTML/NavigationPopulationRequest.h>
 #    include <LibWebCommon/HTML/UserNavigationInvolvement.h>
@@ -145,6 +146,11 @@ struct LocalDownload {
 
 Vector<LocalDownload> downloads;
 Optional<PageNavigation> page_navigation;
+struct FragmentChange {
+    String address;
+    lb_navigation_mode mode;
+};
+Vector<FragmentChange> fragment_changes;
 
 bool queue_navigation(LocalNavigable& target, URL::URL const& url, Utf16String const& id, NavigationStartRequest const& start)
 {
@@ -201,6 +207,16 @@ int lb_take_navigation(lb_page* page, uint32_t* mode, uint8_t* path, size_t capa
         return 1;
     *mode = LB_NAVIGATION_NONE;
     *written = 0;
+    if (!fragment_changes.is_empty()) {
+        auto const& change = fragment_changes.first();
+        *written = change.address.bytes().size();
+        if (*written > capacity)
+            return 3;
+        memcpy(path, change.address.bytes().data(), *written);
+        *mode = change.mode;
+        fragment_changes.remove(0);
+        return 0;
+    }
     if (!page_navigation.has_value())
         return 0;
     auto& target = *page->root_navigable;
@@ -339,6 +355,14 @@ void TestPageClient::page_did_request_history_operation(Web::HTML::CrossProcessI
         local->set_current_session_history_entry(entry);
         if (top)
             as<Web::HTML::LocalTraversableNavigable>(*active.root_navigable).set_session_history_entry_count(history->length());
+        if (top && update->kind == Web::SameDocumentNavigationKind::Fragment
+            && update->user_involvement != Web::HTML::UserNavigationInvolvement::BrowserUI) {
+            auto address = entry->url().serialize();
+            if (fragment_changes.size() >= 50 || address.bytes().size() > 4096 || !entry->url().fragment().has_value())
+                navigation_rejected = true;
+            else
+                fragment_changes.append(FragmentChange { move(address), update->history_handling == Web::HTML::HistoryHandlingBehavior::Replace ? LB_FRAGMENT_REPLACE : LB_FRAGMENT_PUSH });
+        }
     }
     page().history_executor().complete_ui_history_operation(id, Empty {}, {});
 }
@@ -1352,6 +1376,54 @@ int lb_navigate_fragment(lb_page* page, uint8_t const* address, size_t length)
         return document.url().equals(prior_url) ? 2 : 3;
     return document.url().equals(*url) ? 0 : 3;
 }
+
+int lb_traverse_fragment(lb_page* page, uint8_t const* address, size_t length, int32_t delta)
+{
+    if (!is_open_page(page) || !address || !length || length > (1u << 20) || !delta || delta < -49 || delta > 49)
+        return 1;
+    auto& document = *page->document;
+    auto& navigable = *page->root_navigable;
+    auto previous = navigable.active_session_history_entry();
+    auto history = document.history();
+    if (!previous || previous != document.latest_entry() || navigable.active_document().ptr() != &document
+        || !navigable.is_top_level_traversable() || !fragment_changes.is_empty())
+        return 1;
+    auto index = static_cast<int64_t>(history->index()) + delta;
+    if (index < 0 || static_cast<size_t>(index) >= history->length())
+        return 1;
+    auto navigation = navigable.active_window()->navigation();
+    RefPtr<Web::HTML::SessionHistoryEntry> target;
+    size_t count = 0;
+    bool current_matches = false;
+    navigation->for_each_entry([&](auto& entry) {
+        if (count == history->index())
+            current_matches = &entry == previous.ptr();
+        if (count == static_cast<size_t>(index))
+            target = entry;
+        ++count;
+    });
+    if (!current_matches || count != history->length() || !target
+        || target->document_state()->document_id() != document.unique_id()
+        || target->url().serialize() != StringView { address, length }
+        || !target->url().equals(document.url(), URL::ExcludeFragment::Yes))
+        return 1;
+    {
+        Web::HTML::TemporaryExecutionContext execution { document.relevant_settings_object(), Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+        auto involvement = Web::HTML::UserNavigationInvolvement::BrowserUI;
+        if (!navigation->fire_a_traverse_navigate_event(*target, involvement))
+            return navigable.active_session_history_entry() == previous ? 2 : 3;
+        if (navigable.active_session_history_entry() != previous || !fragment_changes.is_empty())
+            return 3;
+        navigable.save_persisted_state_to_active_session_history_entry();
+        navigable.set_current_session_history_entry(target);
+        navigable.set_active_session_history_entry(target);
+        document.update_for_history_step_application(*target, true, count, static_cast<size_t>(index),
+            Web::Bindings::NavigationType::Traverse, {}, {}, false, {}, involvement);
+    }
+    pump_requests();
+    document.update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+    return navigable.active_session_history_entry() == target && document.url().equals(target->url()) ? 0 : 3;
+}
 #endif
 
 static int configure_address(uint8_t const* address, size_t length, AddressSource source)
@@ -1421,6 +1493,7 @@ void lb_close(lb_page* page)
 #endif
 #ifdef LB_MANUAL_TICK
     page_navigation.clear();
+    fragment_changes.clear();
     downloads.clear();
     remote_child.clear();
     child_fetches.clear();

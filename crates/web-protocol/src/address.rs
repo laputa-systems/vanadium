@@ -1,7 +1,7 @@
 use crate::{Error, ToPage};
 
-/// History operation requested by the current document for a new document.
-/// The browser chooses the target and validates the destination.
+/// History operation requested by the current document. The browser chooses
+/// or verifies the target and validates the destination.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NavigationMode {
     /// Append a new entry after the current one.
@@ -35,10 +35,11 @@ impl ToPage {
     /// lengths, invalid UTF-8, control characters and a switch to or from
     /// HTTPS with an attached referrer. Fragment navigation also
     /// requires a nonempty base and a '#' delimiter. Each endpoint checks
-    /// the parsed URL against its own active document.
+    /// the exact base against its own active document. Traversal permits an
+    /// unfragmented address but still requires a nonempty base.
     pub fn address_text<'a>(&self, body: &'a [u8]) -> Result<&'a str, Error> {
         if !matches!(self, Self::SetAddress { .. } | Self::SetRelayedAddress { .. }
-            | Self::SetAddressWithReferrer { .. } | Self::NavigateFragment { .. }) { return Err(Error::UnexpectedReply); }
+            | Self::SetAddressWithReferrer { .. } | Self::NavigateFragment { .. } | Self::TraverseFragment { .. }) { return Err(Error::UnexpectedReply); }
         let len = self.attachment_len()?.ok_or(Error::UnexpectedReply)?;
         if body.len() < len { return Err(Error::Truncated); }
         if body.len() > len { return Err(Error::TrailingData); }
@@ -53,6 +54,9 @@ impl ToPage {
             return Err(Error::InvalidAddress);
         }
         if matches!(self, Self::NavigateFragment { .. }) && !matches!(text.find('#'), Some(1..)) {
+            return Err(Error::InvalidAddress);
+        }
+        if matches!(self, Self::TraverseFragment { .. }) && text.starts_with('#') {
             return Err(Error::InvalidAddress);
         }
         Ok(text)

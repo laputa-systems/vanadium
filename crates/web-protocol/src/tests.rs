@@ -1217,6 +1217,8 @@ fn version_one_browser_packets() {
             &b"VP\x01\x01\x1d\x01\x02\x03\x04\x05\x06\x07\x08\x01\0A\x01\0B\x02\x02\0fr\x02\0\xc3\xa9"[..], None),
         (ToPage::NavigateFragment { id, bytes: 0x010203 },
             &b"VP\x01\x01\x33\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
+        (ToPage::TraverseFragment { id, bytes: 0x010203, delta: -49 },
+            &b"VP\x01\x01\x99\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0\xcf\xff\xff\xff"[..], Some(0x010203)),
         (ToPage::SetRelayedAddress { id, bytes: 0x010203 },
             &b"VP\x01\x01\x8d\x01\x02\x03\x04\x05\x06\x07\x08\x03\x02\x01\0"[..], Some(0x010203)),
         (ToPage::SetAddress { id, bytes: 0x010203 },
@@ -1329,6 +1331,10 @@ fn version_one_page_packets() {
             &[46, 1, 2, 3, 4, 5, 6, 7, 8, 2, 0, b'/', b'b'][..], None),
         (FromPage::Navigate { id, mode: NavigationMode::Push, reference: "/x".into() }, &[47, 2, 0, b'/', b'x'][..], None),
         (FromPage::Navigate { id, mode: NavigationMode::Replace, reference: "/".into() }, &[48, 1, 0, b'/'][..], None),
+        (FromPage::FragmentChanged { id, mode: NavigationMode::Push, address: "about:blank#".into() },
+            &[154, 12, 0, b'a', b'b', b'o', b'u', b't', b':', b'b', b'l', b'a', b'n', b'k', b'#'][..], None),
+        (FromPage::FragmentChanged { id, mode: NavigationMode::Replace, address: "http://a/#x".into() },
+            &[155, 11, 0, b'h', b't', b't', b'p', b':', b'/', b'/', b'a', b'/', b'#', b'x'][..], None),
         (FromPage::Idle { id }, &[17][..], None),
         (FromPage::WakeAfter { id, milliseconds: NonZeroU32::new(0x0403_0201).unwrap() }, &[39, 1, 2, 3, 4][..], None),
         (FromPage::Completed { id }, &[18][..], None),
@@ -1460,11 +1466,11 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=152) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=153) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=148) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=148 | 154..=155) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -1752,11 +1758,12 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         ToPage::AwaitValue { id, bytes: 0 },
         ToPage::NavigateFragment { id, bytes: 12 },
         ToPage::Socket { id, serial: ID, event: SocketEvent::Opened },
+        ToPage::TraverseFragment { id, bytes: 12, delta: -1 },
     ];
     let serial = NonZeroU32::MIN;
     for parent in &requests {
         let can_run = matches!(parent, ToPage::Commit { .. } | ToPage::Execute { .. } | ToPage::Evaluate { .. }
-            | ToPage::EvaluateByValue { .. } | ToPage::AwaitValue { .. } | ToPage::NavigateFragment { .. }
+            | ToPage::EvaluateByValue { .. } | ToPage::AwaitValue { .. } | ToPage::NavigateFragment { .. } | ToPage::TraverseFragment { .. }
             | ToPage::EvaluateWorld { .. } | ToPage::EvaluateWorldByValue { .. }
             | ToPage::Mouse { .. } | ToPage::Wheel { .. } | ToPage::Keyboard { .. } | ToPage::TakeRequest { .. }
             | ToPage::Response { .. } | ToPage::NetworkError { .. } | ToPage::Socket { .. });
@@ -1788,6 +1795,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
         (FromPage::InterceptExtensionRead { id, serial: ID, reference: "https://a/".into() }, 13),
         (FromPage::Navigate { id, mode: NavigationMode::Push, reference: "/new".into() }, 13),
         (FromPage::Navigate { id, mode: NavigationMode::Replace, reference: "/replace".into() }, 13),
+        (FromPage::FragmentChanged { id, mode: NavigationMode::Push, address: "https://a/#x".into() }, 13),
+        (FromPage::FragmentChanged { id, mode: NavigationMode::Replace, address: "about:blank#".into() }, 13),
         (FromPage::Socket { id, serial: ID, action: SocketAction::Open("/".into()) }, 13),
         (FromPage::Idle { id }, 13),
         (FromPage::WakeAfter { id, milliseconds: NonZeroU32::MAX }, 13),
@@ -1833,7 +1842,8 @@ fn inspection_and_evaluation_replies_match_only_their_operations() {
                 (ToPage::AwaitValue { .. } | ToPage::EvaluateWorldByValue { .. },
                     FromPage::ByValue { .. } | FromPage::ValueError { .. }));
             let baseline = matches!((request, &reply), (ToPage::ObserveChanges { .. }, FromPage::Snapshot { .. }));
-            let expected = if i == request_index || outer || completed || scroll || primitive || copied || baseline {
+            let traversal = matches!((request, &reply), (ToPage::TraverseFragment { .. }, FromPage::FragmentNavigated { .. }));
+            let expected = if i == request_index || outer || completed || scroll || primitive || copied || baseline || traversal {
                 Ok(())
             } else { Err(Error::UnexpectedReply) };
             assert_eq!(reply.validate_reply(request), expected, "{request:?} {reply:?}");
@@ -2127,6 +2137,7 @@ fn one_fetch_at_a_time_never_finishes_the_commit() {
         ToPage::SetIdentity { id, identity: identity() },
         emulation(id),
         ToPage::NavigateFragment { id, bytes: 12 },
+        ToPage::TraverseFragment { id, bytes: 12, delta: -1 },
         ToPage::SetAddress { id, bytes: 11 },
         ToPage::EvaluateByValue { id, bytes: 0 },
         ToPage::ContentQuads { id, width: 1, height: 1, node: 1 },
@@ -4476,4 +4487,116 @@ fn alarm_timing_and_browser_delivery_are_checked() {
     oversized[13..15].copy_from_slice(&((MAX_ALARM_NAME + 1) as u16).to_le_bytes());
     oversized.insert(15, b'x');
     assert_eq!(ToPage::decode(&oversized), Err(Error::PacketTooLarge));
+}
+
+#[test]
+fn fragment_traversal_validates_delta_address_and_turn_services() {
+    let command = |bytes, delta| ToPage::TraverseFragment { id: ID, bytes, delta };
+    let address = "https://example.test/page?q=1";
+    for delta in -49i32..=49 {
+        if delta == 0 { continue; }
+        let request = command(address.len() as u32, delta);
+        let packet = request.encode().unwrap();
+        assert_eq!(packet[4], 153);
+        assert_eq!(&packet[13..17], &(address.len() as u32).to_le_bytes());
+        assert_eq!(&packet[17..21], &delta.to_le_bytes());
+        assert_eq!(ToPage::decode(&packet), Ok(request.clone()));
+        assert_eq!(request.id(), ID);
+        assert_eq!(request.attachment_len(), Ok(Some(address.len())));
+        assert_eq!(request.address_text(address.as_bytes()), Ok(address));
+        assert_eq!(FromPage::FragmentNavigated { id: ID }.validate_reply(&request), Ok(()));
+        assert_eq!(FromPage::Failed { id: ID, reason: Failure::Resource }.validate_reply(&request), Ok(()));
+        assert_eq!(FromPage::FragmentNavigated { id: NonZeroU64::MAX }.validate_reply(&request), Err(Error::UnexpectedReply));
+        assert_eq!(FromPage::AddressSet { id: ID }.validate_reply(&request), Err(Error::UnexpectedReply));
+        let serial = NonZeroU32::MIN;
+        assert_eq!(FromPage::ReadCookie { id: ID, serial }.validate_cookie(&request, serial), Ok(()));
+        assert_eq!(FromPage::LocalStorage { id: ID, serial, request: StorageRequest::Length }.validate_storage(&request, serial), Ok(()));
+    }
+    let packet = command(address.len() as u32, -1).encode().unwrap();
+    corruptions(&packet, ToPage::decode);
+    assert_eq!(FromPage::decode(&packet), Err(Error::WrongDirection));
+    let mut wrong = packet.clone();
+    wrong[3] = 2;
+    assert_eq!(FromPage::decode(&wrong), Err(Error::UnknownTag(153)));
+    for delta in [i32::MIN, -50, 0, 50, i32::MAX] {
+        let mut bad = packet.clone();
+        bad[17..21].copy_from_slice(&delta.to_le_bytes());
+        assert_eq!(command(1, delta).encode(), Err(Error::InvalidHistoryDelta));
+        assert_eq!(ToPage::decode(&bad), Err(Error::InvalidHistoryDelta));
+        assert_eq!(command(1, delta).address_text(b"a"), Err(Error::InvalidHistoryDelta));
+    }
+    for (bytes, error) in [(0, Error::InvalidAddress), (MAX_ADDRESS as u32 + 1, Error::AttachmentTooLarge), (u32::MAX, Error::AttachmentTooLarge)] {
+        let mut bad = packet.clone();
+        bad[13..17].copy_from_slice(&bytes.to_le_bytes());
+        assert_eq!(command(bytes, 1).encode(), Err(error));
+        assert_eq!(ToPage::decode(&bad), Err(error));
+    }
+    let max = command(MAX_ADDRESS as u32, 1);
+    assert_eq!(max.attachment_len(), Ok(Some(MAX_ADDRESS)));
+    assert_eq!(ToPage::decode(&max.encode().unwrap()), Ok(max));
+    for text in ["about:blank", "about:blank#", "http://a/#one#two", "é"] {
+        assert_eq!(command(text.len() as u32, 1).address_text(text.as_bytes()), Ok(text));
+    }
+    for text in ["#", "#x", "about:blank\n", "about:blank#\u{85}"] {
+        assert_eq!(command(text.len() as u32, 1).address_text(text.as_bytes()), Err(Error::InvalidAddress));
+    }
+    assert_eq!(command(3, 1).address_text(b"a#"), Err(Error::Truncated));
+    assert_eq!(command(2, 1).address_text(b"a#b"), Err(Error::TrailingData));
+    assert_eq!(command(3, 1).address_text(b"a#\xff"), Err(Error::InvalidUtf8));
+}
+
+#[test]
+fn fragment_commit_notices_are_bounded_non_network_take_request_replies() {
+    let full = format!("https://a/#{}", "x".repeat(MAX_REFERENCE - "https://a/#".len()));
+    for (mode, tag) in [(NavigationMode::Push, 154), (NavigationMode::Replace, 155)] {
+        let notice = |address: &str| FromPage::FragmentChanged { id: ID, mode, address: address.into() };
+        for address in ["about:blank#", "about:blank#a#b", "http://a/#", "https://a:443/p?q=1#f", "http://[::1]/#x", &full] {
+            let message = notice(address);
+            let packet = message.encode().unwrap();
+            assert_eq!(packet[4], tag);
+            assert_eq!(&packet[13..15], &(address.len() as u16).to_le_bytes());
+            assert_eq!(&packet[15..], address.as_bytes());
+            assert_eq!(FromPage::decode(&packet), Ok(message.clone()));
+            assert_eq!(message.id(), ID);
+            assert_eq!(message.attachment_len(), Ok(None));
+            assert_eq!(message.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+            assert_eq!(message.validate_reply(&ToPage::TakeRequest { id: NonZeroU64::MAX }), Err(Error::UnexpectedReply));
+            assert_eq!(message.validate_reply(&ToPage::NavigateFragment { id: ID, bytes: 1 }), Err(Error::UnexpectedReply));
+            assert_eq!(message.validate_reply(&ToPage::TraverseFragment { id: ID, bytes: 1, delta: -1 }), Err(Error::UnexpectedReply));
+            assert_eq!(message.validate_reply(&ToPage::Title { id: ID }), Err(Error::UnexpectedReply));
+            assert_eq!(ToPage::NetworkError { id: ID, serial: ID }.validate_completion(&message), Err(Error::UnexpectedReply));
+            assert_eq!(ToPage::decode(&packet), Err(Error::WrongDirection));
+            let mut wrong = packet.clone();
+            wrong[3] = 1;
+            assert_eq!(ToPage::decode(&wrong), Err(Error::UnknownTag(tag)));
+            if address.len() < 100 { corruptions(&packet, FromPage::decode); }
+        }
+        for bad in ["", "#x", "about:blank", "about:blankish#x", "about:blank?#x", "about:blank/#x",
+            "file:///x#y", "http:///x#y", "http://a#y", "http://u@a/#x", "https://u:p@a/#x",
+            "http://a?x/#y", "http://a\\b/#x", "http://a//x#y", "http://a/\\x#y",
+            "http://a/#x y", "http://a/#x\n", "http://a/#é", &(full.clone() + "x")]
+        {
+            assert_eq!(notice(bad).encode(), Err(Error::InvalidReference), "{bad:?}");
+            let mut raw = notice("http://a/#x").encode().unwrap();
+            raw.truncate(13);
+            raw.extend_from_slice(&(bad.len() as u16).to_le_bytes());
+            raw.extend_from_slice(bad.as_bytes());
+            assert_eq!(FromPage::decode(&raw), Err(Error::InvalidReference), "{bad:?}");
+        }
+        for byte in 0u8..=127 {
+            let address = format!("http://a/#{0}", char::from(byte));
+            let mut raw = notice("http://a/#x").encode().unwrap();
+            *raw.last_mut().unwrap() = byte;
+            if byte.is_ascii_graphic() {
+                assert_eq!(notice(&address).encode(), Ok(raw.clone()), "byte {byte}");
+                assert_eq!(FromPage::decode(&raw), Ok(notice(&address)), "byte {byte}");
+            } else {
+                assert_eq!(notice(&address).encode(), Err(Error::InvalidReference), "byte {byte}");
+                assert_eq!(FromPage::decode(&raw), Err(Error::InvalidReference), "byte {byte}");
+            }
+        }
+        let mut invalid_utf8 = notice("http://a/#x").encode().unwrap();
+        *invalid_utf8.last_mut().unwrap() = 0xff;
+        assert_eq!(FromPage::decode(&invalid_utf8), Err(Error::InvalidUtf8));
+    }
 }

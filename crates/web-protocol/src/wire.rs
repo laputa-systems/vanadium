@@ -69,6 +69,8 @@
 //! Navigate is a u16-length UTF-8 path with optional query. Reply tags
 //! 47 and 48 select push and replace respectively. NavigateUrl carries a
 //! u16-length absolute HTTP address with reply tags 65 and 66.
+//! FragmentChanged (154 push, 155 replace) uses the same inline layout for
+//! a committed same-document fragment address, never a network request.
 //! CheckRequest carries a nonzero u64 serial. RequestState echoes that serial
 //! followed by a single state byte.
 //! Counters requests have no payload. Replies carry u32 node and listener counts.
@@ -161,7 +163,9 @@
 //! and time zone identifiers. Emulated is empty.
 //! SetAddress, SetRelayedAddress (141) and NavigateFragment carry the u32 byte count of the UTF-8
 //! address. SetAddressWithReferrer (67) adds a length-prefixed HTTP or HTTPS
-//! referrer after that count. AddressSet and FragmentNavigated are empty.
+//! referrer after that count. TraverseFragment (153) carries a u32 sealed
+//! address byte count followed by an i32 nonzero history delta (-49..=49).
+//! AddressSet and FragmentNavigated are empty.
 //! Retain (77) carries a u32 source length, ObjectReleased (79) acknowledges
 //! ReleaseObject's (79) u64 result number. Retained (77) carries one kind
 //! byte. CallFunction (78) carries a u64 receiver number (zero for the
@@ -401,6 +405,9 @@ const ALARM_FIRED: u8 = 149;
 const EXTENSION_COMMAND: u8 = 150;
 const ACCESSIBILITY: u8 = 151;
 const RESOLVE_NODE: u8 = 152;
+const TRAVERSE_FRAGMENT: u8 = 153;
+const FRAGMENT_CHANGED_PUSH: u8 = 154;
+const FRAGMENT_CHANGED_REPLACE: u8 = 155;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1054,6 +1061,12 @@ impl ToPage {
             Self::Counters { id } => header(Direction::To, GET_COUNTERS, *id, 0),
             Self::HeapUsage { id } => header(Direction::To, GET_HEAP_USAGE, *id, 0),
             Self::NavigateFragment { id, bytes } => word(Direction::To, NAVIGATE_FRAGMENT, *id, *bytes),
+            Self::TraverseFragment { id, bytes, delta } => {
+                let mut out = header(Direction::To, TRAVERSE_FRAGMENT, *id, 8);
+                out.extend_from_slice(&bytes.to_le_bytes());
+                out.extend_from_slice(&delta.to_le_bytes());
+                out
+            }
             Self::SetAddress { id, bytes } => word(Direction::To, SET_ADDRESS, *id, *bytes),
             Self::SetRelayedAddress { id, bytes } => word(Direction::To, SET_RELAYED_ADDRESS, *id, *bytes),
             Self::SetAddressWithReferrer { id, bytes, referrer } => {
@@ -1389,6 +1402,9 @@ impl ToPage {
             GET_COUNTERS => Self::Counters { id },
             GET_HEAP_USAGE => Self::HeapUsage { id },
             NAVIGATE_FRAGMENT => Self::NavigateFragment { id, bytes: reader.number()? },
+            TRAVERSE_FRAGMENT => Self::TraverseFragment {
+                id, bytes: reader.number()?, delta: i32::from_le_bytes(reader.read()?),
+            },
             SET_ADDRESS => Self::SetAddress { id, bytes: reader.number()? },
             SET_RELAYED_ADDRESS => Self::SetRelayedAddress { id, bytes: reader.number()? },
             SET_ADDRESS_WITH_REFERRER => Self::SetAddressWithReferrer {
@@ -1802,8 +1818,11 @@ impl FromPage {
                     SocketAction::Abort => packet(SOCKET_ABORT, &[]),
                 }
             }
-            Self::Navigate { id, mode, ref reference } | Self::NavigateUrl { id, mode, address: ref reference } => {
+            Self::Navigate { id, mode, ref reference } | Self::NavigateUrl { id, mode, address: ref reference }
+            | Self::FragmentChanged { id, mode, address: ref reference } => {
                 let tag = match (mode, self) {
+                    (NavigationMode::Push, Self::FragmentChanged { .. }) => FRAGMENT_CHANGED_PUSH,
+                    (NavigationMode::Replace, Self::FragmentChanged { .. }) => FRAGMENT_CHANGED_REPLACE,
                     (NavigationMode::Push, Self::NavigateUrl { .. }) => NAVIGATION_URL_PUSH,
                     (NavigationMode::Replace, Self::NavigateUrl { .. }) => NAVIGATION_URL_REPLACE,
                     (NavigationMode::Push, _) => NAVIGATION_PUSH,
@@ -1922,6 +1941,10 @@ impl FromPage {
             } },
             FRAME_REMOVE => Self::RemoteFrame { id, action: FrameAction::Remove },
             FRAME_RELOAD => Self::RemoteFrame { id, action: FrameAction::Reload },
+            FRAGMENT_CHANGED_PUSH | FRAGMENT_CHANGED_REPLACE => {
+                let mode = if tag == FRAGMENT_CHANGED_PUSH { NavigationMode::Push } else { NavigationMode::Replace };
+                Self::FragmentChanged { id, mode, address: reader.text()? }
+            }
             NAVIGATION_URL_PUSH | NAVIGATION_URL_REPLACE => {
                 let mode = if tag == NAVIGATION_URL_PUSH { NavigationMode::Push } else { NavigationMode::Replace };
                 Self::NavigateUrl { id, mode, address: reader.text()? }
