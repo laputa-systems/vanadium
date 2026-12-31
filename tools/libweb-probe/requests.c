@@ -43,6 +43,14 @@ static uint32_t reject_resource(uint32_t kind, const uint8_t* path, size_t size,
             return emit(context, short_jpeg, sizeof(short_jpeg)) ? 1 : 0;
         if (size == sizeof("/webp") - 1 && !memcmp(path, "/webp", size))
             return emit(context, short_webp, sizeof(short_webp) - 1) ? 1 : 0;
+        if (size == sizeof("/gif") - 1 && !memcmp(path, "/gif", size))
+            return emit(context, INPUT("GIF89a")) ? 1 : 0;
+        if (size == sizeof("/bmp") - 1 && !memcmp(path, "/bmp", size))
+            return emit(context, INPUT("BM")) ? 1 : 0;
+        if (size == sizeof("/ico") - 1 && !memcmp(path, "/ico", size))
+            return emit(context, INPUT("\0\0\1\0")) ? 1 : 0;
+        if (size == sizeof("/jxl") - 1 && !memcmp(path, "/jxl", size))
+            return emit(context, INPUT("\xff\x0a")) ? 1 : 0;
         if (size == sizeof("/unknown") - 1 && !memcmp(path, "/unknown", size))
             return emit(context, INPUT("not an image")) ? 2 : 0;
         if (!emit(context, INPUT("not an image"))) {
@@ -133,12 +141,13 @@ static int overlap(bool named)
     int length = snprintf(markup, sizeof(markup), "<!doctype html><p>orders</p>"
         "<img src='%s#section'><img src='%s'><img src='%sy'>"
         "<img src='https://user@outside.example.invalid/private.png'>"
-        "<img src='/short'><img src='/webp'><img src='/unknown'>", https_image, http_image, http_image);
+        "<img src='/short'><img src='/webp'><img src='/unknown'>"
+        "<img src='/gif'><img src='/bmp'><img src='/ico'><img src='/jxl'>", https_image, http_image, http_image);
     CHECK(length > 0 && (size_t)length < sizeof(markup));
     struct lb_page* page = lb_open((const uint8_t*)markup, (size_t)length);
-    CHECK(page && observed_images == 5 && refused_http && refused_https);
-    EVAL("String(document.images.length===7 && Array.from(document.images).every(i=>i.complete && !i.naturalWidth))", "true");
-    CHECK(named ? !decoded_images : decoded_images == 2 && received_jpeg && received_webp);
+    CHECK(page && observed_images == 9 && refused_http && refused_https);
+    EVAL("String(document.images.length===11 && Array.from(document.images).every(i=>i.complete && !i.naturalWidth))", "true");
+    CHECK(named ? !decoded_images : decoded_images == 6 && received_jpeg && received_webp);
 #else
     struct lb_page* page = lb_open(INPUT("<!doctype html><p>orders</p>"));
     CHECK(page);

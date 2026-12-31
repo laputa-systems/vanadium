@@ -296,14 +296,16 @@ Both static `requests` runs check the rejected bytes for an HTTPS
 URL with a query and fragment and a 4,096-byte HTTP URL on another
 loopback port. Neither a 4,097-byte address nor a URL with a username
 reaches the hook.
-Three same-origin requests supply truncated JPEG and WebP files and
-an unknown signature. Only the two recognized formats reach an
-installed decoder. All seven images
-finish with no intrinsic width.
+Seven same-origin requests supply truncated JPEG, WebP, GIF, BMP, ICO
+and JPEG XL files and an unknown signature. Only the six recognized
+formats reach an installed decoder. All eleven images finish with no
+intrinsic width.
 
-For a single PNG, JPEG or WebP the host checks the MIME type against the
-body. The resource callback carries only bytes, so the facade restores
-the type from the signature and rejects other formats. The page calls
+The host checks the MIME type against the body. The resource callback
+carries only bytes, so the facade restores the type for those six formats,
+PNG and SVG. An XML declaration alone cannot establish an SVG root.
+The embedding host must validate the document and restrict subresources
+before rendering. Unknown signatures fail the request. The page calls
 the installed Rust decoder synchronously
 and lends it the encoded bytes. A successful call transfers a local,
 size-sealed pixel file. The facade maps it as straight RGBA and hands

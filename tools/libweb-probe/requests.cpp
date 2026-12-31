@@ -75,6 +75,20 @@ CanvasCallbacks canvas;
 #endif
 
 extern "C" {
+static bool has_svg_signature(StringView contents)
+{
+    if (contents.starts_with("\xef\xbb\xbf"sv))
+        contents = contents.substring_view(3);
+    contents = contents.trim_whitespace();
+    if (contents.starts_with("<?xml "sv)) {
+        auto end = contents.find("?>"sv);
+        if (!end.has_value())
+            return false;
+        contents = contents.substring_view(*end + 2).trim_whitespace();
+    }
+    return contents.starts_with("<svg"sv) && contents.length() > 4 && " \t\r\n/>"sv.contains(contents[4]);
+}
+
 static bool copy_binary(void* context, uint8_t const* bytes, size_t size)
 {
     auto& body = *static_cast<Optional<ByteBuffer>*>(context);
@@ -254,12 +268,26 @@ public:
             if (image) {
                 static constexpr uint8_t png[] = { 0x89, 'P', 'N', 'G', 13, 10, 26, 10 };
                 static constexpr uint8_t jpeg[] = { 0xff, 0xd8, 0xff };
+                static constexpr uint8_t icon[] = { 0, 0, 1, 0 };
+                static constexpr uint8_t jxl[] = { 0xff, 0x0a };
+                static constexpr uint8_t jxl_box[] = { 0, 0, 0, 12, 'J', 'X', 'L', ' ', 13, 10, 0x87, 10 };
+                auto contents = StringView(body->data(), body->size());
                 if (body->bytes().starts_with(png))
                     fields->append({ "Content-Type", "image/png" });
                 else if (body->bytes().starts_with(jpeg))
                     fields->append({ "Content-Type", "image/jpeg" });
                 else if (body->size() >= 12 && !memcmp(body->data(), "RIFF", 4) && !memcmp(body->data() + 8, "WEBP", 4))
                     fields->append({ "Content-Type", "image/webp" });
+                else if (contents.starts_with("GIF87a"sv) || contents.starts_with("GIF89a"sv))
+                    fields->append({ "Content-Type", "image/gif" });
+                else if (contents.starts_with("BM"sv))
+                    fields->append({ "Content-Type", "image/bmp" });
+                else if (body->bytes().starts_with(icon))
+                    fields->append({ "Content-Type", "image/x-icon" });
+                else if (body->bytes().starts_with(jxl) || body->bytes().starts_with(jxl_box))
+                    fields->append({ "Content-Type", "image/jxl" });
+                else if (has_svg_signature(contents))
+                    fields->append({ "Content-Type", "image/svg+xml" });
                 else {
                     complete(false, {}, "unknown image type"sv, {});
                     return nullptr;
