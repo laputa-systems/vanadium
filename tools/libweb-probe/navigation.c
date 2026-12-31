@@ -605,11 +605,11 @@ static int extension_worker(void)
     struct lb_span module = { INPUT("let count = 0; globalThis.answer = (serial, json, send, tab) => {"
         "if (tab !== (serial === 7 ? 123 : undefined)) throw new Error('bad sender');"
         "if (self instanceof ServiceWorkerGlobalScope) send(0, serial, JSON.stringify(++count * JSON.parse(json))); };") };
-    CHECK(!lb_run_extension((struct lb_span) { INPUT("http://localhost/app.js") }, bootstrap, module));
-    CHECK(!lb_run_extension((struct lb_span) { INPUT("chrome-extension://short/app.js") }, bootstrap, module));
+    CHECK(!lb_run_extension((struct lb_span) { INPUT("http://localhost/app.js") }, bootstrap, module, true));
+    CHECK(!lb_run_extension((struct lb_span) { INPUT("chrome-extension://short/app.js") }, bootstrap, module, true));
     struct lb_span url = { INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/orders.js") };
-    CHECK(lb_run_extension(url, bootstrap, module));
-    CHECK(!lb_run_extension(url, bootstrap, module));
+    CHECK(lb_run_extension(url, bootstrap, module, false));
+    CHECK(!lb_run_extension(url, bootstrap, module, true));
     struct lb_span input = { INPUT("21") };
     CHECK(!lb_notify_headers(123, input));
     CHECK(!lb_notify_alarm(input));

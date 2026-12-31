@@ -1007,7 +1007,7 @@ fn worker_dispatch_has_a_browser_supplied_tab_number_or_a_popup() {
 fn only_the_browser_can_bootstrap_a_packaged_worker() {
     let command = |address: &str, preload_bytes, bytes| ToPage::Worker {
         id: ID, serial: NonZeroU64::MIN,
-        event: WorkerEvent::RunExtension { address: address.into(), preload_bytes, bytes },
+        event: WorkerEvent::RunExtension { address: address.into(), preload_bytes, bytes, allow_wasm: false },
     };
     let url = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/app.js";
     let entry = command(url, 2, 7);
@@ -1018,6 +1018,16 @@ fn only_the_browser_can_bootstrap_a_packaged_worker() {
     corruptions(&packet, ToPage::decode);
     packet[3] = 2;
     assert_eq!(FromPage::decode(&packet), Err(Error::UnknownTag(86)));
+    let wasm = ToPage::Worker {
+        id: ID, serial: NonZeroU64::MIN,
+        event: WorkerEvent::RunExtension { address: url.into(), preload_bytes: 2, bytes: 7, allow_wasm: true },
+    };
+    let mut granted = wasm.encode().unwrap();
+    assert_eq!(granted[4], 158);
+    assert_eq!(ToPage::decode(&granted), Ok(wasm));
+    corruptions(&granted, ToPage::decode);
+    granted[3] = 2;
+    assert_eq!(FromPage::decode(&granted), Err(Error::UnknownTag(158)));
     for invalid in [command(url, 0, 7), command(url, 7, 7), command(url, 8, 7), command("https://example.com/app.js", 1, 2)] {
         assert_eq!(invalid.encode(), Err(Error::InvalidWorker));
     }
@@ -1466,7 +1476,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
     let mut failure = FromPage::Failed { id: ID, reason: Failure::Internal }.encode().unwrap();
     let mut value_error = FromPage::ValueError { id: ID, reason: ValueFailure::Chain }.encode().unwrap();
     for tag in u8::MIN..=u8::MAX {
-        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=153 | 156) {
+        if !matches!(tag, 1..=64 | 67..=69 | 74..=81 | 86..=87 | 89..=91 | 94 | 98 | 100..=104 | 116..=117 | 120..=121 | 124..=125 | 127..=129 | 134 | 136 | 138..=142 | 149..=153 | 156 | 158) {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }

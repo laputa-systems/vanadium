@@ -276,7 +276,7 @@ void* lb_run_service(struct lb_span address, struct lb_span environment, struct 
 enum lb_registration lb_take_service_state(void);
 
 // Only the browser supplies the installed module and its private API preload.
-void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source);
+void* lb_run_extension(struct lb_span address, struct lb_span preload, struct lb_span source, bool allow_wasm);
 enum lb_tab_event { LB_TAB_LOADING = 1, LB_TAB_COMPLETE = 2, LB_TAB_REMOVED = 3 };
 bool lb_notify_tab(uint32_t tab, uint32_t window, enum lb_tab_event event);
 // The browser supplies the selected tab and a declared 1..64 byte command

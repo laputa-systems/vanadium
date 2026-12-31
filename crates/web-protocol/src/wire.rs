@@ -96,7 +96,8 @@
 //! QueryActiveTab (84) and OpenExtensionOptions (85) carry only a nonzero
 //! u32 serial. They share storage's serial, reply and transfer budget.
 //! Success is Text (UTF-16LE JSON tab list) or Done respectively.
-//! RunExtension (86) uses the worker envelope, browser to process only.
+//! RunExtension (86, or 158 with the manifest's wasm-unsafe-eval grant)
+//! uses the worker envelope, browser to process only.
 //! Two u32 lengths (total, preload) and the installed URL describe one sealed
 //! script attachment. ExtensionMessage (87) has a slot byte (zero for a
 //! package page or worker), nonzero u32 serial and u16-sized UTF-8 JSON.
@@ -412,6 +413,7 @@ const FRAGMENT_CHANGED_PUSH: u8 = 154;
 const FRAGMENT_CHANGED_REPLACE: u8 = 155;
 const COPY_SELECTION: u8 = 156;
 const SELECTION_TEXT: u8 = 157;
+const RUN_EXTENSION_WASM: u8 = 158;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1196,11 +1198,11 @@ impl ToPage {
                         body.extend_from_slice(environment);
                         packet(tag, &body)
                     }
-                    WorkerEvent::RunExtension { address, preload_bytes, bytes } => {
+                    WorkerEvent::RunExtension { address, preload_bytes, bytes, allow_wasm } => {
                         let mut body = bytes.to_le_bytes().to_vec();
                         body.extend_from_slice(&preload_bytes.to_le_bytes());
                         append_text(&mut body, address)?;
-                        packet(RUN_EXTENSION, &body)
+                        packet(if *allow_wasm { RUN_EXTENSION_WASM } else { RUN_EXTENSION }, &body)
                     }
                     WorkerEvent::Registration(state) => packet(SERVICE_STATE, &[service_byte(*state)]),
                     WorkerEvent::Message(bytes) => packet(WORKER_MESSAGE, bytes),
@@ -1469,7 +1471,7 @@ impl ToPage {
                 id, serial: reader.serial()?, tab: NonZeroU32::new(reader.number()?), payload: reader.extension_payload(tag)?,
             },
             EXTENSION_MESSAGE | UNANSWERED | BROADCAST | PORT_POST..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
-            WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START | REGISTER_MODULE | RUN_EXTENSION => Self::Worker {
+            WORKER_START..=INVALID_SCRIPT_TYPE | MODULE_START | REGISTER_MODULE | RUN_EXTENSION | RUN_EXTENSION_WASM => Self::Worker {
                 id, serial: reader.request_serial()?,
                 event: match tag {
                     SERVICE_STATE => WorkerEvent::Registration(service_state(reader.payload()?)?),
@@ -1477,9 +1479,10 @@ impl ToPage {
                         let mut body = Reader(reader.payload()?);
                         WorkerEvent::Run { bytes: body.number()?, address: body.text()?, kind: worker_kind(tag, &mut body)?, environment: body.0.to_vec() }
                     }
-                    RUN_EXTENSION => {
+                    RUN_EXTENSION | RUN_EXTENSION_WASM => {
                         let mut body = Reader(reader.payload()?);
                         let entry = WorkerEvent::RunExtension {
+                            allow_wasm: tag == RUN_EXTENSION_WASM,
                             bytes: body.number()?, preload_bytes: body.number()?, address: body.text()?,
                         };
                         body.finish()?;

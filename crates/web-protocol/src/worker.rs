@@ -348,7 +348,7 @@ pub enum WorkerEvent {
     },
     /// Browser-only module worker bootstrap. The sealed attachment contains
     /// the private API preload followed by the installed entry module.
-    RunExtension { address: String, preload_bytes: u32, bytes: u32 },
+    RunExtension { address: String, preload_bytes: u32, bytes: u32, allow_wasm: bool },
     /// A registration transition for the client.
     Registration(ServiceState),
     /// A structured clone for this endpoint's implicit message port.
@@ -392,7 +392,7 @@ impl WorkerEvent {
                 check_setup(address, environment, kind.extra() + 6)?;
                 attachment(*bytes, MAX_SCRIPT)
             }
-            Self::RunExtension { address, preload_bytes, bytes } => {
+            Self::RunExtension { address, preload_bytes, bytes, .. } => {
                 if !address.starts_with("chrome-extension://") || address.chars().any(char::is_control)
                     || address.len() + 10 > MAX_WORKER_MESSAGE || *preload_bytes == 0 || preload_bytes >= bytes
                 {

@@ -30,6 +30,8 @@
 #include <LibWeb/ServiceWorker/ServiceWorkerContainer.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerGlobalScope.h>
 #include <LibWeb/WebIDL/Promise.h>
+#include <LibWebCommon/ContentSecurityPolicy/PolicyList.h>
+#include <LibWebCommon/HTML/PolicyContainers.h>
 #include <LibWebCommon/HTML/Scripting/SerializedEnvironmentSettingsObject.h>
 #include <LibWebCommon/SecureContexts/AbstractOperations.h>
 
@@ -270,7 +272,7 @@ bool claim_service_client()
     return true;
 }
 
-static void* start_service(Web::Page& page, URL::URL const& url, ServiceWorkerRegistrationSnapshot const& registration, String text, bool module, Optional<String> preload = {})
+static void* start_service(Web::Page& page, URL::URL const& url, ServiceWorkerRegistrationSnapshot const& registration, String text, bool module, Optional<String> preload = {}, bool allow_wasm = false)
 {
     agent.descriptor = *registration.installing_worker;
     auto global = GC::Heap::the().allocate<ServiceWorkerGlobalScope>(page);
@@ -287,6 +289,12 @@ static void* start_service(Web::Page& page, URL::URL const& url, ServiceWorkerRe
     bind_service_scope(*global, *relay);
     if (module) {
         if (preload.has_value()) {
+            using Policy = Web::ContentSecurityPolicy::Policy;
+            auto policy = Policy::parse_a_serialized_csp(
+                allow_wasm ? "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'"_string : "script-src 'self'; object-src 'none'"_string,
+                Policy::Source::Header, Policy::Disposition::Enforce);
+            policy->set_self_origin(url.origin());
+            settings->policy_container()->csp_list.enforce_policy(policy);
             Web::HTML::TemporaryExecutionContext execution { *settings, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
             auto script = Web::HTML::ClassicScript::create("extension.js"sv,
                 Utf16String::from_utf8(*preload), *settings, url);
@@ -344,7 +352,7 @@ void* lb_run_service(lb_span address, lb_span environment, lb_span source, bool 
     return start_service(*page, url, registration, text.release_value(), module);
 }
 
-void* lb_run_extension(lb_span address, lb_span preload, lb_span source)
+void* lb_run_extension(lb_span address, lb_span preload, lb_span source, bool allow_wasm)
 {
     auto* page = agent_page();
     if (!page || agent.scope || !address.data || !preload.data || !source.data || address.length > 4096
@@ -362,7 +370,7 @@ void* lb_run_extension(lb_span address, lb_span preload, lb_span source)
         return nullptr;
     agent.client = Web::HTML::EnvironmentId::generate();
     agent.url = *scope;
-    return start_service(*page, *url, initial(scope.release_value(), *url, 1), text.release_value(), true, api.release_value());
+    return start_service(*page, *url, initial(scope.release_value(), *url, 1), text.release_value(), true, api.release_value(), allow_wasm);
 }
 
 static bool active_extension()

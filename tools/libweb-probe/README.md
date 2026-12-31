@@ -489,8 +489,13 @@ the paired Manganese `extension-external` case for the full round trip.
 The browser selects a worker for that slot from its own record of
 injections at commit. Only the browser can send a
 [sealed worker entry](../../crates/web-protocol/src/worker.rs).
-`lb_run_extension` runs the private API preload before loading the
-module as a service worker, under its installed origin. The module
+`lb_run_extension` installs the worker's script and object policy
+before the private API preload and module run. Only the browser
+can send tag 158 for a manifest granting `wasm-unsafe-eval`.
+Tag 86 keeps Wasm compilation disabled. Both policies restrict
+scripts to the installed origin and deny string evaluation and
+objects. Rebuild both sides for the new `allow_wasm` argument.
+The module
 map accepts the supplied entry once. Imports, client registration
 from a page and network loads are unavailable in this role.
 `navigation --extension-worker` checks startup, activation, two
