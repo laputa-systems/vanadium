@@ -300,6 +300,9 @@ Seven same-origin requests supply truncated JPEG, WebP, GIF, BMP, ICO
 and JPEG XL files and an unknown signature. Only the six recognized
 formats reach an installed decoder. All eleven images finish with no
 intrinsic width.
+The first layout also requests a CSS background. The embedded page
+drains the resulting tasks before closing parser requests, while the
+browser can still authorize the fetch against the active commit.
 
 The host checks the MIME type against the body. The resource callback
 carries only bytes, so the facade restores the type for those six formats,

@@ -26,6 +26,7 @@ static unsigned observed_images;
 static unsigned decoded_images;
 static bool received_jpeg;
 static bool received_webp;
+static bool requested_background;
 static const uint8_t short_webp[] = "RIFF\x04\0\0\0WEBP";
 static const uint8_t short_jpeg[] = { 0xff, 0xd8, 0xff, 0xe0 };
 static bool refused_https;
@@ -39,6 +40,10 @@ static uint32_t reject_resource(uint32_t kind, const uint8_t* path, size_t size,
 #ifdef LB_MANUAL_TICK
     if (kind == LB_IMAGE) {
         ++observed_images;
+        if (size == sizeof("/background") - 1 && !memcmp(path, "/background", size)) {
+            requested_background = true;
+            return 0;
+        }
         if (size == sizeof("/short") - 1 && !memcmp(path, "/short", size))
             return emit(context, short_jpeg, sizeof(short_jpeg)) ? 1 : 0;
         if (size == sizeof("/webp") - 1 && !memcmp(path, "/webp", size))
@@ -138,14 +143,14 @@ static int overlap(bool named)
     memcpy(http_image, prefix, sizeof(prefix) - 1);
     memset(http_image + sizeof(prefix) - 1, 'x', sizeof(http_image) - sizeof(prefix));
     char markup[2 * sizeof(http_image) + 512];
-    int length = snprintf(markup, sizeof(markup), "<!doctype html><p>orders</p>"
+    int length = snprintf(markup, sizeof(markup), "<!doctype html><p style='background-image:url(/background)'>orders</p>"
         "<img src='%s#section'><img src='%s'><img src='%sy'>"
         "<img src='https://user@outside.example.invalid/private.png'>"
         "<img src='/short'><img src='/webp'><img src='/unknown'>"
         "<img src='/gif'><img src='/bmp'><img src='/ico'><img src='/jxl'>", https_image, http_image, http_image);
     CHECK(length > 0 && (size_t)length < sizeof(markup));
     struct lb_page* page = lb_open((const uint8_t*)markup, (size_t)length);
-    CHECK(page && observed_images == 9 && refused_http && refused_https);
+    CHECK(page && observed_images == 10 && requested_background && refused_http && refused_https);
     EVAL("String(document.images.length===11 && Array.from(document.images).every(i=>i.complete && !i.naturalWidth))", "true");
     CHECK(named ? !decoded_images : decoded_images == 6 && received_jpeg && received_webp);
 #else

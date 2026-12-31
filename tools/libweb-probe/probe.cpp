@@ -661,6 +661,10 @@ lb_page* lb_open_encoded(uint8_t const* html, size_t length, lb_preload const* s
     pump_requests(true);
 #endif
     active.document->update_layout(Web::DOM::UpdateLayoutReason::InspectDOMTree);
+#if defined(LB_REQUESTS) && defined(LB_LOCAL_PIXELS)
+    // Layout can enqueue CSS image fetches. The browser accepts them only during Commit.
+    pump_requests(true);
+#endif
 #ifdef LB_REQUESTS
     finish_parser_requests();
 #endif
