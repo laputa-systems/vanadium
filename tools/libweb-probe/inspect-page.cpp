@@ -13,6 +13,7 @@
 #include <LibWeb/DOM/Document.h>
 #include <LibWeb/DOM/Element.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWebCommon/WebView/AccessibilityNodeData.h>
 
 int lb_heap(lb_page* page, size_t* used, size_t* allocated)
 {
@@ -55,12 +56,28 @@ struct DocumentCounts {
 
 extern "C" DocumentCounts lb_document_counts(Web::DOM::Node const*);
 extern "C" bool lb_document_snapshot(Web::DOM::Node const*, void*, lb_visit);
-#else
+#endif
 static lb_span span(String const& text)
 {
     return { text.bytes().data(), text.bytes().size() };
 }
-#endif
+
+int lb_accessibility(lb_page* page, void* context, lb_visit_accessible visit)
+{
+    auto* document = open_document(page);
+    if (!document || !visit)
+        return 1;
+    document->update_layout(Web::DOM::UpdateLayoutReason::InspectAccessibilityTree);
+    auto nodes = document->build_accessibility_node_data();
+    for (auto const& node : nodes) {
+        auto role = node.role.to_utf16_string().to_well_formed_utf8();
+        lb_accessible record { node.id, node.parent_id, span(role), span(node.name),
+            span(node.details->description) };
+        if (!visit(context, &record))
+            return 2;
+    }
+    return 0;
+}
 
 int lb_counters(lb_page* page, size_t* nodes, size_t* listeners)
 {

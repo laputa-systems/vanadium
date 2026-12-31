@@ -444,6 +444,16 @@ struct lb_node {
 };
 typedef bool (*lb_visit)(void*, const struct lb_node*);
 int lb_snapshot(struct lb_page*, void* context, lb_visit);
+// Borrowed UTF-8 fields in tree order. The root's parent is -1.
+struct lb_accessible {
+    int64_t id;
+    int64_t parent;
+    struct lb_span role;
+    struct lb_span name;
+    struct lb_span description;
+};
+typedef bool (*lb_visit_accessible)(void*, const struct lb_accessible*);
+int lb_accessibility(struct lb_page*, void* context, lb_visit_accessible);
 int lb_versions(struct lb_page*, uint64_t* tree, uint64_t* text);
 int lb_counters(struct lb_page*, size_t* nodes, size_t* listeners);
 // Cell bytes allocated from blocks including local runs, and total block bytes.

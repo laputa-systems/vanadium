@@ -1172,6 +1172,14 @@ young and full collections. Completing the request replaces the
 text and preserves the parent. Both tests passed against the old
 and new traversals.
 
+### Accessibility inspection
+
+After a DOM snapshot, call `lb_accessibility` to visit the current
+document's computed accessibility tree. Each callback borrows the role,
+name and description until it returns. Parent records precede children.
+Match IDs to the snapshot inside the renderer. Nodes outside the light
+DOM may lack a snapshot key. Returning false stops the walk with status 2.
+
 ### Keyboard and text input
 
 The static trial accepts [one focused input](../../crates/web-protocol/src/input.rs)

@@ -13,6 +13,8 @@
 //! or module (81) for service workers at both start and run. The environment
 //! comes last. Message carries the serialized clone. Service state
 //! carries one byte. Terminal events have distinct tags and empty bodies.
+//! Accessibility (151) has no payload. Its ByValue array holds preorder rows
+//! [parent index or null, snapshot key or null, role, name, description].
 //! Snapshot, Title and Serialize requests have no payload. Their replies, Evaluate,
 //! Execute and Preload carry a u32 byte count. Prepared and Executed have
 //! no payload. Evaluated and Thrown carry one primitive tag,
@@ -394,6 +396,7 @@ const ALARM_GET: u8 = 147;
 const ALARM_CREATE: u8 = 148;
 const ALARM_FIRED: u8 = 149;
 const EXTENSION_COMMAND: u8 = 150;
+const ACCESSIBILITY: u8 = 151;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -1020,6 +1023,7 @@ impl ToPage {
             Self::Preload { id, bytes } => word(Direction::To, PRELOAD, *id, *bytes),
             Self::Title { id } => header(Direction::To, GET_TITLE, *id, 0),
             Self::Serialize { id } => header(Direction::To, SERIALIZE, *id, 0),
+            Self::Accessibility { id } => header(Direction::To, ACCESSIBILITY, *id, 0),
             Self::HitTest { id, width, height, x, y } => {
                 let mut out = header(Direction::To, HIT_TEST, *id, 16);
                 for value in [width, height, x, y] { out.extend_from_slice(&value.to_le_bytes()); }
@@ -1357,6 +1361,7 @@ impl ToPage {
             PRELOAD => Self::Preload { id, bytes: reader.number()? },
             GET_TITLE => Self::Title { id },
             SERIALIZE => Self::Serialize { id },
+            ACCESSIBILITY => Self::Accessibility { id },
             HIT_TEST => Self::HitTest {
                 id, width: reader.number()?, height: reader.number()?, x: reader.number()?, y: reader.number()?,
             },
