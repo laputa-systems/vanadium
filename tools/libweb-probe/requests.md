@@ -191,15 +191,31 @@ their IDs with the old page. The new document has a new ID space.
 
 The optional `lb_install_resources` callback lets the browser answer
 a style or script request while the parser is waiting. The loader
-requires a same-origin GET with no credentials or body.
-It rejects paths starting with `//` and calls the host with the destination
-and up to 4,096 bytes of serialized path and optional query. Web styles
+requires a GET with no body or URL credentials. It rejects paths
+starting with `//`. For a same-origin request the host receives the
+destination and up to 4,096 bytes of serialized path and optional query. Web styles
 and scripts keep repeated parameters and escapes. Extension package
 paths still reject queries. A successful callback supplies one
 UTF-8 body of at most 16 MiB and returns its nonzero resource serial.
 Return zero on failure. Build both sides with this `uint32_t` return
 type whenever calling `lb_install_resources`. The fixture sets the destination's MIME
 type and status 200. It has no redirect or streaming support.
+
+A static host must register a separate `lb_install_recorded_assets`
+callback after installing resources and before setting the page address.
+Without this opt-in all cross-origin styles and scripts remain blocked.
+For HTTPS documents only this callback receives anonymous CORS style
+and script requests as `LB_CORS_STYLE` and `LB_CORS_SCRIPT`. These
+destinations carry a full cross-origin HTTPS URL of at most 4,096 bytes,
+with no fragment or nondefault port. The loader rejects credentials,
+Cookie and Authorization headers, worker requests and later requests
+on this path. Returning success attests that an intercepted response
+has status 200, the matching MIME type, one wildcard
+`Access-Control-Allow-Origin` and no redirect. The host must refuse
+unverified responses. The loader supplies the wildcard to Fetch
+and marks the response `no-store`. The `requests --https` fixture
+checks the computed style and script effect and requires that the
+credentialed, no-CORS and alternate-port requests never reach the sink.
 
 [Navigation](navigation.c) loads a stylesheet followed by an external
 classic script. The script observes the styled element's 31 pixel width

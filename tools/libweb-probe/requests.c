@@ -29,10 +29,26 @@ static bool received_webp;
 static bool requested_background;
 static const uint8_t short_webp[] = "RIFF\x04\0\0\0WEBP";
 static const uint8_t short_jpeg[] = { 0xff, 0xd8, 0xff, 0xe0 };
+static unsigned cors_requests;
 static bool refused_https;
 static bool refused_http;
 static const char https_image[] = "https://outside.example.invalid/image.png?q=1";
 static char http_image[4097];
+
+static uint32_t verified_asset(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
+{
+    if (kind == LB_CORS_STYLE || kind == LB_CORS_SCRIPT) {
+        ++cors_requests;
+        static const char style[] = "https://assets.test/main.css?theme=a";
+        static const char script[] = "https://assets.test/site.js?v=4";
+        if (kind == LB_CORS_STYLE && size == sizeof(style) - 1 && !memcmp(path, style, size))
+            return emit(context, INPUT("html { color: rgb(1, 2, 3) }")) ? cors_requests : 0;
+        if (kind == LB_CORS_SCRIPT && size == sizeof(script) - 1 && !memcmp(path, script, size))
+            return emit(context, INPUT("document.title += ' loaded'")) ? cors_requests : 0;
+        return 0;
+    }
+    return 0;
+}
 #endif
 
 static uint32_t reject_resource(uint32_t kind, const uint8_t* path, size_t size, void* context, lb_resource_sink emit)
@@ -371,14 +387,24 @@ static int https(void)
     struct lb_span upload;
     CHECK(lb_initialize() == 0);
     CHECK(lb_https_address(INPUT("https://verified.https.test/menu")) == 1);
+    CHECK(!lb_install_recorded_assets(verified_asset));
     CHECK(lb_install_resources(reject_resource));
+    CHECK(!lb_install_recorded_assets(NULL));
+    CHECK(lb_install_recorded_assets(verified_asset));
+    CHECK(!lb_install_recorded_assets(verified_asset));
     CHECK(lb_https_address(INPUT("http://127.0.0.1/menu")) == 1);
     CHECK(lb_https_address(INPUT("https://user@verified.https.test/menu")) == 1);
     CHECK(lb_https_address(INPUT("https://verified.https.test:443/menu")) == 1);
     CHECK(lb_https_address(INPUT("https://verified.https.test/menu")) == 0);
     CHECK(lb_https_address(INPUT("https://other.test/menu")) == 1);
-    struct lb_page* page = lb_open(INPUT("<!doctype html><title>Orders</title>"));
-    CHECK(page);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><title>Orders</title>"
+        "<link crossorigin=anonymous rel=stylesheet href='https://assets.test/main.css?theme=a'>"
+        "<script crossorigin=anonymous src='https://assets.test/site.js?v=4#unused'></script>"
+        "<script crossorigin=use-credentials src='https://assets.test/private.js'></script>"
+        "<script src='https://assets.test/opaque.js'></script>"
+        "<script crossorigin=anonymous src='https://assets.test:8443/port.js'></script>"));
+    CHECK(page && cors_requests == 2);
+    EVAL("document.title + ':' + getComputedStyle(document.documentElement).color", "Orders loaded:rgb(1, 2, 3)");
     EVAL("location.origin + ':' + isSecureContext", "https://verified.https.test:true");
     EVAL("let answer='';fetch('/order',{method:'POST',body:'tea'}).then(r=>r.text()).then(t=>answer=t);'sent'", "sent");
     CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &n) == 0 && serial && destination == LB_REQUEST_POST);

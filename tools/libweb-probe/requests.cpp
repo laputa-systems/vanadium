@@ -61,6 +61,7 @@ Array<Optional<Pending>, 2 * max_in_flight> pending;
 Optional<URL::Origin> allowed_origin;
 constexpr auto loopback_name = "localhost"sv;
 lb_fetch fetch_resource;
+lb_fetch fetch_recorded_asset;
 bool fetched_resource;
 bool parser_finished;
 bool worker_requests;
@@ -231,6 +232,14 @@ public:
                 complete(false, {}, "unsupported extension request"sv, {});
                 return nullptr;
             }
+        } else if (fetch_recorded_asset && !parser_finished && !worker_requests
+            && (destination == Destination::Style || destination == Destination::Script)
+            && allowed_origin->scheme() == "https"sv && url.scheme() == "https"sv && !url.port().has_value()
+            && !url.origin().is_same_origin(*allowed_origin)
+            && request.request_mode() == Web::Fetch::Infrastructure::Request::Mode::CORS
+            && request.include_credentials() == HTTP::Cookie::IncludeCredentials::No
+            && !request.headers().contains("Authorization"sv) && !request.headers().contains("Cookie"sv)) {
+            external_asset = true;
         } else
 #endif
         if ((url.scheme() != "http"sv && url.scheme() != "https"sv) || !url.origin().is_same_origin(*allowed_origin)) {
@@ -286,9 +295,12 @@ public:
         if (live == LB_REQUEST_FETCH && fetch_resource && !path.starts_with("//"sv)
             && (destination == Destination::Style || destination == Destination::Script || font || (image && !query.has_value()))) {
             auto kind = font ? LB_FONT : image ? LB_IMAGE : destination == Destination::Style ? LB_STYLE : LB_CLASSIC_SCRIPT;
+            if (external_asset)
+                kind = destination == Destination::Style ? LB_CORS_STYLE : LB_CORS_SCRIPT;
             Optional<ByteBuffer> body;
             auto bytes = reference.value().bytes();
-            if (!fetch_resource(kind, bytes.data(), bytes.size(), &body, (image || font) ? copy_binary : copy_resource) || !body.has_value()) {
+            auto fetch = external_asset ? fetch_recorded_asset : fetch_resource;
+            if (!fetch(kind, bytes.data(), bytes.size(), &body, (image || font) ? copy_binary : copy_resource) || !body.has_value()) {
                 complete(false, {}, "resource unavailable"sv, {});
                 return nullptr;
             }
@@ -323,10 +335,12 @@ public:
                 }
             } else if (font)
                 fields->append({ "Content-Type", "font/ttf" });
-            else if (kind == LB_STYLE)
+            else if (kind == LB_STYLE || kind == LB_CORS_STYLE)
                 fields->append({ "Content-Type", "text/css;charset=utf-8" });
             else
                 fields->append({ "Content-Type", "text/javascript;charset=utf-8" });
+            if (external_asset)
+                fields->append({ "Access-Control-Allow-Origin", "*" });
             fields->append({ "Cache-Control", "no-store" });
 #ifdef LB_MANUAL_TICK
             guard.disarm();
@@ -525,6 +539,16 @@ bool lb_install_resources(lb_fetch fetch)
     fetch_resource = fetch;
     return true;
 }
+
+#ifdef LB_MANUAL_TICK
+bool lb_install_recorded_assets(lb_fetch fetch)
+{
+    if (!fetch || !fetch_resource || fetch_recorded_asset || allowed_origin.has_value())
+        return false;
+    fetch_recorded_asset = fetch;
+    return true;
+}
+#endif
 
 void install_requests()
 {

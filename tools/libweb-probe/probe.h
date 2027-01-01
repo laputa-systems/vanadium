@@ -124,18 +124,24 @@ bool lb_install_services(lb_send);
 // Install before lb_address to enable the browser resource service.
 // It handles same-origin requests through lb_take_request below. For
 // parser resources, call the sink once synchronously and return its result,
-// or return false on failure. Web styles and scripts receive a serialized
-// path and optional query (4096 bytes total) and require UTF-8. Images carry
-// a complete PNG, JPEG or WebP in the static page. An absolute HTTP(S) URL is a
-// refused parser request for observation only. Its sink rejects all bytes,
-// even when the host continues the request. For a child document the callback
+// or return false on failure. Same-origin styles and scripts receive a
+// serialized path and optional query (4096 bytes total) and require UTF-8.
+// Images carry a complete PNG, JPEG or WebP in the static page. An absolute
+// image URL is for observation only. Its sink rejects all bytes.
+// For a child document the callback
 // receives the serialized path and optional query and returns UTF-8 HTML.
 // Borrow all spans for one call. Never retain pointers or reenter the VM.
-enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT, LB_IMAGE, LB_CHILD_DOCUMENT, LB_FONT };
+enum lb_destination { LB_STYLE, LB_CLASSIC_SCRIPT, LB_IMAGE, LB_CHILD_DOCUMENT, LB_FONT, LB_CORS_STYLE, LB_CORS_SCRIPT };
 typedef bool (*lb_resource_sink)(void*, const uint8_t*, size_t);
 // A successful fetch returns its nonzero commit-local resource serial. Zero marks refusal.
 typedef uint32_t (*lb_fetch)(uint32_t, const uint8_t*, size_t, void*, lb_resource_sink);
 bool lb_install_resources(lb_fetch);
+
+// Static page only. Register after lb_install_resources, before setting an address.
+// Only this callback receives LB_CORS_STYLE and LB_CORS_SCRIPT, with the full
+// HTTPS URL. Success attests to a 200 response with the matching MIME type,
+// wildcard CORS and no credentials or redirects. Reject unverified responses.
+bool lb_install_recorded_assets(lb_fetch);
 
 // Static page only. Decode synchronously without reentering the page. Borrow
 // the input for this call. Transfer a size-sealed, non-executable local file
