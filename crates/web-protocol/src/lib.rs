@@ -166,7 +166,7 @@ pub use frame_tree::{FrameDocument, LocalFrame, MAX_FRAME_NAME, MAX_LOCAL_FRAMES
 #[doc(inline)]
 pub use frame::{FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, MAX_FRAME_MESSAGE};
 #[doc(inline)]
-pub use worker::{BasicNotification, ClientId, DownloadName, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_ALARM_NAME, MAX_EXTENSION_COMMAND_NAME, MIN_ALARM_DELAY_MS, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
+pub use worker::{BasicNotification, ClientId, DownloadName, ExtensionAction, ExtensionHostAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, OffscreenClient, OffscreenRequest, WebsiteSender, MAX_ALARM_NAME, MAX_EXTENSION_COMMAND_NAME, MIN_ALARM_DELAY_MS, MAX_EXTENSION_FUNCTION, MAX_WORKER_MESSAGE, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind};
 #[doc(inline)]
 pub use storage::{LockCommand, LockMode, LockNotice, MAX_STORAGE_BYTES, MAX_STORAGE_KEYS, StorageRequest, StorageResult};
 pub use utf16::Utf16;
@@ -1135,6 +1135,7 @@ impl ToPage {
                 if tab.is_some_and(|n| n.get() > i32::MAX as u32)
                     || matches!(payload, ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_)
                         | ExtensionPayload::DocumentReply(_) | ExtensionPayload::WriteClipboard(_)
+                        | ExtensionPayload::HostPermission { .. }
                         | ExtensionPayload::AlarmGet(_) | ExtensionPayload::AlarmCreate { .. })
                     || matches!(payload, ExtensionPayload::Message(text) if text.is_empty())
                     || (tab.is_some() && matches!(payload, ExtensionPayload::Post(_) | ExtensionPayload::Disconnect))
@@ -1145,7 +1146,7 @@ impl ToPage {
             }
             Self::ExtensionMessage { message, .. } => {
                 if matches!(message.payload, ExtensionPayload::Connect(_) | ExtensionPayload::DocumentReply(_)
-                    | ExtensionPayload::WriteClipboard(_) | ExtensionPayload::AlarmGet(_)
+                    | ExtensionPayload::WriteClipboard(_) | ExtensionPayload::HostPermission { .. } | ExtensionPayload::AlarmGet(_)
                     | ExtensionPayload::AlarmCreate { .. })
                     || (message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)))
                 {
@@ -1303,7 +1304,7 @@ impl FromPage {
             Self::RemoteFrame { .. } => Ok(None),
             Self::ExtensionMessage { message, .. } => {
                 if (message.slot.is_some() && matches!(message.payload, ExtensionPayload::Broadcast(_)
-                    | ExtensionPayload::DocumentReply(_) | ExtensionPayload::Unanswered
+                    | ExtensionPayload::DocumentReply(_) | ExtensionPayload::Unanswered | ExtensionPayload::HostPermission { .. }
                     | ExtensionPayload::AlarmGet(_) | ExtensionPayload::AlarmCreate { .. }))
                     || (message.slot.is_none() && matches!(message.payload, ExtensionPayload::WriteClipboard(_)))
                 {

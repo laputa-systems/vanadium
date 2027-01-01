@@ -534,6 +534,18 @@ the same serial. An empty string rejects the request. Use
 `navigation --extension-worker` and Manganese's
 `journey.py --case extension-offscreen` to test both boundaries.
 
+For optional HTTPS hosts, kinds 24, 25 and 26 check, request and
+remove access. Tags 159, 160 and 161 each carry one pattern such as
+`https://notes.example/*` or `https://*/*`. A host can have up to 253
+ASCII bytes with at most 63 per label. Slot and tab must be zero.
+The browser checks the sender and manifest, resolves the pattern and
+answers the same serial with a JSON boolean. A worker may only check
+and remove. A grant requires an active package document, recent input
+observed by the browser and a separate confirmation. An isolated
+world cannot obtain access through these calls. Exercise the routes
+with `navigation --extension`, `--extension-worker` and
+`--extension-route`.
+
 For a clipboard request, kind 21 carries plain UTF-8 text from
 a nonzero isolated world. Tag 145 keeps the caller's slot and
 serial. The byte limit is 4,096. The only permitted control

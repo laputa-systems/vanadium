@@ -108,6 +108,10 @@
 //! the document may return a reply and empty text means no response.
 //! SentHeaders (129) carries a positive tab number and a u16-length
 //! UTF-8 JSON record. No page can send this notification.
+//! Optional HTTPS host queries (159), requests (160) and removals (161)
+//! carry zero world slot, nonzero serial and one u16-length match pattern.
+//! Only the sending channel establishes whether the sender is a package
+//! document or its worker. Neither a packet nor its pattern grants access.
 //! AlarmGet (147) and AlarmCreate (148) travel only from a worker and use
 //! the ExtensionMessage slot, serial and u16-length UTF-8 name layout.
 //! Create appends u32 delay and period milliseconds; zero period is one-shot.
@@ -199,7 +203,7 @@ use crate::{
     KeyboardInput, MAX_RESOURCE_PACKET, MouseAction, MouseInput, NavigationMode, Primitive, RequestKind, RequestState, ResponseFormat, StorageRequest,
     CallArgument, CallMode, MAX_CALL_ARGUMENTS, ObjectKind,
     FrameDocument, LocalFrame, MAX_LOCAL_FRAMES,
-    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, BasicNotification, ExtensionAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, OffscreenClient, OffscreenRequest, WebsiteSender,
+    FrameAction, FrameEvent, FrameLayer, FrameMessage, FrameViewport, SocketAction, SocketClose, SocketEvent, StorageResult, ToPage, ValueFailure, ViewportMetrics, WheelInput, ServiceState, WorkerAction, WorkerEvent, WorkerExit, WorkerKind, WorldSlot, BasicNotification, ExtensionAction, ExtensionHostAction, ExtensionMessage, ExtensionPayload, ExtensionScript, ExtensionTabs, TabEvent, OffscreenClient, OffscreenRequest, WebsiteSender,
 };
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -414,6 +418,9 @@ const FRAGMENT_CHANGED_REPLACE: u8 = 155;
 const COPY_SELECTION: u8 = 156;
 const SELECTION_TEXT: u8 = 157;
 const RUN_EXTENSION_WASM: u8 = 158;
+const HOST_CONTAINS: u8 = 159;
+const HOST_REQUEST: u8 = 160;
+const HOST_REMOVE: u8 = 161;
 const SERVICE_STATE: u8 = 63;
 const INVALID_SCRIPT_TYPE: u8 = 64;
 const NAVIGATION_URL_PUSH: u8 = 65;
@@ -792,6 +799,11 @@ fn extension_packet(direction: Direction, id: NonZeroU64, message: &ExtensionMes
         ExtensionPayload::DocumentReply(_) => DOCUMENT_REPLY,
         ExtensionPayload::Unanswered => UNANSWERED,
         ExtensionPayload::WriteClipboard(_) => WRITE_CLIPBOARD,
+        ExtensionPayload::HostPermission { action, .. } => match action {
+            ExtensionHostAction::Contains => HOST_CONTAINS,
+            ExtensionHostAction::Request => HOST_REQUEST,
+            ExtensionHostAction::Remove => HOST_REMOVE,
+        },
         ExtensionPayload::Disconnect => PORT_DISCONNECT,
     };
     let mut out = header(direction, tag, id, 7 + message.payload.text().len());
@@ -892,6 +904,15 @@ impl<'a> Reader<'a> {
             BROADCAST => Ok(ExtensionPayload::Broadcast(self.text()?)),
             DOCUMENT_REPLY => Ok(ExtensionPayload::DocumentReply(self.text()?)),
             WRITE_CLIPBOARD => Ok(ExtensionPayload::WriteClipboard(self.text()?)),
+            HOST_CONTAINS => Ok(ExtensionPayload::HostPermission {
+                action: ExtensionHostAction::Contains, pattern: self.text()?,
+            }),
+            HOST_REQUEST => Ok(ExtensionPayload::HostPermission {
+                action: ExtensionHostAction::Request, pattern: self.text()?,
+            }),
+            HOST_REMOVE => Ok(ExtensionPayload::HostPermission {
+                action: ExtensionHostAction::Remove, pattern: self.text()?,
+            }),
             ALARM_GET => Ok(ExtensionPayload::AlarmGet(self.text()?)),
             ALARM_CREATE => Ok(ExtensionPayload::AlarmCreate {
                 name: self.text()?, delay_ms: self.number()?, period_ms: self.number()?,
@@ -1181,7 +1202,7 @@ impl ToPage {
                     ExtensionPayload::Post(_) => DISPATCH_POST,
                     ExtensionPayload::Unanswered | ExtensionPayload::Broadcast(_) | ExtensionPayload::DocumentReply(_)
                         | ExtensionPayload::WriteClipboard(_) | ExtensionPayload::AlarmGet(_)
-                        | ExtensionPayload::AlarmCreate { .. } => return Err(Error::InvalidWorker),
+                        | ExtensionPayload::AlarmCreate { .. } | ExtensionPayload::HostPermission { .. } => return Err(Error::InvalidWorker),
                     ExtensionPayload::Disconnect => DISPATCH_DISCONNECT,
                 };
                 let mut out = header(Direction::To, tag, *id, 10 + payload.text().len());
@@ -2053,7 +2074,9 @@ impl FromPage {
             }
             HEAP_USAGE => Self::HeapUsage { id, used: reader.number()?, allocated: reader.number()? },
             EXTENSION_MESSAGE | UNANSWERED | BROADCAST | DOCUMENT_REPLY | WRITE_CLIPBOARD | ALARM_GET | ALARM_CREATE
-            | PORT_CONNECT..=PORT_DISCONNECT => Self::ExtensionMessage { id, message: reader.extension_message(tag)? },
+            | HOST_CONTAINS | HOST_REQUEST | HOST_REMOVE | PORT_CONNECT..=PORT_DISCONNECT => {
+                Self::ExtensionMessage { id, message: reader.extension_message(tag)? }
+            }
             WEB_LOCK => Self::WebLock { id, serial: reader.serial()?, command: LockCommand::read(&mut reader)? },
             QUERY_ACTIVE_TAB => Self::QueryActiveTab { id, serial: reader.serial()? },
             OPEN_EXTENSION_OPTIONS => Self::OpenExtensionOptions { id, serial: reader.serial()? },

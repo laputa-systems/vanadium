@@ -521,8 +521,9 @@ static int extension_route(void)
     CHECK(lb_address(INPUT("http://localhost/menu")) == 0);
     const struct lb_preload scripts[] = {
         { { INPUT("(_s, _q, _o, post, slot) => { globalThis.order = () => { post(slot, 7, '21');"
-                  "for (const invalid of [[0,8,'x',21], [slot,8,'',21], [0,8,'x',7,21]]) {"
-                  "  try { post(...invalid) } catch { continue } throw Error('unexpected copy');"
+                  "for (const invalid of [[0,8,'x',21], [slot,8,'',21], [0,8,'x',7,21],"
+                  "  [slot,9,'https://notes.example/*',25], [0,9,'',24], [0,9,'a'.repeat(264),26]]) {"
+                  "  try { post(...invalid) } catch { continue } throw Error('unexpected extension message');"
                   "} post(slot, 8, 'Tea\\n', 21); };"
                   "return (serial, json, _t, _r, kind) => { document.title = serial + ':' + (kind ?? JSON.parse(json)) }; }") }, 2 },
         { { INPUT("order()") }, 2 },
@@ -595,6 +596,7 @@ static int extension_worker(void)
         "if (event === 'disconnect') return post(0, serial, '', 3);"
         "if (event) return post(0, window, tab + ':' + event);"
         "if (reply) return post(0, serial, json);"
+        "if (serial === 18) { post(0,33,'https://*/*',24); return post(0,34,'https://*/*',26); }"
         "if (serial === 17) return post(0,14,'Tea\\nSaved\\nicon',20);"
         "if (serial === 16) {"
         " const large = 'x'.repeat(4097), max = '\\u03c0'.repeat(4096);"
@@ -688,6 +690,11 @@ static int extension_worker(void)
         && serial == 30 && !memcmp(result, "21", 2));
     CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 14 && !slot && !tab && kind == 23
         && serial == 31 && !memcmp(result, "30000\n60000\n21", 14));
+    CHECK(lb_extension_request(18, 0, input, LB_MESSAGE));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 11 && !slot && !tab
+        && kind == 24 && serial == 33 && !memcmp(result, "https://*/*", 11));
+    CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == 11 && !slot && !tab
+        && kind == 26 && serial == 34 && !memcmp(result, "https://*/*", 11));
     struct lb_span site = { INPUT("https://shop.test/menu") };
     CHECK(!lb_external_message(0, 123, site, input));
     CHECK(!lb_external_message(1, 0, site, input));
@@ -821,7 +828,8 @@ static int extension_document(void)
     CHECK(lb_address(INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/options.html")) == 0);
     CHECK(lb_install_services(service));
     const struct lb_preload scripts[] = {
-        { { INPUT("(send, query, options) => { globalThis.action = () => query() === '[]' && options() === undefined;"
+        { { INPUT("(send, query, options, post, slot) => { globalThis.action = () => query() === '[]' && options() === undefined;"
+                  "for (const kind of [24,25,26]) post(slot, kind + 1, 'https://notes.example/*', kind);"
                   "globalThis.settings = () => {"
                   "send(null, JSON.stringify({X:47,Y:0})); return send('absent') === undefined && JSON.parse(send('X')) === 47; }; }") }, 0 },
         { { INPUT("send => { globalThis.second = true; }") }, 0 },
@@ -836,6 +844,13 @@ static int extension_document(void)
     CHECK(lb_eval(page, INPUT("[location.origin, document.title, resourceWidth, imported].join('|')"), result, sizeof(result), &n) == 0);
     const char* expected = "chrome-extension://abcdefghijklmnopabcdefghijklmnop|Options|31|29";
     CHECK(n == strlen(expected) && !memcmp(result, expected, n));
+    const char* pattern = "https://notes.example/*";
+    for (uint8_t op = 24; op <= 26; ++op) {
+        uint8_t slot = 1, kind = 0;
+        uint32_t tab = 1, serial = 0;
+        CHECK(lb_take_extension(&slot, &serial, &tab, &kind, result, sizeof(result)) == strlen(pattern));
+        CHECK(!slot && !tab && serial == (uint32_t)op + 1 && kind == op && !memcmp(result, pattern, strlen(pattern)));
+    }
     unsigned deliveries = 0;
     struct lb_span origin_worker = { INPUT("chrome-extension://abcdefghijklmnopabcdefghijklmnop/orders.js") };
     struct lb_span foreign_worker = { INPUT("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/orders.js") };

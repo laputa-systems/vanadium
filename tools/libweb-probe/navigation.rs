@@ -426,6 +426,9 @@ mod host_navigation {
         Notify,
         AlarmGet,
         AlarmCreate,
+        ContainsHost,
+        RequestHost,
+        RemoveHost,
         WriteClipboard,
         Tab(std::num::NonZeroU32, TabCall),
     }
@@ -450,6 +453,9 @@ mod host_navigation {
                     21 if slot != 0 && length != 0 => Some(Self::WriteClipboard),
                     22 if slot == 0 && length != 0 => Some(Self::AlarmGet),
                     23 if slot == 0 && length != 0 => Some(Self::AlarmCreate),
+                    24 if slot == 0 && length != 0 => Some(Self::ContainsHost),
+                    25 if slot == 0 && length != 0 => Some(Self::RequestHost),
+                    26 if slot == 0 && length != 0 => Some(Self::RemoveHost),
                     3 if length == 0 => Some(Self::Disconnect),
                     _ => None,
                 },
@@ -480,6 +486,7 @@ mod host_navigation {
         fn byte_limit(&self) -> usize {
             match self {
                 Self::Tab(_, TabCall::Function) => 8192,
+                Self::ContainsHost | Self::RequestHost | Self::RemoveHost => "https://".len() + 253 + "/*".len(),
                 _ => 4096,
             }
         }
@@ -505,6 +512,9 @@ mod host_navigation {
                 Self::WriteClipboard => (0, 21),
                 Self::AlarmGet => (0, 22),
                 Self::AlarmCreate => (0, 23),
+                Self::ContainsHost => (0, 24),
+                Self::RequestHost => (0, 25),
+                Self::RemoveHost => (0, 26),
                 Self::Tab(tab, call) => (tab.get(), call as u8),
             }
         }

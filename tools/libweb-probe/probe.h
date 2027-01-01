@@ -305,6 +305,9 @@ bool lb_extension_reply(struct lb_page*, uint8_t slot, uint32_t serial, struct l
 // that many bytes. Functions take up to 8192 bytes, other messages up to 4096.
 // With tab zero, kind is an lb_extension_kind, a worker operation or
 // an isolated document asking to copy nonempty plain text (21).
+// Optional host operations use slot and tab zero and one HTTPS pattern.
+// Kinds 24, 25 and 26 check, request and remove access. Only the browser
+// authenticates a live package document, consumes a gesture and prompts.
 // Worker alarm requests supply a name (22) or decimal delay and period
 // in milliseconds followed by the name, separated by two LF bytes (23).
 // Basic notifications (20) supply title, message and packaged icon URL,

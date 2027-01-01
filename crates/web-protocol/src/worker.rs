@@ -144,6 +144,15 @@ pub enum ExtensionTabs {
     FocusWindow(NonZeroU32),
 }
 
+/// Operation on one HTTPS match pattern declared optional by the package.
+/// Only the browser can authorize a caller or change a grant.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtensionHostAction {
+    Contains,
+    Request,
+    Remove,
+}
+
 /// A request or reply, or one step in a named port's lifetime. The browser
 /// assigns the worker's serial and authenticates the document's world slot.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -154,6 +163,9 @@ pub enum ExtensionPayload {
     /// The browser must authenticate the worker channel; a zero slot alone
     /// also describes package pages and does not establish worker authority.
     AlarmGet(String),
+    /// A package document or worker asks the browser about an optional host.
+    /// A consent request requires a live package document and browser-owned input.
+    HostPermission { action: ExtensionHostAction, pattern: String },
     /// Create or replace a browser-owned alarm. Worker only; zero period is one-shot.
     AlarmCreate { name: String, delay_ms: u32, period_ms: u32 },
     /// An isolated script asks the user to copy plain text in the active window.
@@ -177,6 +189,7 @@ impl ExtensionPayload {
             Self::Message(text) | Self::Connect(text) | Self::Post(text)
                 | Self::Broadcast(text) | Self::DocumentReply(text) | Self::WriteClipboard(text) => text,
             Self::AlarmGet(name) | Self::AlarmCreate { name, .. } => name,
+            Self::HostPermission { pattern, .. } => pattern,
             Self::Disconnect | Self::Unanswered => "",
         }
     }
@@ -190,6 +203,15 @@ impl ExtensionPayload {
         }
         if matches!(self, Self::Post(text) | Self::Broadcast(text) if text.is_empty()) { return Err(Error::InvalidWorker); }
         match self {
+            Self::HostPermission { pattern, .. } => {
+                let host = pattern.strip_prefix("https://").and_then(|s| s.strip_suffix("/*")).ok_or(Error::InvalidWorker)?;
+                if host != "*" && (host.len() > 253 || host.split('.').any(|label|
+                    label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-')
+                        || !label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')))
+                {
+                    return Err(Error::InvalidWorker);
+                }
+            }
             Self::AlarmGet(name) => check_alarm_name(name)?,
             Self::AlarmCreate { name, delay_ms, period_ms } => {
                 check_alarm_name(name)?;

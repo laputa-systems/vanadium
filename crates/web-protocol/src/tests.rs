@@ -1480,7 +1480,7 @@ fn no_aliases_for_message_primitive_or_failure_tags() {
             request[4] = tag;
             assert_eq!(ToPage::decode(&request), Err(Error::UnknownTag(tag)));
         }
-        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=148 | 154..=155 | 157) {
+        if !matches!(tag, 1..=48 | 52..=56 | 58..=60 | 62..=63 | 65..=66 | 68 | 70..=74 | 76..=77 | 79 | 81..=85 | 87..=88 | 92..=93 | 95..=97 | 99..=101 | 105..=119 | 122..=123 | 126 | 130..=133 | 135 | 137 | 143..=148 | 154..=155 | 157 | 159..=161) {
             reply[4] = tag;
             assert_eq!(FromPage::decode(&reply), Err(Error::UnknownTag(tag)));
         }
@@ -4398,6 +4398,46 @@ fn maximum_change_attachment_and_aggregate_utf8_budget_are_independent() {
     encoded.extend_from_slice(b"\x03\x02\0\0\0\x01\0\0\0x");
     assert!(encoded.len() < MAX_CHANGE_ATTACHMENT);
     assert_eq!(decode_changes(&encoded), Err(Error::AttachmentTooLarge));
+}
+
+#[test]
+fn optional_hosts_are_browser_requests_from_the_package_channel() {
+    use ExtensionHostAction::{Contains, Remove, Request};
+    let serial = NonZeroU32::MIN;
+    let send = |action, pattern: &str| FromPage::ExtensionMessage {
+        id: ID,
+        message: ExtensionMessage { slot: None, serial, payload: ExtensionPayload::HostPermission { action, pattern: pattern.into() } },
+    };
+    for (tag, action) in [(159, Contains), (160, Request), (161, Remove)] {
+        let label = "x".repeat(63);
+        let max = format!("https://{label}.{label}.{label}.{}/*", "y".repeat(61));
+        for pattern in ["https://*/*", "https://notes.example/*", &max] {
+            let request = send(action, pattern);
+            let mut packet = request.encode().unwrap();
+            assert_eq!(packet[4], tag);
+            assert_eq!(packet[13], 0);
+            assert_eq!(FromPage::decode(&packet), Ok(request.clone()));
+            assert_eq!(request.attachment_len(), Ok(None));
+            assert_eq!(request.validate_reply(&ToPage::TakeRequest { id: ID }), Ok(()));
+            corruptions(&packet, FromPage::decode);
+            let FromPage::ExtensionMessage { message, .. } = request else { unreachable!() };
+            assert_eq!(ToPage::ExtensionMessage { id: ID, message: message.clone() }.encode(), Err(Error::InvalidWorker));
+            assert_eq!(ToPage::DispatchExtension { id: ID, serial, tab: None, payload: message.payload }.encode(), Err(Error::InvalidWorker));
+            packet[13] = 1;
+            assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
+            packet[13] = 0;
+            packet[20] = b' ';
+            assert_eq!(FromPage::decode(&packet), Err(Error::InvalidWorker));
+        }
+        for invalid in ["", "http://a.test/*", "https:///*", "https://*.test/*", "https://a:b@b.test/*",
+                        "https://a.test:443/*", "https://a.test/x", "https://a.test/*\n",
+                        "https://-a.example/*", "https://a-.example/*", "https://a..example/*"] {
+            assert_eq!(send(action, invalid).encode(), Err(Error::InvalidWorker));
+        }
+        assert_eq!(send(action, &max.replace("/*", "z/*")).encode(), Err(Error::InvalidWorker));
+        assert_eq!(send(action, &format!("https://{label}a/*")).encode(), Err(Error::InvalidWorker));
+        assert_eq!(send(action, &"x".repeat(MAX_WORKER_MESSAGE + 1)).encode(), Err(Error::PacketTooLarge));
+    }
 }
 
 #[test]
