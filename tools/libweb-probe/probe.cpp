@@ -307,6 +307,10 @@ void TestPageClient::page_did_request_service_worker_claim(Function<void(IPC::Re
 
 void TestPageClient::request_navigation_start(Web::HTML::LocalNavigable& target, URL::URL const& url, Utf16String id, Optional<Web::HTML::NavigationStartRequest> start)
 {
+    // LibWeb announces a javascript: URL without a start request and runs the script itself.
+    // Any document it produces still has to pass through page_did_request_history_operation.
+    if (!start.has_value() && url.scheme() == "javascript"sv)
+        return;
     if (start.has_value() && queue_navigation(target, url, id, *start))
         return;
     if (start.has_value() && start_child(*this, target, url, id, start.release_value()))

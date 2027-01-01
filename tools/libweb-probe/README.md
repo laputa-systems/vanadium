@@ -952,6 +952,10 @@ an inline `srcdoc` or a [host response](requests.md#child-html)
 to LibWeb's navigation population and history executor. The queued
 operations capture a traced client and value IDs. They look up the
 target again and require the entry to match before applying it.
+A `javascript:` URL runs inside LibWeb, which announces it without a
+start request. Following one is not a refusal unless its script
+produces a replacement document. `navigation --script-links` checks
+both outcomes.
 Unsupported navigations still prevent capture. Local frame content
 never crosses an origin boundary.
 

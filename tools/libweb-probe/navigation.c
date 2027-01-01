@@ -1137,6 +1137,39 @@ static int child_form(void)
     return 0;
 }
 
+static int script_links(void)
+{
+    CHECK(lb_initialize() == 0);
+    CHECK(lb_address(INPUT("http://127.0.0.1:8080/start")) == 0);
+    struct lb_page* page = lb_open(INPUT("<!doctype html><meta charset=utf-8><body>"
+        "<a id=plain href='javascript:void ran.push(\"link\")'>a</a>"
+        "<a id=stopped href='javascript:void ran.push(\"stopped\")'>b</a>"
+        "<a id=text href='javascript:\"replacement\"'>c</a><iframe></iframe>"
+        "<script>var ran=[];const entries=history.length;stopped.onclick=e=>e.preventDefault();"
+        "plain.click();stopped.click();ran.push('sync');"
+        "frames[0].location='javascript:void parent.ran.push(\"frame\")'</script>"));
+    CHECK(page);
+    uint64_t serial;
+    uint32_t destination;
+    uint8_t result[8192];
+    size_t size;
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_eval(page, INPUT("ran.join()+'|'+location.href+'|'+(history.length-entries)"),
+        result, sizeof(result), &size) == 0);
+    static const char expected[] = "sync,link,frame|http://127.0.0.1:8080/start|0";
+    CHECK(size == sizeof(expected) - 1 && !memcmp(result, expected, size));
+    uint32_t mode;
+    CHECK(lb_take_navigation(page, &mode, result, sizeof(result), &size) == 0 && mode == LB_NAVIGATION_NONE);
+    CHECK(lb_serialize(page, result, sizeof(result), &size) == 0 && size > 0);
+    CHECK(lb_eval(page, INPUT("document.getElementById('text').click();'clicked'"),
+        result, sizeof(result), &size) == 0);
+    CHECK(lb_take_request(page, &destination, &serial, result, sizeof(result), &size) == 0 && !serial);
+    CHECK(lb_serialize(page, result, sizeof(result), &size) == 2 && !size);
+    lb_close(page);
+    puts("PASS javascript links");
+    return 0;
+}
+
 #endif
 
 static int encoded_document(uint8_t encoding)
@@ -1185,6 +1218,8 @@ int main(int argc, char** argv)
         return blank_history();
     if (argc == 2 && !strcmp(argv[1], "--child-form"))
         return child_form();
+    if (argc == 2 && !strcmp(argv[1], "--script-links"))
+        return script_links();
     if (argc == 2 && !strcmp(argv[1], "--tree-wide"))
         return tree_shape(false);
     if (argc == 2 && !strcmp(argv[1], "--tree-deep"))
