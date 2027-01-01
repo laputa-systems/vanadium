@@ -1,7 +1,7 @@
 # Host turns for a real XMLHttpRequest
 
 Run the opt-in trusted fixture on Threadripper with the system allocator
-build of Ladybird 1f8ec02. Use the prerequisites in [README](README.md).
+build of Ladybird 495196a. Use the prerequisites in [README](README.md).
 Set `LADYBIRD` to the absolute donor checkout path.
 
 ```sh
@@ -137,7 +137,7 @@ path and an empty 404 response.
 
 The [Fetch upgrade step](https://fetch.spec.whatwg.org/#concept-main-fetch)
 consults the HSTS provider for a domain. At the pin, [a missing
-RequestServer client](https://github.com/LadybirdBrowser/ladybird/blob/1f8ec02e2e85d75e49e53f60400306f667f28ce9/Libraries/LibWeb/Loader/ResourceLoader.cpp#L303-L310)
+RequestServer client](https://github.com/LadybirdBrowser/ladybird/blob/495196aa4ade6d55b10223dcad6c07cdad18138d/Libraries/LibWeb/Loader/ResourceLoader.cpp#L304-L312)
 answers a pending lookup with true. Before the fixture provider,
 five relative requests to `http://localhost:8000` reached the adapter
 with scheme `https`. All failed its same-origin check. The

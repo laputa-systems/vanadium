@@ -30,7 +30,11 @@ fi
 script=$(realpath "$0")
 src=$(dirname "$script")
 revision=$(git -C "$root" rev-parse HEAD)
-test "$revision" = 1f8ec02e2e85d75e49e53f60400306f667f28ce9 || fail "unexpected revision $revision"
+case $mode in
+    --pixels) expected=1f8ec02e2e85d75e49e53f60400306f667f28ce9 ;;
+    *) expected=495196aa4ade6d55b10223dcad6c07cdad18138d ;;
+esac
+test "$revision" = "$expected" || fail "unexpected revision $revision"
 case "$root" in
     *[!a-zA-Z0-9_./+-]*) fail "use a checkout path without spaces or special characters" ;;
 esac
@@ -130,8 +134,8 @@ compile_web probe -DLB_FONT_URI="\"$fonts\"" "$@"
 set --
 if [ -n "$raster" ]; then
     if [ "$mode" = --static-page ]; then set -- -DLB_MANUAL_TICK; fi
-    compile Services/Compositor/ConnectionFromWebContent.cpp \
-        Services/Compositor/CMakeFiles/compositorservice.dir/ConnectionFromWebContent.cpp.o "$raster" "$@"
+    compile Services/Compositor/CompositorState.cpp \
+        Services/Compositor/CMakeFiles/compositorservice.dir/CompositorState.cpp.o "$raster" "$@"
     if [ "$mode" = --static-page ]; then
         compile_web requests -DLB_MANUAL_TICK
         compile_web dedicated -DLB_MANUAL_TICK

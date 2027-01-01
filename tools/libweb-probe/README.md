@@ -1,7 +1,7 @@
 # LibWeb interoperability probe
 
 This standalone experiment tests a C caller against a prebuilt Ladybird
-[1f8ec02](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9)
+[495196a](https://github.com/LadybirdBrowser/ladybird/tree/495196aa4ade6d55b10223dcad6c07cdad18138d)
 musl checkout. No product build uses it. Run only the trusted fixtures
 in `smoke.c`, `pixels.c`, `requests.c`, `navigation.c`, `scroll.c` or
 Manganese's page trial. The probe provides
@@ -102,14 +102,21 @@ includes its `TestPageClient.h` directly. See [the upstream license](LICENSE.lad
 
 ## Optional software raster
 
-The extra build reads the pinned ConnectionFromWebContent compilation
+The threaded `--pixels` reference still requires [1f8ec02](https://github.com/LadybirdBrowser/ladybird/tree/1f8ec02e2e85d75e49e53f60400306f667f28ce9).
+Set `LADYBIRD_REFERENCE` to that checkout. Its C++ compositor peer
+moved to Rust upstream. The local and static page probes use 495196a
+and supply per-paint fonts and image frames through its
+`Compositor::PainterResources` interface. Resources live until replay
+returns. Both paths use the upstream Skia painter and raster cache.
+
+The extra build reads the pinned CompositorState compilation
 command and links the existing compositor service and Rust core archives.
 It also needs the release build's Skia, ANGLE, Vulkan and font dependencies.
 Run both checks in separate processes under the same admission limits.
 
 ```sh
 agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
-    tools/libweb-probe/build.sh "$LADYBIRD" --pixels
+    tools/libweb-probe/build.sh "$LADYBIRD_REFERENCE" --pixels
 agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \
     timeout 15s "$TMPDIR/libweb-probe/smoke"
 agent-admit --memory-max 2G --wait 30m -- cpu-slot run --cpus 2 -- \

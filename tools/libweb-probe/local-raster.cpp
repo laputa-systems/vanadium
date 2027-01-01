@@ -5,10 +5,12 @@
  * See LICENSE.ladybird.
  */
 
+#include <AK/HashMap.h>
 #include <Compositor/DisplayListRasterCache.h>
 #include <Compositor/PaintingSurface.h>
 #include <Compositor/SkiaBackendContext.h>
 #include <Compositor/SkiaPainter.h>
+#include <core/SkImage.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/DecodedImageFrame.h>
 #include <LibGfx/Font/Font.h>
@@ -42,9 +44,46 @@ struct ChildBudget {
     size_t pixels { 2u << 20 };
 };
 
-struct FrameResources {
-    Compositor::DrawnFonts fonts;
-    Compositor::DrawnImageFrames images;
+class FrameResources final : public Compositor::PainterResources {
+public:
+    RefPtr<Gfx::SkiaBackendContext> const& skia_backend_context() const override { return m_cpu; }
+    Compositor::DisplayListRasterCache* raster_cache() const override { return &m_cache; }
+
+    Gfx::Font const* font(Compositing::FontResourceId id) const override
+    {
+        auto it = fonts.find(id.value());
+        return it == fonts.end() ? nullptr : it->value.ptr();
+    }
+
+    Optional<Compositor::DrawnImageFrame> image_frame(Compositing::ImageFrameResourceId id) const override
+    {
+        auto it = images.find(id.value());
+        if (it == images.end())
+            return {};
+        return Compositor::DrawnImageFrame { &it->value, it->value.size() };
+    }
+
+    sk_sp<SkImage> image_of_image_frame(Gfx::DecodedImageFrame const& frame, Compositing::ImageFrameResourceId id) const override
+    {
+        return m_cache.image_for_image_frame(frame, id, m_cpu);
+    }
+
+    sk_sp<SkImage> image_of_canvas(Gfx::PaintingSurface const& surface) const override
+    {
+        return surface.sk_image_snapshot<sk_sp<SkImage>>();
+    }
+
+    sk_sp<SkImage> image_of_video_frame(Media::VideoSinkHandle handle, LadybirdMediaRustVideoFrame const* frame, Gfx::IntSize& size) const override
+    {
+        return m_cache.image_for_video_sink(handle, Compositor::RetainedVideoFrame::retain(frame), m_cpu, size);
+    }
+
+    HashMap<u64, NonnullRefPtr<Gfx::Font const>> fonts;
+    HashMap<u64, Gfx::DecodedImageFrame> images;
+
+private:
+    RefPtr<Gfx::SkiaBackendContext> m_cpu;
+    mutable Compositor::DisplayListRasterCache m_cache;
 };
 
 using RegisterResource = bool (*)(void*, uint64_t, void const*);
@@ -54,16 +93,20 @@ extern "C" bool lb_local_raster_frame(Web::Layout::RustFFI::DocumentHost const*,
 extern "C" {
 static bool add_font(void* context, uint64_t id, void const* font)
 {
-    auto& fonts = static_cast<FrameResources*>(context)->fonts;
-    return fonts.add(*static_cast<Gfx::Font const*>(font)).value() == id;
+    auto& resource = *static_cast<Gfx::Font const*>(font);
+    if (resource.id() != id)
+        return false;
+    static_cast<FrameResources*>(context)->fonts.set(id, resource);
+    return true;
 }
 
 static bool add_frame(void* context, uint64_t id, void const* frame)
 {
-    auto& images = static_cast<FrameResources*>(context)->images;
-    Compositing::RegisteredImageFrames frames;
-    frames.register_image_frame({ Compositing::ImageFrameResourceId { id }, *static_cast<Gfx::DecodedImageFrame const*>(frame) });
-    return images.take_registered({ &id, 1 }, frames);
+    auto& resource = *static_cast<Gfx::DecodedImageFrame const*>(frame);
+    if (resource.id() != id)
+        return false;
+    static_cast<FrameResources*>(context)->images.set(id, resource);
+    return true;
 }
 }
 
@@ -166,14 +209,12 @@ static bool paint(Web::DOM::Document& document, Gfx::PaintingSurface& surface, b
         surfaces.append(target.release_value());
     }
 #endif
-    FrameResources drawn;
-    Compositor::DisplayListRasterCache cache;
-    Compositor::DisplayListPainterResources resources { nullptr, drawn.fonts, cache, &drawn.images };
+    FrameResources resources;
     Compositing::RustFFI::CanvasAtStart start { Gfx::FloatMatrix4x4::identity(), surface.rect(), false };
     {
         Compositor::SkiaPainter painter { surface, start, resources, {} };
         auto callbacks = painter.raster_painter();
-        if (!lb_local_raster_frame(document.layout_node_arena().host(), read, &callbacks, whole_document, frames.span(), &drawn, add_font, add_frame))
+        if (!lb_local_raster_frame(document.layout_node_arena().host(), read, &callbacks, whole_document, frames.span(), &resources, add_font, add_frame))
             return false;
     }
     surface.flush_and_submit();

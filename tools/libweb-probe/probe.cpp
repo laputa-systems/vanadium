@@ -646,7 +646,10 @@ lb_page* lb_open_encoded(uint8_t const* html, size_t length, lb_preload const* s
     if (address_configured) {
         entry->set_url(active.document->url());
         entry->document_state()->set_origin(active.document->origin());
-        active.document->set_latest_entry(entry);
+        if (!active.document->latest_entry()) {
+            Vector<NonnullRefPtr<Web::HTML::SessionHistoryEntry>> entries { *entry };
+            active.document->update_for_history_step_application(*entry, true, 1, 0, {}, entries);
+        }
         active.document->set_is_initial_about_blank(false);
         if (active.root_navigable->is_top_level_traversable())
             as<Web::HTML::LocalTraversableNavigable>(*active.root_navigable).reset_session_history_for_testing();

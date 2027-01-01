@@ -52,13 +52,11 @@ void lb_canvas_release(Gfx::PaintingSurface* surface)
 
 bool lb_canvas_draw(Gfx::PaintingSurface* surface, void* batch, ReplayCanvas replay)
 {
-    FrameResources drawn;
-    Compositor::DisplayListRasterCache cache;
-    Compositor::DisplayListPainterResources resources { nullptr, drawn.fonts, cache, &drawn.images };
+    FrameResources resources;
     Compositing::RustFFI::CanvasAtStart start { Gfx::FloatMatrix4x4::identity(), surface->rect(), false };
     Compositor::SkiaPainter painter { *surface, start, resources, {} };
     auto callbacks = painter.raster_painter();
-    return replay(batch, &callbacks, &drawn, add_font, add_frame);
+    return replay(batch, &callbacks, &resources, add_font, add_frame);
 }
 
 bool lb_canvas_put_frame(Gfx::PaintingSurface* surface, Gfx::DecodedImageFrame const* frame, int x, int y)
