@@ -1280,6 +1280,20 @@ int main(int argc, char** argv)
     CHECK(lb_inspect(page, INPUT("throw 'failure'"), &index, inspect) == 4 && !index);
     CHECK(lb_inspect(page, INPUT("({a:[{b:true}], c:null})"), &index, nested) == 0 && index == 7);
     index = 0;
+    CHECK(lb_inspect(page, INPUT("new Map()"), &index, count_fields) == 0 && index == 1);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("Object.assign(new Map([['internal', 17]]), {a:[{b:true}], c:null})"),
+        &index, nested) == 0 && index == 7);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("Object.defineProperty(new Map(), 'x', {enumerable:true, get(){++count}})"),
+        &index, count_fields) == 2 && index == 1);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("let items = new Map(); items.self = items; items"),
+        &index, count_fields) == 2 && index == 1);
+    index = 0;
+    CHECK(lb_inspect(page, INPUT("new Proxy(new Map(), {ownKeys(){++count; return []}})"),
+        &index, count_fields) == 2 && !index);
+    index = 0;
     CHECK(lb_inspect(page, INPUT("let part={k:true}; [part,part]"), &index, count_fields) == 0 && index == 7);
     index = 0;
     CHECK(lb_inspect(page, INPUT("let loop=[]; loop.push(loop); loop"), &index, count_fields) == 2 && index == 1);

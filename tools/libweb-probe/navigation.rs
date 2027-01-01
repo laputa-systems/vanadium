@@ -23,7 +23,7 @@ mod host_navigation {
     use core::mem::ManuallyDrop;
     use core::ptr::{self, NonNull};
     use libjs_rust::api::{
-        Array, CellRoot, Gc, JSONObject, MarkedVec, Object, Promise, PromiseState, PropertyKey, Root, Utf16View, Value, Vm, call,
+        Array, CellRoot, Gc, JSONObject, Map, MarkedVec, Object, Promise, PromiseState, PropertyKey, Root, Utf16View, Value, Vm, call,
     };
     use libjs_rust::gc::class::GcCell;
     use libweb_rust::dom::bindings;
@@ -203,7 +203,10 @@ mod host_navigation {
                 }
                 return true;
             }
-            if !ptr::eq(object.class(), Object::CLASS) || !self.send(field, Kind::Object, 0., &[]) {
+            if !ptr::eq(object.class(), Object::CLASS) && !ptr::eq(object.class(), Map::CLASS) {
+                return false;
+            }
+            if !self.send(field, Kind::Object, 0., &[]) {
                 return false;
             }
             let Ok(keys) = object.internal_own_property_keys(vm) else { return false };

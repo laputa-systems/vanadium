@@ -160,7 +160,9 @@ helper in `downloads.py --onefile`. This covers one hidden client
 per installed package. General service worker clients remain open.
 
 **P1 and P2 script data.** The page facade can copy nested data
-objects and arrays under the existing depth and value limits.
+objects, arrays and the enumerable own fields of JavaScript maps
+under the existing depth and value limits. The installed Allow
+Right-Click script returns a fresh map when it restores the page.
 Use the native `navigation` test for sharing, rejected cycles and
 unread getters. Run the paired `promises` and `extension-scripting`
 cases for asynchronous results in both worlds. Keep this distinct

@@ -228,9 +228,11 @@ for local pixels with `--local-page`. The output is
 [navigation.rs](navigation.rs) runs inside the bindings crate. It sets
 the document state to loading before parsing HTTP input. LibWeb delivers
 DOMContentLoaded and load. The script entry point uses the normal
-classic script completion. Plain objects expose enumerable own
-string keys and data values. Dense arrays expose their own indexed
-data values in order. Either can contain other collections. The
+classic script completion. Plain objects and JavaScript maps expose
+enumerable own string keys and data values. A map's entries live in
+internal slots. A map with only entries therefore copies as `{}`.
+Dense arrays expose their own indexed data values in order.
+Each of these objects can contain other collections. The
 callback borrows one field at a time in depth-first order.
 `LB_END` closes each nested collection. A successful return
 closes the root. Match the protocol limits of 64 levels and
