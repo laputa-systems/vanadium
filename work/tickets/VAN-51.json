@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-51"
+  },
+  "title": "Qualify browser input, network and resource integration",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Exercise audio, clipboard and notification host permissions; paired host checks for desktop settings, images, fetch queues, live resources, HTTPS, POST, WebSocket and navigation. Cover open multipart, cross-origin, prompts, connected worker and teardown cases without widening authority. See the detailed original brief in docs/roadmap.md at revision 1a8b35f97989b648b33d6ea396175bfeb1392a4e.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make check passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "tools/libweb-probe",
+    "crates/web-protocol"
+  ],
+  "depends_on": []
+}

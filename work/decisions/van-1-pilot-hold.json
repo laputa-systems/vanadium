@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "id": "VAN-1/pilot-hold",
+  "repo": "laputa-systems/vanadium",
+  "question": "May the parked independent-runtime builtin pilot resume?",
+  "kind": "hold",
+  "options": [
+    {
+      "id": "hold",
+      "label": "Keep the pilot parked"
+    },
+    {
+      "id": "resume",
+      "label": "Authorize resuming the pilot subject to the documented reviews and acceptance gates"
+    }
+  ],
+  "reason": "The owner selected the embedded Ladybird engine and explicitly parked the 12 independent-runtime builtin units. Independent control heap review is incomplete; restoring the independent path also requires that review and the original pilot.",
+  "risk": "Premature execution could treat an unreviewed collector as qualified or displace the selected integration.",
+  "recommendation": "hold",
+  "blocked": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-1"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-2"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-5"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-6"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-9"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-15"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-17"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-19"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-23"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-24"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-26"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-31"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ],
+  "evidence": [
+    {
+      "ref": "docs/roadmap.md:3-5",
+      "revision": "1a8b35f97989b648b33d6ea396175bfeb1392a4e",
+      "status": "ready"
+    },
+    {
+      "ref": "docs/roadmap.md:650-660",
+      "revision": "1a8b35f97989b648b33d6ea396175bfeb1392a4e",
+      "status": "ready"
+    }
+  ],
+  "prerequisites": [],
+  "answers": [],
+  "fulfillment": []
+}

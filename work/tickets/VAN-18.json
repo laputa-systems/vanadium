@@ -1,0 +1,29 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-18"
+  },
+  "title": "modules: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: modules. modules (expert): Complete the owned implementation and its assigned cases. test262 paths: test262/language/module-code test262/language/import test262/language/export test262/language/expressions/dynamic-import test262/language/expressions/import.meta test262/staging/top-level-await test262/staging/sm/module; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=modules passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-interpreter/src/modules"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-3"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

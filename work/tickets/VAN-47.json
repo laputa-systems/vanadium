@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-47"
+  },
+  "title": "Qualify selected runtime JavaScript and V8 scripts",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Grade the selected runtime against all admitted test262 cases and the V8 script suite. Investigate the remaining mismatches and three timeouts separately, retaining every case and control. Repeat the Crabc and musl comparison and retain protected IDs.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make run passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "tools/climb",
+    "docs/shell.md"
+  ],
+  "depends_on": []
+}

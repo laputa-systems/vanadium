@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-28"
+  },
+  "title": "syntax: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: syntax. syntax (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/language/asi test262/language/comments test262/language/directive-prologue test262/language/future-reserved-words test262/language/identifiers test262/language/keywords test262/language/line-terminators test262/language/literals test262/language/punctuators test262/language/reserved-words test262/language/source-text test262/language/statementList test262/language/white-space test262/language/expressions/assignmenttargettype test262/staging/sm/syntax test262/staging/sm/strict test262/annexB/language/comments test262/annexB/language/literals; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=syntax passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-parser"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

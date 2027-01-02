@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-53"
+  },
+  "title": "Measure execution and qualify compiler tiers",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Attribute costs on representative correct workloads and compare JSC/Bun and Wasm V8. If execution dominates, evaluate Forge offline with live roots, runtime calls, exceptions and relocation checks. Executable memory and tiers remain owner-gated and require independent review and equivalence tests.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make check passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "docs/architecture.md",
+    "tools/climb"
+  ],
+  "depends_on": []
+}

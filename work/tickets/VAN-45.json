@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-45"
+  },
+  "title": "Independent control heap review",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Independent review of the heap at tree 2b9636edf6e8340ed999fa7eb9c2eaad4ddfd59b remains incomplete. Review stack pruning, borrowed-record queue, arena accounting, optimized roots, leases, weak tables and teardown including changes since 06b38c0. Resolve findings and repeat the four LLVM/Forge debug/release builds; preserve regressions and the guard until review closes.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make check-heap passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "crates/js-heap",
+    "docs/roadmap.md"
+  ],
+  "depends_on": []
+}

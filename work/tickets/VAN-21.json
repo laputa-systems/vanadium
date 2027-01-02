@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-21"
+  },
+  "title": "objects: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: objects. objects (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/language/expressions/object test262/language/expressions/super test262/language/expressions/delete test262/language/expressions/in test262/language/expressions/optional-chaining test262/language/expressions/property-accessors test262/language/computed-property-names; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=objects passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-interpreter/src/objects"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

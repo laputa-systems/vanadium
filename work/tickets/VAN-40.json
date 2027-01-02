@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-40"
+  },
+  "title": "web-dom: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-dom. web-dom (expert): Complete the owned implementation and its assigned cases. test262 paths: -; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-dom passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-dom",
+    "crates/web-api-dom"
+  ],
+  "depends_on": []
+}

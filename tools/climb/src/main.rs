@@ -59,7 +59,6 @@ climb - grade the engine against the pinned suites and hand out work
 Usage: climb COMMAND [ARGUMENTS] [OPTIONS]
 
 Work:
-  next               list the units that can be claimed now, best first
   brief UNIT         print everything a worker needs to start a unit
   unit UNIT          check a unit's files, lint and cases; ends with ACCEPTANCE
 {scripts}
@@ -68,7 +67,7 @@ Work:
   qualify-web        require landed areas and regrade every applicable WPT case
   show CASE          run one case and print its source path and output
 Project:
-  status             print progress by unit and in total
+  conformance        print ledger coverage by unit and in total
   ledger [PREFIX]    print which V8 files are ported; with PREFIX, list open ones
   check              check the pins, the tables, the port headers and the lint rules
   baseline           record a new set of admitted cases (coordinator only)
@@ -133,7 +132,6 @@ fn main() -> ExitCode {
         });
     }
     let result = match (name.as_str(), &arguments[..]) {
-        ("next", []) => commands::next(),
         ("brief", [unit]) => commands::brief(unit),
         ("unit", [unit]) => commands::unit(unit, &options),
         ("web", selectors) => commands::web(web::Selection::Corpus(selectors), &options),
@@ -143,12 +141,12 @@ fn main() -> ExitCode {
             return usage(&format!("{name}: unexpected argument {arg:?}"));
         }
         ("show", [case]) => commands::show(case, &options),
-        ("status", []) => commands::status(),
+        ("conformance", []) => commands::conformance(),
         ("ledger", []) => commands::ledger(None),
         ("ledger", [prefix]) => commands::ledger(Some(prefix)),
         ("check", []) => commands::check(),
         ("baseline", []) => commands::baseline(),
-        ("next" | "brief" | "unit" | "show" | "status" | "ledger" | "check" | "baseline", _) => {
+        ("brief" | "unit" | "show" | "conformance" | "ledger" | "check" | "baseline", _) => {
             return usage(&format!("{name}: wrong number of arguments"));
         }
         _ => return usage(&format!("unknown command {name:?}")),

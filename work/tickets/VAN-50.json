@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-50"
+  },
+  "title": "Qualify installed extension workers and offscreen clients",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Qualify full installed suite, local downloads, offscreen clients, script data, worker assets and website messaging; cover missing media types, credentials, redirects, external ports, subframe senders, general service worker clients and host permissions. Keep host-mediated origin authority. See the detailed original brief in docs/roadmap.md at revision 1a8b35f97989b648b33d6ea396175bfeb1392a4e.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make check passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "tools/libweb-probe",
+    "crates/web-protocol"
+  ],
+  "depends_on": []
+}

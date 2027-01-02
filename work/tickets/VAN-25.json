@@ -1,0 +1,29 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-25"
+  },
+  "title": "regexp: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: regexp. regexp (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/RegExp test262/built-ins/RegExpStringIteratorPrototype test262/annexB/built-ins/RegExp test262/staging/sm/RegExp; V8 paths: src/builtins/builtins-regexp* src/builtins/regexp*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=regexp passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-regexp"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-26"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

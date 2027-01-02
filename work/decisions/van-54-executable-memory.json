@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "id": "VAN-54/executable-memory",
+  "repo": "laputa-systems/vanadium",
+  "question": "May renderer processes map executable memory for qualified compiler tiers?",
+  "kind": "hold",
+  "options": [
+    {
+      "id": "hold",
+      "label": "Keep executable memory prohibited"
+    },
+    {
+      "id": "allow",
+      "label": "Authorize a reviewed executable-memory contract"
+    }
+  ],
+  "reason": "The roadmap prohibits executable mappings and requires the owner executable-memory decision before proving compiler tiers. Offline code generation evaluation remains separate.",
+  "risk": "Executable mappings change the renderer security and runtime contract.",
+  "recommendation": "hold",
+  "blocked": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-54"
+    }
+  ],
+  "evidence": [
+    {
+      "ref": "docs/roadmap.md:520-526",
+      "revision": "1a8b35f97989b648b33d6ea396175bfeb1392a4e",
+      "status": "ready"
+    },
+    {
+      "ref": "docs/roadmap.md:918-925",
+      "revision": "1a8b35f97989b648b33d6ea396175bfeb1392a4e",
+      "status": "ready"
+    }
+  ],
+  "prerequisites": [],
+  "answers": [],
+  "fulfillment": []
+}

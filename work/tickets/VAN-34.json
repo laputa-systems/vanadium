@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-34"
+  },
+  "title": "web-scroll-invalidation: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-scroll-invalidation. web-scroll-invalidation (expert): Avoid a full relayout just to deliver wheel and scroll events. Invalidate a cached frame on actual document changes even when a listener or a getter throws. Track changes at the document mutation sites, account for layout input and document replacement, and keep the existing explicit invalidation for any untracked change. Exercise fractional wheel and repeated reads on a long menu with a counting Font. Prove no extra shaping on read-only turns and fresh geometry after changes to attributes, text and viewport. Preserve event dispatch, cancellation and capture semantics.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-scroll-invalidation passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-dom/src/lib.rs",
+    "crates/web-page/src/live.rs",
+    "crates/web-page/src/live/input.rs",
+    "crates/web-page/src/live/scroll.rs",
+    "crates/web-page/tests/input.rs",
+    "crates/web-page/tests/scroll.rs"
+  ],
+  "depends_on": []
+}

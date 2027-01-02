@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-24"
+  },
+  "title": "proxy: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: proxy. proxy (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Proxy test262/built-ins/Reflect test262/staging/sm/Proxy test262/staging/sm/Reflect; V8 paths: src/builtins/builtins-proxy* src/builtins/proxy* src/builtins/builtins-reflect.cc src/builtins/reflect.tq.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures. The owner parked the independent builtin pilot; do not start pending the hold.",
+  "done_when": [
+    "make unit U=proxy passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-proxy"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

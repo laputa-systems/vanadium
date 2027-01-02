@@ -1,5 +1,5 @@
 .POSIX:
-.PHONY: help build test test-cargo test-nextest check check-heap lint sources sources-reset next status brief run web contracts qualify-web show unit claim land
+.PHONY: help build test test-cargo test-nextest check check-heap lint sources sources-reset conformance brief run web contracts qualify-web show unit land
 
 # Every checkout grades the engine it built, whatever build directory the host shares.
 export CARGO_TARGET_DIR = target
@@ -10,9 +10,9 @@ PAGE_RUNNER = cargo
 CLIMB = target/debug/climb
 
 help:
-	@echo 'Workers:     make brief U=UNIT | run T=SELECTOR | web T=PATH | contracts | show C=CASE | unit U=UNIT'
-	@echo 'Coordinator: make next | status | qualify-web | claim U=UNIT L=LANE | land U=UNIT'
-	@echo 'Project:     make sources | sources-reset | build | test | lint | check'
+	@printf '%s\n' 'Workers:     make brief U=UNIT, run T=SELECTOR, web T=PATH, contracts, show C=CASE, unit U=UNIT' \
+		'Coordinator: make conformance, qualify-web, land U=UNIT' \
+		'Project:     make sources, sources-reset, build, test, lint, check'
 
 build:
 	$(CARGO) build -q
@@ -49,8 +49,8 @@ check: check-heap lint test
 	$(CLIMB) check
 	VANADIUM_SHELL_DIR="$(CURDIR)/target/debug" $(CARGO) test -q -p shell-interrupt --test commands -- --include-ignored
 
-next status: build
-	@$(CLIMB) $@
+conformance: build
+	@$(CLIMB) conformance
 
 brief: build
 	@$(CLIMB) brief '$(U)'
@@ -66,9 +66,6 @@ show: build
 
 unit: lint test
 	@$(CLIMB) unit '$(U)'
-
-claim: build
-	@sh scripts/hill.sh claim '$(U)' '$(L)'
 
 land:
 	@sh scripts/hill.sh land '$(U)'

@@ -1,0 +1,29 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-13"
+  },
+  "title": "generators: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: generators. generators (expert): Complete the owned implementation and its assigned cases. test262 paths: test262/language/expressions/generators test262/language/expressions/yield test262/language/statements/generators test262/built-ins/GeneratorFunction test262/built-ins/GeneratorPrototype test262/staging/sm/generators; V8 paths: src/builtins/builtins-generator-gen.cc src/builtins/generator.tq.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=generators passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-interpreter/src/generators"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-12"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-49"
+  },
+  "title": "Complete web platform qualification",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The area table has 27 areas without contracts and full WPT applicability is not qualified. Add independently controlled contracts and pass all applicable area cases, exercising real consumers, without changing accepted rows or the pinned corpus.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make qualify-web passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "conformance",
+    "tools/climb"
+  ],
+  "depends_on": []
+}

@@ -1,0 +1,26 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-38"
+  },
+  "title": "web-isolated-worlds: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-isolated-worlds. web-isolated-worlds (expert): Create and evaluate in a bounded set of isolated realms on a live page. Retain each world for the document lifetime. Validate slots and reject unknown, duplicate and stale requests without falling back to the page. Share layout, scroll, identity, cookie and storage authority. Keep globals, exceptions, callbacks and asynchronous work in their originating realm and respect existing host failure rules. Exercise changed DOM and pixels across realms, microtasks, collection, cancellation, navigation and the limit. Keep page-only behavior unchanged.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-isolated-worlds passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-page/src",
+    "crates/web-page/tests/isolated_worlds.rs"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-37"
+    }
+  ]
+}

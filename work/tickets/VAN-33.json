@@ -1,0 +1,24 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-33"
+  },
+  "title": "web-intrinsic-width: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-intrinsic-width. web-intrinsic-width (expert): Implement min-content and max-content width in supported normal flow with bounded bottom-up contributions. Use the existing font measurements, break opportunities and box sizing, with nested block edges, margins, min/max constraints and no repeated subtree reflow. Keep cyclic percentages and unimplemented formatting contexts explicit. Verify the css-box margin-trim references and fresh Hydrogen controls for whitespace, ligatures, fixed descendants, borders and narrow viewports.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-intrinsic-width passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-css/src/lib.rs",
+    "crates/web-css/src/values.rs",
+    "crates/web-css/src/values",
+    "crates/web-layout",
+    "crates/web-page/tests/intrinsic.rs"
+  ],
+  "depends_on": []
+}

@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-44"
+  },
+  "title": "web-paint: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-paint. web-paint (expert): Complete the owned implementation and its assigned cases. test262 paths: -; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-paint passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-paint"
+  ],
+  "depends_on": []
+}

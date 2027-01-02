@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-1"
+  },
+  "title": "array: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: array. array (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Array test262/built-ins/ArrayIteratorPrototype test262/annexB/built-ins/Array test262/staging/sm/Array; V8 paths: src/builtins/array* src/builtins/builtins-array.cc src/builtins/builtins-array-gen* src/builtins/growable-fixed-array*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures. The owner parked the independent builtin pilot; do not start pending the hold.",
+  "done_when": [
+    "make unit U=array passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-array"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

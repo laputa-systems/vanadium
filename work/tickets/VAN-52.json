@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-52"
+  },
+  "title": "Qualify browser storage, locks and downloads",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Qualify opener storage copies, storage events and crash restoration, worker and remote-frame Web Locks, attachment downloads, navigation-owned transfers, resumption, multi-file and directory selection. Keep the browser in charge of origins and publication. See the detailed original brief in docs/roadmap.md at revision 1a8b35f97989b648b33d6ea396175bfeb1392a4e.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make check passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "tools/libweb-probe",
+    "crates/web-protocol"
+  ],
+  "depends_on": []
+}
