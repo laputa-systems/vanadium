@@ -10,9 +10,9 @@ PAGE_RUNNER = cargo
 CLIMB = target/debug/climb
 
 help:
-	@echo 'Workers:     make brief U=UNIT | run T=SELECTOR | web T=PATH | contracts | show C=CASE | unit U=UNIT'
-	@echo 'Coordinator: make conformance | qualify-web | land U=UNIT'
-	@echo 'Project:     make sources | sources-reset | build | test | lint | check'
+	@printf '%s\n' 'Workers:     make brief U=UNIT, run T=SELECTOR, web T=PATH, contracts, show C=CASE, unit U=UNIT' \
+		'Coordinator: make conformance, qualify-web, land U=UNIT' \
+		'Project:     make sources, sources-reset, build, test, lint, check'
 
 build:
 	$(CARGO) build -q
