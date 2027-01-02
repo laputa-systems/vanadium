@@ -1,0 +1,29 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-54"
+  },
+  "title": "Qualify executable compiler tiers",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Executable memory is not approved for renderer processes. With owner authorization and independent review, compare forced interpreter, baseline, optimizing and mixed calls; exercise safepoints, deoptimization, GC, exceptions, cancellation and exhaustion against identical frozen cases. Count tier entries and fallbacks separately.",
+  "recommendation": "Preserve the owner hold and existing conformance evidence. Do not infer owner approval.",
+  "done_when": [
+    "make check passes and identical frozen suites preserve results, side effects and job order across actual tier entries"
+  ],
+  "scope": [
+    "docs/architecture.md",
+    "tools/climb"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-53"
+    }
+  ],
+  "decision_ids": [
+    "VAN-54/executable-memory"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-27"
+  },
+  "title": "symbol: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: symbol. symbol (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Symbol test262/staging/sm/Symbol; V8 paths: src/builtins/builtins-symbol.cc src/builtins/symbol.tq.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=symbol passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-symbol"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

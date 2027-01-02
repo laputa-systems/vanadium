@@ -1,0 +1,26 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-56"
+  },
+  "title": "Complete shared number and RegExp support for the control",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The landed lower crates still lack fixed and precision number formatting, platform power comparisons with V8, Unicode sets and properties, Unicode case folding, some Unicode capture identifiers, lookbehind and inline modifiers. Landed status and protected cases remain unchanged.",
+  "recommendation": "Extend the existing shared crates as needed, not private builtin copies, after the independent pilot gate. Preserve unsupported results for incomplete behavior.",
+  "done_when": [
+    "make unit U=numbers and make unit U=regexp-engine pass with regressions and the added edge cases"
+  ],
+  "scope": [
+    "crates/js-numbers",
+    "crates/js-regexp"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

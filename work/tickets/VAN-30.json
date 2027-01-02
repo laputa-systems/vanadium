@@ -1,0 +1,29 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-30"
+  },
+  "title": "typed-array: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: typed-array. typed-array (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/TypedArray test262/built-ins/TypedArrayConstructors test262/built-ins/Uint8Array test262/built-ins/Atomics test262/annexB/built-ins/TypedArrayConstructors test262/staging/Uint8Array test262/staging/sm/TypedArray; V8 paths: src/builtins/builtins-typed-array* src/builtins/typed-array*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=typed-array passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-typed-array"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-2"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

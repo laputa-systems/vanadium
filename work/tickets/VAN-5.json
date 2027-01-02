@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-5"
+  },
+  "title": "collections: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: collections. collections (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Map test262/built-ins/MapIteratorPrototype test262/built-ins/Set test262/built-ins/SetIteratorPrototype test262/built-ins/WeakMap test262/built-ins/WeakSet test262/staging/sm/Map test262/staging/sm/Set test262/staging/sm/WeakMap test262/staging/set-methods; V8 paths: src/builtins/builtins-collections* src/builtins/collections.tq src/builtins/map-groupby.tq src/builtins/set-*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures. The owner parked the independent builtin pilot; do not start pending the hold.",
+  "done_when": [
+    "make unit U=collections passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-collections"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

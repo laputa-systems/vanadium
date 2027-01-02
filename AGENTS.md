@@ -2,7 +2,7 @@
 
 If you were given a unit, read [docs/worker.md](docs/worker.md) and the output of `make brief U=UNIT`. They name anything else you need.
 
-Otherwise start with the [roadmap](docs/roadmap.md). Its Status says what is authorized.
+Otherwise start with the [roadmap](docs/roadmap.md) and [work tickets](work/tickets/). Check ticket dependencies and decisions before starting.
 
 ## Rules
 

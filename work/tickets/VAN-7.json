@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-7"
+  },
+  "title": "destructuring: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: destructuring. destructuring (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/language/expressions/assignment test262/language/destructuring test262/language/statements/variable test262/language/statements/const test262/language/statements/let test262/staging/sm/destructuring; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=destructuring passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-interpreter/src/destructuring"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

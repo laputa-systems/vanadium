@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-2"
+  },
+  "title": "array-buffer: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: array-buffer. array-buffer (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/ArrayBuffer test262/built-ins/DataView test262/staging/sm/ArrayBuffer test262/staging/sm/DataView; V8 paths: src/builtins/builtins-arraybuffer.cc src/builtins/arraybuffer.tq src/builtins/builtins-dataview.cc src/builtins/builtins-data-view-gen.h src/builtins/data-view*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures. The owner parked the independent builtin pilot; do not start pending the hold.",
+  "done_when": [
+    "make unit U=array-buffer passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-array-buffer"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

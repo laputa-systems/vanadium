@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-39"
+  },
+  "title": "web-css-comment-declarations: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-css-comment-declarations. web-css-comment-declarations (expert): Consume CSS comment boundaries in declaration lists and inline styles. Keep adjacent valid declarations when split property names, keywords, dimensions or signs are invalid. Apply the same syntax to @supports. Do not silently drop a valid feature the engine does not implement. Check recovery after malformed input and a style mutation, including selector and quoted value controls.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-css-comment-declarations passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-css/src/lib.rs",
+    "crates/web-css/src/syntax.rs",
+    "crates/web-css/src/supports.rs",
+    "crates/web-page/tests/css_comments.rs"
+  ],
+  "depends_on": []
+}

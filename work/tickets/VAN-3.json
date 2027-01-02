@@ -1,0 +1,33 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-3"
+  },
+  "title": "async: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: async. async (expert): Complete the owned implementation and its assigned cases. test262 paths: test262/language/expressions/async-arrow-function test262/language/expressions/async-function test262/language/expressions/async-generator test262/language/expressions/await test262/language/statements/async-function test262/language/statements/async-generator test262/language/statements/for-await-of test262/built-ins/AsyncFunction test262/built-ins/AsyncGeneratorFunction test262/built-ins/AsyncGeneratorPrototype test262/built-ins/AsyncFromSyncIteratorPrototype test262/built-ins/AsyncIteratorPrototype test262/staging/sm/async-functions test262/staging/sm/AsyncGenerators; V8 paths: src/builtins/builtins-async-*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=async passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-interpreter/src/async"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-13"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-23"
+    },
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

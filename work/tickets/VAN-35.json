@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-35"
+  },
+  "title": "web-formatting-adoption: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-formatting-adoption. web-formatting-adoption (expert): Use the checked subtree operations for the remaining adoption agency path. Cover formatting around paragraphs, nested anchors, the bookmark, reconstruction after the loop, table foster parenting, attributes and the algorithm's iteration bounds. Compare DOM shape with the pinned HTML tree cases and isolated Hydrogen pages. Preserve wrappers exposed at a script checkpoint and keep malformed input and exhaustion fallible.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-formatting-adoption passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-html",
+    "crates/web-dom/src/order.rs",
+    "crates/web-dom/src/lib.rs"
+  ],
+  "depends_on": []
+}

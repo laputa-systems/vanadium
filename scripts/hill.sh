@@ -1,11 +1,10 @@
 #!/bin/sh
-# Hands out and takes back units, one at a time, from the primary checkout.
-# Usage: hill.sh claim UNIT LANE   (the branch hill/UNIT is the claim; a lane keeps its build directory)
-#        hill.sh land UNIT         (grades the merged tree with the tools of main, then records it)
+# Lands reviewed units, one at a time, from the primary checkout.
+# Usage: hill.sh land UNIT (grades the merged tree, then records it)
 set -eu
 
 usage() {
-	echo "usage: hill.sh claim UNIT LANE | hill.sh land UNIT" >&2
+	echo "usage: hill.sh land UNIT" >&2
 	exit 2
 }
 
@@ -15,9 +14,6 @@ die() {
 }
 
 case ${1:-}/$# in
-claim/3)
-	case $3 in '' | *[!a-z0-9-]*) die "a lane name has lowercase letters, digits and dashes" ;; esac
-	;;
 land/2) ;;
 *) usage ;;
 esac
@@ -53,21 +49,6 @@ must_be_clean() {
 	[ -z "$changes" ] || die "$1 has uncommitted changes"
 }
 
-claim() {
-	ready=.work/tmp/ready
-	target/debug/climb next >"$ready"
-	cut -f1 "$ready" >"$ready.names"
-	grep -Fqx -e "$unit" "$ready.names" || die "$unit is not ready; see make next"
-
-	tree=$root/.work/wt/$1
-	[ -d "$tree" ] || git worktree add -q --detach "$tree" main
-	taken=$(git -C "$tree" symbolic-ref -q --short HEAD) || taken=
-	[ -z "$taken" ] || die "lane $1 still works on $taken"
-	must_be_clean "$tree"
-	git -C "$tree" switch -q -c "hill/$unit" main
-	echo "$tree"
-}
-
 land() {
 	must_be_clean "$root"
 	git show-ref -q --verify "refs/heads/hill/$unit" || die "no branch hill/$unit"
@@ -100,7 +81,4 @@ land() {
 	fi
 }
 
-case $1 in
-claim) claim "$3" ;;
-*) land ;;
-esac
+land

@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-37"
+  },
+  "title": "web-world-wrappers: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-world-wrappers. web-world-wrappers (expert): Bind an additional realm to an existing live document. Give each world its own window, document, prototypes and node wrappers, with the page on the node and other worlds using the heap's weak table. Share the traced nodes, readiness, location, cookie hooks and document mutation limits. Test two extra realms, expando and prototype isolation, node identity after moves, lists, failed installation and forced collection. Event dispatch must never expose another world's wrappers or call a listener under the wrong global. Keep the default installation path and reject accidental duplicate installs.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-world-wrappers passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-api-dom",
+    "crates/web-page/tests/world_wrappers.rs"
+  ],
+  "depends_on": []
+}

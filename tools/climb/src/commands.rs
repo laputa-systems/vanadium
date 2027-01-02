@@ -86,30 +86,6 @@ impl Project {
     }
 }
 
-pub fn next() -> Done {
-    let project = Project::load()?;
-    let claimed = project.claimed()?;
-    let units = &project.units;
-    let mut ready = Vec::new();
-    let counts = project.owed();
-    for (name, unit) in &units.all {
-        let owed = counts.get(name.as_str()).copied().unwrap_or(0);
-        let landed = units.landed.contains(name);
-        let open = unit.needs.iter().all(|need| units.landed.contains(need));
-        let free = !claimed.contains(name) && claimed.iter().all(|other| units.conflict(name, other).is_none());
-        if free && if landed { owed > 0 } else { open } {
-            let unblocks = units.all.keys().filter(|other| *other != name && units.closure(other).contains(name.as_str()));
-            ready.push((landed, unblocks.count(), owed, name, unit.tier));
-        }
-    }
-    ready.sort_by(|a, b| (b.0, b.1, b.2, a.3).cmp(&(a.0, a.1, a.2, b.3)));
-    println!("unit\ttier\tunblocks\topen cases");
-    for (landed, unblocks, owed, name, tier) in ready {
-        println!("{name}\t{}\t{unblocks}\t{owed}{}", tier.name(), if landed { "\tlanded, but owes these" } else { "" });
-    }
-    Ok(true)
-}
-
 pub fn brief(name: &str) -> Done {
     let project = Project::load()?;
     let unit = project.units.get(name)?;
@@ -369,15 +345,14 @@ fn strays(layout: &Layout, unit: &Unit) -> Result<Vec<String>, String> {
     Ok(strays.map(|path| format!("{path} is not this unit's file; undo the change")).collect())
 }
 
-pub fn status() -> Done {
+pub fn conformance() -> Done {
     let project = Project::load()?;
-    let claimed = project.claimed()?;
-    println!("unit\ttier\tstate\topen cases");
+    println!("unit\ttier\tledger\tunprotected cases");
     let mut tiers: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let counts = project.owed();
     for (name, unit) in &project.units.all {
         let landed = project.units.landed.contains(name);
-        let state = if claimed.contains(name) { "claimed" } else if landed { "landed" } else { "open" };
+        let state = if landed { "landed" } else { "unlanded" };
         println!("{name}\t{}\t{state}\t{}", unit.tier.name(), counts.get(name.as_str()).copied().unwrap_or(0));
         let tier = tiers.entry(unit.tier.name()).or_default();
         tier.0 += usize::from(landed);

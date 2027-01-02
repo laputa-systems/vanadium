@@ -91,11 +91,6 @@ impl Units {
         found
     }
 
-    pub fn conflict(&self, one: &str, other: &str) -> Option<&str> {
-        let (one, other) = (self.all.get(one)?, self.all.get(other)?);
-        one.owns.iter().find(|path| other.owns.iter().any(|o| covers(path, o) || covers(o, path))).map(String::as_str)
-    }
-
     pub fn problems(&self, suite: &Suite) -> Vec<String> {
         let mut problems = Vec::new();
         let mut selectors = BTreeMap::new();

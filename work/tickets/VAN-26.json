@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-26"
+  },
+  "title": "string: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: string. string (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/String test262/built-ins/StringIteratorPrototype test262/annexB/built-ins/String test262/staging/sm/String; V8 paths: src/builtins/builtins-string* src/builtins/string-*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures. The owner parked the independent builtin pilot; do not start pending the hold.",
+  "done_when": [
+    "make unit U=string passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-string"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

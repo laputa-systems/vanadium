@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-23"
+  },
+  "title": "promise: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: promise. promise (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Promise test262/staging/sm/Promise; V8 paths: src/builtins/builtins-promise* src/builtins/promise-*.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures. The owner parked the independent builtin pilot; do not start pending the hold.",
+  "done_when": [
+    "make unit U=promise passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-promise"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

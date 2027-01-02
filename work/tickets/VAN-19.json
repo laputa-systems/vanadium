@@ -1,0 +1,28 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-19"
+  },
+  "title": "number: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: number. number (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Number test262/built-ins/BigInt test262/built-ins/Boolean test262/built-ins/Infinity test262/built-ins/NaN test262/built-ins/undefined test262/built-ins/isFinite test262/built-ins/isNaN test262/built-ins/parseFloat test262/built-ins/parseInt test262/staging/sm/Number test262/staging/sm/BigInt test262/staging/sm/Boolean; V8 paths: src/builtins/builtins-number* src/builtins/number* src/builtins/builtins-bigint* src/builtins/boolean.tq.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures. The owner parked the independent builtin pilot; do not start pending the hold.",
+  "done_when": [
+    "make unit U=number passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-number"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

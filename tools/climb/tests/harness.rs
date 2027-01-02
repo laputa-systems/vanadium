@@ -168,6 +168,10 @@ impl Project {
         self.climb_in(".", arguments)
     }
 
+    fn lane(&self, unit: &str, lane: &str) {
+        self.git(".", &["worktree", "add", "-q", "-b", &format!("hill/{unit}"), &format!(".work/wt/{lane}"), "main"]);
+    }
+
     fn hill(&self, arguments: &[&str]) -> Run {
         let mut all = vec!["-c", HILL, "hill.sh"];
         all.extend(arguments);
@@ -444,7 +448,7 @@ fn an_engine_is_told_to_stress_its_collector() {
 #[test]
 fn a_unit_that_passes_only_without_collection_cannot_land() {
     let project = Project::new("obeys-stress");
-    project.hill(&["claim", "map", "a"]).succeeds();
+    project.lane("map", "a");
     project.write(".work/wt/a/crates/map/lib.rs", "//! Port of V8 src/map.cc\n");
     project.commit(".work/wt/a");
     let main = project.git(".", &["rev-parse", "main"]);
@@ -459,7 +463,7 @@ fn a_dependency_wait_accepts_only_passing_or_explicitly_unsupported_cases() {
     let project = Project::new("honest");
     project.write("conformance/waiting.tsv", "test262/built-ins/Map/good.js\trest\n");
     project.commit(".");
-    project.hill(&["claim", "map", "w"]).succeeds();
+    project.lane("map", "w");
     let lane = ".work/wt/w";
     project.write(".work/wt/w/crates/map/lib.rs", "");
     for (action, expected) in [("throw", "fail"), ("quit", "fail"), ("crash", "crash"), ("hang", "timeout")] {
@@ -477,9 +481,9 @@ fn a_dependency_wait_accepts_only_passing_or_explicitly_unsupported_cases() {
 fn open_counts_follow_the_longest_selector_and_unresolved_waits() {
     let project = Project::new("honest");
     project.write("conformance/waiting.tsv", "test262/built-ins/Set\tmap\n");
-    holds(&project.climb(&["status"]).succeeds(), &["map\tworker\topen\t1", "rest\tworker\topen\t5"]);
+    holds(&project.climb(&["conformance"]).succeeds(), &["map\tworker\tunlanded\t1", "rest\tworker\tunlanded\t5"]);
     project.write("conformance/landed.tsv", "map\n");
-    holds(&project.climb(&["next"]).succeeds(), &["map\tworker\t1\t1\tlanded", "rest\tworker\t0\t9"]);
+    holds(&project.climb(&["conformance"]).succeeds(), &["map\tworker\tlanded\t1", "rest\tworker\tunlanded\t9"]);
 }
 
 #[test]
@@ -489,9 +493,7 @@ fn a_unit_is_claimed_finished_and_landed() {
     project.write("Makefile", "build:\n\t@if test -d crates/map; then echo merged >Cargo.lock; fi\ncheck:\n");
     project.commit(".");
     let lane = ".work/wt/a";
-    project.hill(&["claim", "rest", "a"]).fails_with("rest is not ready");
-    project.hill(&["claim", "map", "a"]).succeeds();
-    project.hill(&["claim", "map", "b"]).fails_with("map is not ready");
+    project.lane("map", "a");
 
     project.climb_in(lane, &["unit", "map"]).fails_with("crates/map does not exist");
     project.write(".work/wt/a/crates/map/lib.rs", "//! Port of V8 src/map.cc\n");
@@ -504,10 +506,10 @@ fn a_unit_is_claimed_finished_and_landed() {
     assert_eq!(passing, "test262/built-ins/Map/good.js#sloppy\n");
     assert_eq!(project.git(".", &["show", "HEAD:Cargo.lock"]), "merged\n");
     assert_eq!(project.git(".", &["status", "--porcelain"]), "");
-    holds(&project.climb(&["next"]).succeeds(), &["rest\tworker\t0\t9"]);
-    holds(&project.climb(&["status"]).succeeds(), &["map\tworker\tlanded\t0"]);
+    holds(&project.climb(&["conformance"]).succeeds(), &["rest\tworker\tunlanded\t9"]);
+    holds(&project.climb(&["conformance"]).succeeds(), &["map\tworker\tlanded\t0"]);
     holds(&project.climb(&["ledger"]).succeeds(), &["ported\t1\t1"]);
-    project.hill(&["claim", "rest", "a"]).succeeds();
+    project.git(".work/wt/a", &["switch", "-q", "-c", "hill/rest", "main"]);
 
     project.engine("claims-success");
     project.climb(&["run", "test262/built-ins/Map/good.js"]).fails_with("Regressions");
@@ -517,7 +519,7 @@ fn a_unit_is_claimed_finished_and_landed() {
 fn an_unfinished_or_straying_unit_leaves_main_alone() {
     let project = Project::new("honest");
     let main = project.git(".", &["rev-parse", "main"]);
-    project.hill(&["claim", "map", "a"]).succeeds();
+    project.lane("map", "a");
     project.write(".work/wt/a/crates/map/lib.rs", "");
     project.write(".work/wt/a/conformance/landed.tsv", "map\nrest\n");
     project.commit(".work/wt/a");
@@ -695,12 +697,12 @@ fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
     project.web();
     let qualify = || project.command(".", CLIMB, &["qualify-web"]);
     qualify().fails_with("Unlanded units: web-dom");
-    project.hill(&["claim", "map", "early"]).succeeds();
+    project.lane("map", "early");
     project.write(".work/wt/early/crates/map/lib.rs", "");
     project.commit(".work/wt/early");
     project.page_shell("1", "1");
     project.hill(&["land", "map"]).fails_with("WPT requirements not met");
-    project.hill(&["claim", "web-dom", "d"]).succeeds();
+    project.lane("web-dom", "d");
     project.write(".work/wt/d/crates/web-dom/lib.rs", "");
     project.commit(".work/wt/d");
     let head = project.git(".", &["rev-parse", "main"]);
@@ -712,7 +714,7 @@ fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
     holds(&qualify().succeeds(), &["2/2 required"]);
     project.page_shell("0", "0");
     qualify().fails_with("control failed");
-    holds(&project.climb(&["status"]).succeeds(), &["web-dom\texpert\tlanded\t0", "1 contract documents", "2 canary cases"]);
+    holds(&project.climb(&["conformance"]).succeeds(), &["web-dom\texpert\tlanded\t0", "1 contract documents", "2 canary cases"]);
     project.page_shell("1", "1");
     project.hill(&["land", "map"]).fails_with("WPT requirements not met");
 }
@@ -720,7 +722,7 @@ fn web_landing_rejects_an_unmet_requirement_then_protects_the_area() {
 #[test]
 fn usage_errors_exit_2_and_help_exits_0() {
     let project = Project::new("honest");
-    for arguments in [&["frob"][..], &["run", "--frob"], &["unit"], &["run", "--jobs", "0"], &["run", "--land"]] {
+    for arguments in [&["frob"][..], &["next"], &["status"], &["run", "--frob"], &["unit"], &["run", "--jobs", "0"], &["run", "--land"]] {
         assert_eq!(project.command(".", CLIMB, arguments).code, Some(2), "{arguments:?}");
     }
     for command in ["contracts", "qualify-web"] {

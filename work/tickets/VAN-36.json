@@ -1,0 +1,20 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-36"
+  },
+  "title": "web-html-trailing: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: web-html-trailing. web-html-trailing (expert): Reprocess non-whitespace tokens after the body and after the document element in the correct insertion mode. Preserve comment parents, whitespace, implied elements, scripts and stable handles. Check malformed trailing content, duplicate end tags, EOF, nested formatting and the margin-trim reference `block-container-block-start-self-collapsing-item-has-larger-block-end-ref.html`. No new document or reset of the parser budget.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=web-html-trailing passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/web-html"
+  ],
+  "depends_on": []
+}

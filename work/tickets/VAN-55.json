@@ -1,0 +1,29 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-55"
+  },
+  "title": "Assess the independent-runtime pilot",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The parked 12-unit pilot must pass before restoring the independent implementation path: 8 of 12 landed, no lost landed case, no coordinator edits of worker code, and review finding no gamed result. After a second failure stop for the owner. Its eight-of-twelve threshold is not represented as twelve mandatory prerequisites.",
+  "recommendation": "Preserve the owner hold and existing conformance evidence. Do not infer owner approval.",
+  "done_when": [
+    "make conformance and make check pass; independent review verifies the eight-of-twelve pilot criteria and no lost accepted case"
+  ],
+  "scope": [
+    "conformance",
+    "docs/roadmap.md"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-45"
+    }
+  ],
+  "decision_ids": [
+    "VAN-1/pilot-hold"
+  ]
+}

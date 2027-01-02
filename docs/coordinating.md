@@ -4,13 +4,13 @@ You hand out units, land them and keep the tables true. You do not write unit co
 
 ## Loop
 
-1. `make next` lists units that can start, best first. Units marked as owing cases come first.
-2. `make claim U=UNIT L=LANE` makes the branch `hill/UNIT` in `.work/wt/LANE`. The branch is the claim. Reuse lanes: each keeps its build directory, so the next build is incremental.
+1. Consult [typed tickets](../work/tickets/) and their decisions and dependencies. A ticket does not itself grant a lease or dispatch authority.
+2. For an authorized legacy unit, check for conflicting active `hill/*` branches and scopes. Reuse an available lane and create its `hill/UNIT` branch from main. This is an operational reservation, not a ticket state.
 3. Give a worker the lane's path and the unit's name. `AGENTS.md` leads it to the rest.
 4. Review the branch, then `make land U=UNIT`. It merges, builds, grades with the tools of `main`, records the passing cases, runs `make check` and pushes. If any step fails, `main` stays as it was.
 5. After ten landings, or after a change to a crate that others use, run everything: `make run`.
 
-If `next` says a unit has no open cases, no test specifies it alone. Judge it by its crate tests and its review.
+`make conformance` reports coverage from the protected tables, not work readiness. A unit with no unprotected cases still needs its crate tests and review.
 
 ## Review
 
@@ -25,7 +25,7 @@ The harness catches wrong results, not bad code. Read each branch for:
 
 | File | Holds | Who writes it |
 |---|---|---|
-| `units.tsv` | Units: tier, needed units, files, cases, V8 paths. The longest case path owns a test | Coordinator |
+| `units.tsv` | Grading inventory: tier, needed units, files, cases, V8 paths. The longest case path owns a test; tickets schedule work | Coordinator |
 | `waiting.tsv` | Cases that need a unit which has not landed. The wait ends when it lands | Coordinator |
 | `landed.tsv`, `passing/` | Landed units and passing cases | `make land` |
 | `exclude-*.tsv` | Cases the engine need not pass, each with a reason | Owner's decision |
@@ -77,6 +77,6 @@ The port ledger (`target/debug/climb ledger`) comes from the header lines of the
 
 ## When a unit is stuck
 
-The second failed attempt goes back to you: split the unit, fix the shared code yourself, or give it to a stronger agent. After a third, leave it unclaimed and write the smallest reproducer into the roadmap.
+The second failed attempt goes back to you: split the unit, fix the shared code yourself, or give it to a stronger agent. After a third, leave it unclaimed and add the smallest reproducer to its ticket.
 
 When the same kind of mistake appears twice, turn it into a lint in `tools/climb/src/lint.rs` or a test in `tools/climb/tests/harness.rs`.

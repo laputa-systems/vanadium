@@ -1,0 +1,21 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-48"
+  },
+  "title": "Qualify Intl and WebAssembly",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The Intl diagnostic leaves 14 failing files and 42 skipped; en-US browser locale data and full Wasm qualification remain open. Preserve V8 exclusions, controls and exact IDs and exercise the consumer fixture and isolation.",
+  "recommendation": "Follow the existing roadmap design and the named checks; preserve existing accepted evidence. Any production or executable-memory change requires the owner.",
+  "done_when": [
+    "make check passes, with the paired host and independent review where the outcome requires them"
+  ],
+  "scope": [
+    "tools/climb",
+    "tools/libweb-probe"
+  ],
+  "depends_on": []
+}

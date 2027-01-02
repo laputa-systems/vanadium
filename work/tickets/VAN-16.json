@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-16"
+  },
+  "title": "loops: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: loops. loops (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/language/statements/for test262/language/statements/for-in test262/language/statements/for-of test262/language/statements/while test262/language/statements/do-while test262/language/statements/labeled test262/language/statements/break test262/language/statements/continue test262/language/statements/switch test262/language/statements/try test262/staging/sm/statements; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=loops passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-interpreter/src/loops"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}

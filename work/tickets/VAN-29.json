@@ -1,0 +1,43 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/vanadium",
+    "id": "VAN-29"
+  },
+  "title": "Temporal builtins: complete conformance",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The following legacy grading units are unlanded at 1a8b35f97989b648b33d6ea396175bfeb1392a4e: temporal-core, temporal-duration, temporal-instant, temporal-plain-date, temporal-plain-date-time, temporal-plain-month-day, temporal-plain-time, temporal-plain-year-month, temporal-zoned-date-time. temporal-core (expert): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal test262/staging/Temporal; V8 paths: src/builtins/builtins-temporal.cc. temporal-duration (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/Duration; V8 paths: -. temporal-instant (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/Instant; V8 paths: -. temporal-plain-date (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/PlainDate; V8 paths: -. temporal-plain-date-time (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/PlainDateTime; V8 paths: -. temporal-plain-month-day (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/PlainMonthDay; V8 paths: -. temporal-plain-time (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/PlainTime; V8 paths: -. temporal-plain-year-month (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/PlainYearMonth; V8 paths: -. temporal-zoned-date-time (worker): Complete the owned implementation and its assigned cases. test262 paths: test262/built-ins/Temporal/ZonedDateTime; V8 paths: -.",
+  "recommendation": "Preserve the existing conformance ledgers, assigned ownership, dependency waits and unsupported behavior. Finish temporal-core before its dependent Temporal families. Follow the worker and coordinator procedures.",
+  "done_when": [
+    "make unit U=temporal-core passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-duration passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-instant passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-plain-date passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-plain-date-time passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-plain-month-day passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-plain-time passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-plain-year-month passes with its owned cases, regressions and collection controls",
+    "make unit U=temporal-zoned-date-time passes with its owned cases, regressions and collection controls"
+  ],
+  "scope": [
+    "crates/js-builtins-temporal/Cargo.toml",
+    "crates/js-builtins-temporal/src/lib.rs",
+    "crates/js-builtins-temporal/src/core",
+    "crates/js-builtins-temporal/src/duration",
+    "crates/js-builtins-temporal/src/instant",
+    "crates/js-builtins-temporal/src/plain_date",
+    "crates/js-builtins-temporal/src/plain_date_time",
+    "crates/js-builtins-temporal/src/plain_month_day",
+    "crates/js-builtins-temporal/src/plain_time",
+    "crates/js-builtins-temporal/src/plain_year_month",
+    "crates/js-builtins-temporal/src/zoned_date_time"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/vanadium",
+      "id": "VAN-55"
+    }
+  ]
+}
